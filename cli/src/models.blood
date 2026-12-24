@@ -1,0 +1,60 @@
+/// Which AI model a file belongs to. Ollama and Hugging Face name the files that they download by a hash.
+namespace fleam
+
+@derive(std.Json)
+priv struct Layer { digest: str }
+/// What Ollama writes down about a model.
+@derive(std.Json)
+priv struct Manifest { layers: Vec<Layer> }
+
+/// The names of the models that the large files of `t` belong to, by the rows of those files. Models can share a file.
+pub fn models(t: Tree) -> Map<u64, str> needs { std.sys.Fs } {
+    let out: Map<u64, str> = Map.new()
+    if !t.has_name(b"blobs") { return out }
+    for d in 1u32..t.end(0u32) {
+        let (from, to) = t.files_in(d)
+        if from == to || !t.name(d).eq(b"blobs") { continue }
+        let up = t.parent(d)
+        if t.name(up).starts_with(b"models--") {
+            let name = std.text.from_utf8_lossy(t.name(up)[8u64..]).replace("--", "/")
+            for f in from..to { out.insert(f, name.clone()) }
+        } else if t.name(up).eq(b"models") {
+            let named: Map<str, str> = Map.new()
+            list_manifests("${path_text(t, up)}/manifests", "", mut named)
+            for f in from..to {
+                let file = std.text.from_utf8_lossy(t.file_name(f))
+                if named.contains(file) { out.insert(f, named.get(file) ?? "") }
+            }
+        }
+    }
+    out
+}
+
+/// Adds the models whose manifests are in the folder `rel` of `top`, for each file that one is made of. The path of a manifest has the
+/// registry, the owner, the name and the tag.
+priv fn list_manifests(top: str, rel: str, mut into: Map<str, str>) needs { std.sys.Fs } {
+    for e in try { std.sys.Fs.list("$top$rel")? } catch { _ => [] } {
+        let own = "$rel/${e.name}"
+        // A link could lead back up.
+        if e.kind is .Dir { list_manifests(top, own, mut into) }
+        if !(e.kind is .File) { continue }
+        let read: Option<Manifest> = try {
+            .Some(std.json.decode<Manifest>(std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded("$top$own", 1_048_576u64)?.view_of()))?)
+        } catch { _ => .None }
+        let .Some(m) = read else { continue }
+        let name = "$rel:${e.name}".replace("/registry.ollama.ai/library/", "").replace("/registry.ollama.ai/", "")
+        if name.starts_with("/") { name = name[1u64..].clone() }
+        for l in m.layers {
+            let file = l.digest.replace(":", "-")
+            let had = into.get(file) ?? ""
+            into.insert(file, if had == "" { name.clone() } else { "$had, $name" })
+        }
+    }
+}
+
+/// What the file of the model `name` is, and how to remove that.
+fn model_text(name: str, fix: bool) -> Option<str> {
+    if !fix { return .Some("part of the AI model $name") }
+    // Only the names of Ollama have a tag.
+    if name.contains(":") { .Some("`ollama rm ${name.replace(",", "")}`") } else { .None }
+}

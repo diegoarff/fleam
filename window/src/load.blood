@@ -1,0 +1,619 @@
+/// What the user lets go: how it is chosen, what it adds up to, and the last look at it.
+namespace fleamwindow
+
+/// What the user chose, and what follows from it.
+pub struct Load {
+    /// The rebuildable folders that leave, and what else the user marked.
+    chosen: Map<u32, bool> = Map.new()
+    marked: Vec<Mark> = []
+    /// Both of them, and the goal, as they were before the user unmarked everything.
+    cleared: Option<(Map<u32, bool>, Vec<Mark>, u64)> = .None
+    /// Both of them as they were before one step marked something and opened the review. Cancel brings them back.
+    before: Option<(Map<u32, bool>, Vec<Mark>)> = .None
+    /// How much the user wants to free, or 0.
+    goal: u64 = 0u64
+    /// Folders that cannot go now, and why.
+    holds: Map<u32, str> = Map.new()
+    /// Whether [[Load.holds]] is about what leaves now, whether the disk was scanned for it, and whether the check that runs is for an earlier question.
+    checked: bool = false
+    fresh: bool = false
+    stale: bool = false
+
+    /// What follows from the choices above: see [[State.tally]].
+    kinds: Vec<Kind> = []
+    trash: Vec<fleam.Junk> = []
+    /// What is deleted, and what goes to the trash; their bytes, and those of each sort that are deleted in the
+    /// folder shown.
+    picks: Vec<fleam.Junk> = []
+    binned: Vec<fleam.Hit> = []
+    frees: u64 = 0u64
+    bin: u64 = 0u64
+    taken: Vec<u64> = []
+    going: Map<u32, bool> = Map.new()
+    going_files: Map<u64, bool> = Map.new()
+    /// The bytes of all in the folder shown that can go and is not safe, but for what its own program makes smaller.
+    could: u64 = 0u64
+    /// Those of them that tools and apps get again, and the others, unless a row says more than that.
+    back: u64 = 0u64, yours: u64 = 0u64
+    /// The bytes of what comes back by itself there.
+    eased: u64 = 0u64
+}
+
+/// The bytes that are deleted in the folder shown.
+fn Load.here(l: Load) -> u64 {
+    let sum: u64 = 0u64
+    for n in l.taken { sum += n }
+    sum
+}
+
+/// Folders of one kind that tools make again, as far as they are in the folder shown.
+pub struct Kind {
+    /// The first of [[fleam.RULES]] for this kind, or [[LATELY]] or [[SAFE]].
+    rule: u64, rows: Vec<fleam.Junk>
+    /// The bytes of all rows, and how many rows leave.
+    frees: u64, chosen: u64
+}
+
+/// Those of every kind that are in projects which changed lately.
+const LATELY: u64 = 1000u64
+
+/// Those of every kind that nobody misses.
+const SAFE: u64 = 1001u64
+
+/// Something the user sends to the trash. The review can take it back, and then it is off until the review ends.
+@derive(Copy, Eq)
+pub struct Mark { hit: fleam.Hit, on: bool }
+
+/// One line of the review: a folder that is deleted, or something that goes to the trash; and the heading it is under.
+@derive(Copy)
+pub struct Leaving { hit: fleam.Hit, junk: Option<fleam.Junk>, group: Group }
+
+fn is_trash(j: fleam.Junk) -> bool { fleam.RULES[j.rule.to_u64()].kind == "trash" }
+
+/// The first of [[fleam.RULES]] with the kind of rule `i`.
+priv fn kind_no(i: u64) -> u64 {
+    let k: u64 = 0u64
+    while fleam.RULES[k].kind != fleam.RULES[i].kind { k += 1u64 }
+    k
+}
+
+/// Whether tools make folders of this kind again without anybody missing them.
+fn Kind.is_safe(k: Kind) -> bool { k.rule == SAFE || (k.rule != LATELY && fleam.RULES[k.rule].safe) }
+
+/// Whether tools and apps get them again, but at a price.
+fn Kind.is_back(k: Kind) -> bool { !k.is_safe() && again(k.rows[0]) < 2u64 }
+
+/// Whether `j` is in a project that changed lately.
+fn is_late(t: fleam.Tree, j: fleam.Junk) -> bool { (j.idle_days(t.scanned()) ?? fleam.IDLE_DAYS) < fleam.IDLE_DAYS }
+
+/// Whether nobody misses `j`.
+fn is_safe(t: fleam.Tree, j: fleam.Junk) -> bool { fleam.RULES[j.rule.to_u64()].safe && !is_late(t, j) }
+
+/// How `j` comes back: 0 by itself, 1 as a download, 2 not at all.
+fn again(j: fleam.Junk) -> u64 {
+    match fleam.RULES[j.rule.to_u64()].kind {
+        "model-cache" | "test-browser" | "shared-packages" | "maven-repository" => 1u64,
+        "temporary" | "leftover" => 2u64,
+        _ => 0u64,
+    }
+}
+
+/// What goes with `j` and does not come back, as its rule says.
+fn lost_with(j: fleam.Junk) -> Option<str> {
+    let parts = fleam.RULES[j.rule.to_u64()].back.split(", but not ")
+    if parts.len() > 1u64 { .Some(parts[1u64].clone()) } else { .None }
+}
+
+fn dirs_of(rows: Vec<fleam.Junk>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for j in rows { out.push(j.dir) }
+    out
+}
+
+/// All that the user chose.
+fn Load.choice(l: Load) -> (Map<u32, bool>, Vec<Mark>) { (l.chosen.clone(), l.marked.clone()) }
+
+/// Whether `j` leaves.
+fn State.leaves(s: State, j: fleam.Junk) -> bool { s.load.chosen.contains(j.dir) && !s.load.holds.contains(j.dir) }
+
+fn State.set(mut s: State, j: fleam.Junk, on: bool) { if on { s.load.chosen.insert(j.dir, true) } else { let _ = s.load.chosen.remove(j.dir); () } }
+
+/// Whether `d` or a folder around it is in `dirs`.
+fn is_in(t: fleam.Tree, dirs: Map<u32, bool>, d: u32) -> bool {
+    let at = d
+    loop {
+        if dirs.contains(at) { return true }
+        if at == 0u32 { return false }
+        at = t.parent(at)
+    }
+}
+
+/// Adds up what leaves, everywhere, and what could, in the folder shown; and lists the rows again that say so.
+fn State.tally(mut s: State, t: fleam.Tree) {
+    s.count(t)
+    if s.any() { s.note.won = 0u64 }
+    if s.tab is .Clean || s.stage is .Review { s.relist(t) }
+}
+
+fn State.count(mut s: State, t: fleam.Tree) {
+    s.load.going = Map.new()
+    s.load.going_files = Map.new()
+    let marks: Vec<fleam.Hit> = s.toss.clone()
+    for m in s.load.marked { if m.on { marks.push(m.hit) } }
+    for h in marks { match h { .Dir { dir } => s.load.going.insert(dir, true), .File { file } => s.load.going_files.insert(file, true) } }
+    let kinds: Vec<Kind> = []
+    s.load.trash = []
+    s.load.picks = []
+    let safe = Kind { rule: SAFE, rows: [], frees: 0u64, chosen: 0u64 }
+    for j in s.known.junk {
+        if is_trash(j) { s.load.trash.push(j); continue }
+        let on = s.leaves(j)
+        // A marked folder takes along what is in it.
+        if on && !is_in(t, s.load.going, j.dir) { s.load.picks.push(j) }
+        if !t.within(j.dir, s.dir) && !t.within(s.dir, j.dir) { continue }
+        if is_safe(t, j) { safe.rows.push(j); if on { safe.chosen += 1u64 } }
+        let rule = if is_late(t, j) { LATELY } else { kind_no(j.rule.to_u64()) }
+        let at = kinds.len()
+        for i in 0..kinds.len() { if kinds[i].rule == rule { at = i } }
+        if at == kinds.len() { kinds.push(Kind { rule, rows: [], frees: 0u64, chosen: 0u64 }) }
+        kinds[at].rows.push(j)
+        if on { kinds[at].chosen += 1u64 }
+    }
+    if safe.rows.len() > 0u64 { kinds.push(safe) }
+    for i in 0..kinds.len() { kinds[i].frees = s.known.shared.freed(t, dirs_of(kinds[i].rows)) }
+    kinds.sort_unstable_by(|a: Kind, b: Kind| -> std.Ordering { b.frees.cmp(a.frees) })
+    s.load.kinds = kinds
+    let deleted: Map<u32, bool> = Map.new()
+    s.load.taken = Vec.filled(fleam.SORTS, 0u64)
+    for j in s.load.picks {
+        deleted.insert(j.dir, true)
+        s.load.going.insert(j.dir, true)
+        if t.within(j.dir, s.dir) { s.load.taken[s.sort_of(t, .Dir { dir: j.dir }).index()] += t.frees(j.dir) }
+    }
+    s.load.frees = s.known.shared.freed(t, dirs_of(s.load.picks))
+    s.load.binned = []
+    let (dirs, files): (Vec<u32>, Vec<u64>) = ([], [])
+    for m in s.load.marked {
+        if !m.on || is_in(t, deleted, place(t, m.hit)) { continue }
+        s.load.binned.push(m.hit)
+        match m.hit { .Dir { dir } => dirs.push(dir), .File { file } => files.push(file) }
+    }
+    s.load.bin = fleam.freed(t, dirs, files)
+}
+
+/// Where the kind `rule` is among those shown.
+fn State.kind(s: State, rule: u64) -> Option<u64> {
+    for i in 0..s.load.kinds.len() { if s.load.kinds[i].rule == rule { return .Some(i) } }
+    .None
+}
+
+/// Whether `what` leaves.
+fn State.goes(s: State, t: fleam.Tree, what: What) -> bool {
+    (what is .File { file } && s.load.going_files.contains(file)) || is_in(t, s.load.going, dir_of(t, what))
+}
+
+/// How much of `dir` leaves, from 0 to 1.
+fn State.part(s: State, t: fleam.Tree, dir: u32) -> f32 {
+    let sum: u64 = 0u64
+    for j in s.load.picks { if t.within(j.dir, dir) { sum += t.disk(j.dir) } }
+    for h in s.load.binned { if t.within(place(t, h), dir) { sum += t.hit_disk(h) } }
+    if sum == 0u64 { 0.0 } else { std.num.min((sum.to_f64() / std.num.max(t.disk(dir), 1u64).to_f64()).to_f32(), 1.0) }
+}
+
+/// Whether the user can select `h`, and send it to the trash. What belongs to a program is left to that.
+fn State.can_go(s: State, t: fleam.Tree, h: fleam.Hit) -> bool {
+    s.stays(t, h) is .None && ((h is .Dir { dir } && s.junk_of(dir) is .Some(_)) || s.theirs(t, h) is .None)
+}
+
+/// What the box before `h` shows, or `None` where it has none.
+fn State.box_of(s: State, t: fleam.Tree, h: fleam.Hit) -> Option<Chosen> {
+    if s.goes(t, what_of(h)) { return .Some(.All) }
+    if h is .Dir { dir } && s.part(t, dir) > 0.0 { return .Some(.Some) }
+    if s.can_go(t, h) { .Some(.No) } else { .None }
+}
+
+/// Lets `h` go, or keeps it after all.
+fn State.tick(mut s: State, t: fleam.Tree, h: fleam.Hit) {
+    if s.stays(t, h) is .Some(why) { s.say("${sentence(why)}.", true); return }
+    s.load.cleared = .None
+    if h is .Dir { dir } && s.junk_of(dir) is .Some(j) && (s.leaves(j) || !is_in(t, s.load.going, dir)) {
+        if s.load.holds.contains(dir) { s.say("${sentence(s.load.holds.get(dir) ?? "")}.", true); return }
+        s.set(j, !s.leaves(j))
+        s.tally(t)
+        // A marked folder around it takes it along.
+        if !s.leaves(j) && s.goes(t, what_of(h)) { s.mark(t, h) }
+        return
+    }
+    if s.app_of(t, h) is .Some(i) && s.is_app(i, h) { s.dialog = .Some(.Uninstall { app: i }); return }
+    if !s.goes(t, what_of(h)) && s.theirs(t, h) is .Some(why) { s.say("${sentence(why)}.", true); return }
+    s.mark(t, h)
+}
+
+/// Selects `h` as one of many in a row. What cannot be selected is passed over.
+fn State.reach(mut s: State, t: fleam.Tree, h: fleam.Hit) { if !s.goes(t, what_of(h)) && s.can_go(t, h) { s.tick(t, h) } }
+
+/// Marks `h` for the trash, or takes the mark back.
+fn State.mark(mut s: State, t: fleam.Tree, h: fleam.Hit) {
+    for i in 0..s.toss.len() {
+        if !covers(t, s.toss[i], what_of(h)) { continue }
+        if i < s.flying { s.say("It is on its way to the ${bin_name()}. Ctrl+Z puts it back.", true) } else { s.recall(t, i) }
+        return
+    }
+    s.load.cleared = .None
+    let rest: Vec<Mark> = []
+    let had = false
+    for m in s.load.marked {
+        if m.hit == h { had = true; continue }
+        if m.hit is .Dir { dir } && covers(t, m.hit, what_of(h)) { s.split(t, dir, h); return }
+        if !covers(t, h, what_of(m.hit)) { rest.push(m) }
+    }
+    if !had && s.goes(t, what_of(h)) { s.say("It goes with the folder it is in.", true); return }
+    if !had { rest.push(Mark { hit: h, on: true }) }
+    s.load.marked = rest
+    s.tally(t)
+    if !had && s.risk(t, h) is .Some(why) { s.say("${full_name(s, t, h)} is selected. Careful: $why.", true) }
+}
+
+/// Keeps `h`, which is in the marked folder `dir`, and marks what lies around it in there instead.
+priv fn State.split(mut s: State, t: fleam.Tree, dir: u32, h: fleam.Hit) {
+    let marked: Vec<Mark> = []
+    for m in s.load.marked { if m.hit != (fleam.Hit.Dir { dir }) { marked.push(m) } }
+    // Those have no rows of their own, and so stay.
+    let small: u64 = 0u64
+    let d = match h { .Dir { dir: own } => t.parent(own), .File { file } => t.file_dir(file) }
+    loop {
+        for k in inside(t, d, 0u64) {
+            if k.0 is .Rest { count, .. } { small += count }
+            if hit_of(k.0) is .Some(hit) && !leads_to(t, h, k.0) && s.can_go(t, hit) { marked.push(Mark { hit, on: true }) }
+        }
+        if d == dir { break }
+        d = t.parent(d)
+    }
+    s.load.marked = marked
+    s.tally(t)
+    s.say("${full_name(s, t, h)} stays${if small == 0u64 { "" } else { ", and so do ${many(small, "smaller item")} around it" }}.", false)
+}
+
+/// Keeps number `i` of what waits to go to the trash.
+fn State.recall(mut s: State, t: fleam.Tree, i: u64) {
+    let name = full_name(s, t, s.toss[i])
+    let rest: Vec<fleam.Hit> = []
+    for k in 0..s.toss.len() { if k != i { rest.push(s.toss[k]) } }
+    s.toss = rest
+    s.tally(t)
+    s.say("$name stays.", false)
+}
+
+/// Asks which programs use what is about to be deleted.
+fn State.ask_use(mut s: State) {
+    s.load.checked = false
+    s.load.fresh = false
+    s.load.stale = s.busy is .Checking
+}
+
+/// Lets every folder of a kind go, or keeps them all when they all go already.
+fn State.flip(mut s: State, t: fleam.Tree, rule: u64) {
+    let .Some(k) = s.kind(rule) else { return }
+    let on = s.load.kinds[k].chosen < s.load.kinds[k].rows.len()
+    for j in s.load.kinds[k].rows.clone() { s.set(j, on) }
+    s.load.cleared = .None
+    s.tally(t)
+}
+
+/// How little anybody would miss `j`: 0 for what nobody does, and `None` for what does not come back by itself.
+priv fn ease(t: fleam.Tree, j: fleam.Junk) -> Option<u64> {
+    if is_trash(j) || again(j) > 0u64 { .None } else if is_safe(t, j) { .Some(0u64) } else if is_late(t, j) { .Some(2u64) } else { .Some(1u64) }
+}
+
+/// What comes back by itself in the folder shown, the easiest first. What lies in a folder that goes to the trash goes there with it.
+fn State.easy(s: State, t: fleam.Tree) -> Vec<fleam.Junk> {
+    let rows: Vec<fleam.Junk> = []
+    for j in s.known.junk {
+        if ease(t, j) is .Some(_) && t.within(j.dir, s.dir) && (j.dir == 0u32 || !is_in(t, s.load.going, t.parent(j.dir))) { rows.push(j) }
+    }
+    rows.sort_by(
+        |a: fleam.Junk,
+        b: fleam.Junk| -> std.Ordering {
+            let o = (ease(t, a) ?? 0u64).cmp(ease(t, b) ?? 0u64)
+            if o is .Equal { t.frees(b.dir).cmp(t.frees(a.dir)) } else { o }
+        },
+    )
+    rows
+}
+
+/// What it takes of what comes back by itself to free `goal` bytes at once; how much of that is in use, and how much is caches of apps.
+fn State.enough(s: State, t: fleam.Tree, goal: u64) -> (Vec<fleam.Junk>, u64, u64) {
+    let rows: Vec<fleam.Junk> = []
+    let sum: u64 = 0u64
+    for j in s.easy(t) {
+        if sum >= goal { break }
+        rows.push(j)
+        sum += t.frees(j.dir)
+    }
+    // Folders that share files free more together than one by one, so the last ones may not be needed.
+    while rows.len() > 1u64 && s.known.shared.freed(t, dirs_of(rows.slice(0u64, rows.len() - 1u64))) >= goal { let _ = rows.try_pop() }
+    let (late, caches) = (0u64, 0u64)
+    for j in rows { if is_late(t, j) { late += t.frees(j.dir) } else if !is_safe(t, j) { caches += t.frees(j.dir) } }
+    (rows, late, caches)
+}
+
+/// Lets that much go, and nothing else that comes back by itself.
+fn State.plan(mut s: State, t: fleam.Tree) {
+    s.load.cleared = .None
+    s.load.chosen = Map.new()
+    s.tally(t)
+    for j in s.enough(t, s.load.goal).0 { s.set(j, true) }
+    s.tally(t)
+}
+
+/// Whether what leaves was chosen to free `bytes`.
+fn State.meets(s: State, bytes: u64) -> bool { s.load.goal == bytes && s.load.frees >= bytes }
+
+/// Lists what leaves, for a last look. What is hardest to get back comes first.
+fn State.review(mut s: State, t: fleam.Tree) {
+    s.items = []
+    for hit in s.load.binned { s.items.push(Leaving { hit, junk: .None, group: .Binned }) }
+    for j in s.load.picks { s.items.push(Leaving { hit: .Dir { dir: j.dir }, junk: .Some(j), group: .Again }) }
+    let trees: Vec<u32> = []
+    for l in s.items { for d in s.trees_in(t, l.hit) { trees.push(d) } }
+    if trees.len() > 0u64 { s.ask_git(t, trees) }
+    s.arrange(t)
+    s.stage = .Review
+    s.pick = .None
+    s.top()
+    s.rows.focus = true
+    s.relist(t)
+}
+
+/// Puts each line of the review under its heading.
+fn State.arrange(mut s: State, t: fleam.Tree) {
+    for i in 0..s.items.len() {
+        let l = s.items[i]
+        s.items[i].group = if l.junk is .Some(j) {
+            if s.loses(t, l.hit) is .Some(_) || lost_with(j) is .Some(_) { .Risky } else {
+                match again(j) { 1u64 => .Download, 2u64 => .Never, _ => if is_late(t, j) { .Lately } else if !is_safe(t, j) { .Mostly } else if j.project > 0u32 { .Built } else { .Again } }
+            }
+        } else if s.risk(t, l.hit) is .Some(_) { .Risky } else { .Binned }
+    }
+    s.items.sort_by(
+        |a: Leaving,
+        b: Leaving| -> std.Ordering { let o = a.group.rank().cmp(b.group.rank()); if o is .Equal { t.hit_disk(b.hit).cmp(t.hit_disk(a.hit)) } else { o } },
+    )
+}
+
+/// Whether a line of the review leaves.
+fn State.is_on(s: State, l: Leaving) -> bool {
+    if l.junk is .Some(j) { return s.leaves(j) }
+    for m in s.load.marked { if m.hit == l.hit { return m.on } }
+    false
+}
+
+/// Takes a line of the review back, or lets it go after all.
+fn State.spare(mut s: State, t: fleam.Tree, h: fleam.Hit) {
+    for l in s.items {
+        if l.hit != h { continue }
+        if l.junk is .Some(j) {
+            if s.load.holds.contains(j.dir) { return }
+            s.set(j, !s.leaves(j))
+        } else {
+            for i in 0..s.load.marked.len() { if s.load.marked[i].hit == h { s.load.marked[i].on = !s.load.marked[i].on } }
+        }
+        break
+    }
+    s.tally(t)
+}
+
+/// Ends the review. What it took back is no longer marked.
+fn State.end_review(mut s: State) {
+    s.stage = .Choose
+    let on: Vec<Mark> = []
+    for m in s.load.marked { if m.on { on.push(m) } }
+    s.load.marked = on
+    if s.load.before is .Some((chosen, marked)) { s.load.chosen = chosen.clone(); s.load.marked = marked.clone() }
+    s.load.before = .None
+    s.items = []
+    s.left = []
+    s.load.holds = Map.new()
+    s.pick = .None
+    s.top()
+}
+
+/// Whether the review lists something that is deleted for good.
+fn State.deletes(s: State) -> bool { for l in s.items { if l.junk is .Some(_) { return true } }; false }
+
+/// Whether it lists something that goes to the trash.
+fn State.bins(s: State) -> bool { for l in s.items { if l.junk is .None { return true } }; false }
+
+/// The messages about what is selected and reviewed.
+fn State.on_load(mut s: State, t: fleam.Tree, msg: Msg) {
+    match msg {
+        .Mark => {
+            if s.stage is .Review { if s.pick is .Some(h) { s.spare(t, h) }; return }
+            if s.stage is .Left { return }
+            if s.rows.focus && s.rows.cursor is .Some(.Kind { rule }) { s.flip(t, rule); return }
+            if s.about() is .Some(h) {
+                s.tick(t, h)
+            } else if s.rows.focus && s.rows.cursor is .Some(.More { .. }) {
+                s.say("Enter lists them, and there you can select each.", false)
+            } else if s.rows_have_keys() {
+                // The first press shows what the next one is for.
+                s.on_list(t, .Move { by: 1i64, mark: false })
+            } else {
+                s.say("Pick something first, with a click or with the arrows.", false)
+            }
+        },
+        // To select many things in a row, nobody has to read about each.
+        .Mark1 { hit } => {
+            if s.stage is .Review { s.spare(t, hit); return }
+            if s.pick != .Some(hit) { s.pick = .None }
+            s.tick(t, hit)
+            s.rows.focus = false
+            if s.row_of(hit) is .Some(i) { s.rows.focus = true; s.rows.spot = i; s.rows.cursor = .Some(s.rows.lines[i].item) }
+        },
+        .Reach { hit } => {
+            if s.pick is .Some(h) { s.reach(t, h) }
+            s.pick = .Some(hit)
+            s.reach(t, hit)
+        },
+        .Flip { rule } => s.flip(t, rule),
+        .Clear => {
+            s.load.cleared = .Some((s.load.chosen.clone(), s.load.marked.clone(), s.load.goal))
+            s.load.chosen = Map.new()
+            s.load.marked = []
+            s.load.goal = 0u64
+            s.tally(t)
+            s.say("Nothing is selected now.", false)
+            s.word.offers = true
+        },
+        .Goal { bytes } => if s.meets(bytes) { s.on_tree(t, .Clear) } else { s.load.goal = bytes; s.plan(t) },
+        .Extra => s.mark_copies(t),
+        .All => if s.searching() || s.is_listed() { s.mark_all(t) } else if s.rows.twins { s.mark_copies(t) } else {
+            s.say("Ctrl A selects what a search or a filter lists. Without one, that would be everything.", false)
+        },
+        .KeepAll => s.keep_all(t),
+        .Review => {
+            if s.stage != Stage.Choose { return }
+            if !s.any() && s.kind(SAFE) is .Some(_) { s.load.before = .Some(s.load.choice()); s.flip(t, SAFE) }
+            if !s.any() { s.load.before = .None; s.say("Nothing is selected. Pick something and press Space.", false); return }
+            s.note = Note {}
+            // The review shows what a warning was about.
+            s.say("", false)
+            s.remember()
+            s.ask_use()
+            s.review(t)
+            if s.busy is .No && !s.waits(t) { s.want.push(.Check) }
+        },
+        .Back => { s.end_review(); s.count(t); s.relist(t); let _ = s.resume(t) },
+        .Go => if s.stage is .Review && s.busy is .No && s.load.checked && !s.waits(t) && s.load.picks.len() + s.load.binned.len() > 0u64 {
+            s.note = Note {}
+            s.want.push(.Go)
+        },
+        .Toss | .Add => s.send_away(t, msg is .Add),
+        .Restore { hit } => {
+            let .Some(i) = s.thrown_of(t, hit) else { return }
+            let now = fleam.hit_path(t, s.known.thrown[i].hit)
+            // It is not to be taken back a second time.
+            s.forget(now)
+            s.say("", false)
+            s.want.push(.Undo { moved: [fleam.Moved { was: s.known.thrown[i].was.clone(), now }] })
+        },
+        _ => s.on_list(t, msg),
+    }
+}
+
+/// Selects the newer copies in the list. The oldest of each group stays.
+priv fn State.mark_copies(mut s: State, t: fleam.Tree) {
+    let n = s.load.marked.len()
+    for l in s.rows.lines.clone() {
+        if l.depth > 0u32 && l.item is .At { what } && what is .File { file } && !s.goes(t, what) && s.stays(t, .File { file }) is .None {
+            s.load.marked.push(Mark { hit: .File { file }, on: true })
+        }
+    }
+    s.load.cleared = .None
+    s.tally(t)
+    let more = s.load.marked.len() - n
+    s.say(
+        if more == 0u64 {
+            "The newer copies are selected already."
+        } else {
+            "${copies(more, "newer copy")} selected. The oldest ${if more == 1u64 { "copy" } else { "of each" }} stays."
+        },
+        false,
+    )
+}
+
+/// Selects everything in the list that may leave.
+priv fn State.mark_all(mut s: State, t: fleam.Tree) {
+    // The largest come first, and so each folder before what is in it.
+    for l in s.rows.lines.clone() {
+        let .Some(hit) = hit_at(l.item) else { continue }
+        if s.goes(t, what_of(hit)) || !s.can_go(t, hit) { continue }
+        if hit is .Dir { dir } {
+            s.load.going.insert(dir, true)
+            if s.junk_of(dir) is .Some(j) { s.set(j, true); continue }
+        } else if hit is .File { file } {
+            s.load.going_files.insert(file, true)
+        }
+        s.load.marked.push(Mark { hit, on: true })
+    }
+    let marked: Vec<Mark> = []
+    for m in s.load.marked {
+        let d = place(t, m.hit)
+        if d == 0u32 || !is_in(t, s.load.going, if m.hit is .Dir { .. } { t.parent(d) } else { d }) { marked.push(m) }
+    }
+    s.load.marked = marked
+    s.load.cleared = .None
+    s.tally(t)
+    if s.riskiest(t) is .Some(h) && s.risk(t, h) is .Some(why) { s.say("All of it is selected. Careful with ${full_name(s, t, h)}: $why.", true); return }
+    s.say(
+        if s.rows.lines.any(|l: Line| -> bool { hit_at(l.item) is .Some(hit) && s.goes(t, what_of(hit)) }) {
+            "All that may leave is selected. Review shows it once more."
+        } else {
+            "None of this can be selected here."
+        },
+        false,
+    )
+}
+
+/// Whether all in the list that may leave does.
+fn State.all_go(s: State, t: fleam.Tree) -> bool {
+    for l in s.rows.lines { if hit_at(l.item) is .Some(hit) && !s.goes(t, what_of(hit)) && s.can_go(t, hit) { return false } }
+    true
+}
+
+/// Keeps everything in the list.
+priv fn State.keep_all(mut s: State, t: fleam.Tree) {
+    let listed: Map<u64, bool> = Map.new()
+    for l in s.rows.lines {
+        let .Some(hit) = hit_at(l.item) else { continue }
+        listed.insert(key_of(hit), true)
+        if hit is .Dir { dir } { let _ = s.load.chosen.remove(dir); () }
+    }
+    let marked: Vec<Mark> = []
+    for m in s.load.marked { if !listed.contains(key_of(m.hit)) { marked.push(m) } }
+    s.load.marked = marked
+    s.load.cleared = .None
+    s.tally(t)
+    let held = s.rows.lines.any(|l: Line| -> bool { hit_at(l.item) is .Some(hit) && s.goes(t, what_of(hit)) })
+    s.say(if held { "The rest is in a folder that is selected." } else { "Nothing in this list is selected now." }, held)
+}
+
+/// Moves what the user picked to the trash, or shows it in the review when it `adds` to what is selected, or when that is worth a second look.
+priv fn State.send_away(mut s: State, t: fleam.Tree, adds: bool) {
+    if s.stage != Stage.Choose { return }
+    if s.rows.focus && s.rows.cursor is .Some(.Kind { rule }) {
+        s.load.before = .Some(s.load.choice())
+        if s.kind(rule) is .Some(k) && s.load.kinds[k].chosen < s.load.kinds[k].rows.len() { s.flip(t, rule) }
+        s.on_tree(t, .Review)
+        return
+    }
+    let .Some(h) = s.about() else {
+        if adds { s.on_tree(t, .Review) } else { s.say("Pick something first, with a click or with the arrows.", false) }
+        return
+    }
+    if s.stays(t, h) is .Some(why) { s.say("${sentence(why)}.${if adds { " R reviews what is selected." } else { "" }}", true); return }
+    if !s.goes(t, what_of(h)) && !s.can_go(t, h) { s.tick(t, h); return }
+    // What may hurt is worth a second look.
+    if adds || s.risk(t, h) is .Some(_) || s.is_asked(t, h) {
+        s.load.before = .Some(s.load.choice())
+        if !s.goes(t, what_of(h)) { s.tick(t, h) }
+        s.on_tree(t, .Review)
+        return
+    }
+    let queue: Vec<fleam.Hit> = []
+    for i in 0..s.toss.len() {
+        if covers(t, s.toss[i], what_of(h)) { s.say("${full_name(s, t, h)} is on its way to the ${bin_name()}.", false); return }
+        // The folder takes along what is in it.
+        if i < s.flying || !covers(t, h, what_of(s.toss[i])) { queue.push(s.toss[i]) }
+    }
+    queue.push(h)
+    s.toss = queue
+    s.load.cleared = .None
+    s.note = Note {}
+    s.tally(t)
+    if s.busy is .No {
+        s.want.push(.Toss)
+    } else {
+        s.say("${full_name(s, t, h)} goes to the ${bin_name()} as soon as fleam is done with the disk.", false)
+    }
+}

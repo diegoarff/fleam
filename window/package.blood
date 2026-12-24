@@ -1,0 +1,16 @@
+/// `fleam-window`: the map of a disk and what can be deleted from it, in one window.
+Package {
+    name: "fleamwindow"
+    version: "0.1.0"
+    src: "src"
+    entry: "fleamwindow.main"
+    ffi: Ffi { symbols: ["fleam_font", "fleam_photo"], common: Link { c_sources: ["font/font.c", "photo/photo.c"], c_flags: ["-std=c23"] } }
+    deps: [
+        Dep { name: "fleam", source: .Path { path: "../cli" }, allow_ffi: true }
+        Dep { name: "image" }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "ui.desktop", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+    ]
+}

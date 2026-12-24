@@ -1,0 +1,151 @@
+/// What git says about the worktrees: in the list of them, on the card of one, and in the review before one leaves.
+namespace fleamwindow
+
+struct Trees {
+    /// What git said last about the worktree at each row of the tree.
+    told: Map<u32, fleam.Worktree> = Map.new()
+    /// Those that git looks at now.
+    asked: Map<u32, bool> = Map.new()
+    /// Those that git still lists though they are gone.
+    stale: Vec<fleam.Stale> = []
+}
+
+/// Asks git about the worktrees `dirs`. Git can take long, so nothing waits for it but the button that sends one of them away.
+fn State.ask_git(mut s: State, t: fleam.Tree, dirs: Vec<u32>) {
+    let paths: Vec<str> = []
+    for d in dirs { if !s.trees.asked.contains(d) { s.trees.asked.insert(d, true); paths.push(fleam.path_text(t, d)) } }
+    if paths.len() > 0u64 || s.trees.asked.len() == 0u64 { s.want.push(.Judge { paths, repositories: fleam.repositories(t, 0u32) }) }
+}
+
+/// Asks about those that nothing is known about, or about all when the user wanted a new scan.
+fn State.ask_new(mut s: State, t: fleam.Tree) {
+    let dirs: Vec<u32> = []
+    for d in s.known.worktrees { if s.asked || !s.trees.told.contains(d) { dirs.push(d) } }
+    s.ask_git(t, dirs)
+}
+
+/// Takes in what git said about one of them.
+fn State.judged(mut s: State, t: fleam.Tree, move w: fleam.Worktree) {
+    let .Some(d) = fleam.worktree_at(t, s.known.worktrees, w.path) else { return }
+    let _ = s.trees.asked.remove(d)
+    s.trees.told.insert(d, move w)
+    if s.stage is .Review { s.arrange(t) }
+    if s.stage is .Review || s.tab is .Worktrees { s.relist(t) }
+}
+
+/// Moves what is known from the rows of `was` to those of `now`.
+fn Trees.follow(mut all: Trees, was: fleam.Tree, now: fleam.Tree) {
+    let told: Map<u32, fleam.Worktree> = Map.new()
+    for d in all.told.keys() { if follow_dir(was, now, d) is .Some(to) && all.told.get_view(d) is .Some(w) { told.insert(to, w.to_owned()) } }
+    all.told = told
+    all.asked = kept(was, now, all.asked)
+}
+
+/// The worktrees that `h` is or holds.
+fn State.trees_in(s: State, t: fleam.Tree, h: fleam.Hit) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if h is .Dir { dir } { for d in s.known.worktrees { if t.within(d, dir) { out.push(d) } } }
+    out
+}
+
+/// What would be lost with the worktrees that `h` is or holds, or that nobody knows yet; `None` when nothing would.
+fn State.loses(s: State, t: fleam.Tree, h: fleam.Hit) -> Option<str> {
+    let (held, open, first): (u64, u64, Option<u32>) = (0u64, 0u64, .None)
+    for d in s.trees_in(t, h) {
+        if s.trees.told.get_view(d) is .Some(w) { if !w.fate.is_safe() { held += 1u64; if first is .None { first = .Some(d) } } } else { open += 1u64 }
+    }
+    if first is .Some(d) && s.trees.told.get_view(d) is .Some(w) {
+        if h == (fleam.Hit.Dir { dir: d }) { return .Some(w.verdict.clone()) }
+        let name = shown(t.name(d))
+        return .Some(if held == 1u64 { "the git worktree $name is in it: ${w.verdict}" } else { "$held git worktrees in it need a look, such as $name: ${w.verdict}" })
+    }
+    if open == 0u64 { return .None }
+    .Some(if s.trees.asked.len() > 0u64 { "git is still looking for work in it" } else { "a git worktree may hold work that is nowhere else" })
+}
+
+/// Whether git now works in `h`, or in a folder around it.
+fn State.is_asked(s: State, t: fleam.Tree, h: fleam.Hit) -> bool {
+    let at = place(t, h)
+    for d in s.trees.asked.keys() { if t.within(d, at) || t.within(at, d) { return true } }
+    false
+}
+
+/// Whether git still works where something in the review is. Until it is done, a look at which programs use that would find git.
+fn State.waits(s: State, t: fleam.Tree) -> bool {
+    for l in s.items { if s.is_asked(t, l.hit) { return true } }
+    false
+}
+
+/// Lists the worktrees in the folder shown. Once git has spoken about all of them, those that can go come first.
+fn State.list_worktrees(mut s: State, t: fleam.Tree) {
+    let here = s.trees_in(t, .Dir { dir: s.dir })
+    let all = true
+    for d in here { all = all && s.trees.told.contains(d) }
+    let groups: Vec<Group> = if all { [.Harmless, .Ignored, .Held] } else { [.Worktrees] }
+    for group in groups {
+        let rows = s.of_group(t, group)
+        if rows.len() > 0u64 { s.push(.Head { group }, 0u32) }
+        for d in rows { s.push(.At { what: .Dir { dir: d } }, 0u32) }
+    }
+    let any = false
+    for at in 0..s.trees.stale.len() {
+        if s.dir != 0u32 && !(fleam.at_path(t, s.trees.stale[at].repository) is .Some(d) && t.within(d, s.dir)) { continue }
+        if !any { any = true; s.push(.Head { group: .Stale }, 0u32) }
+        s.push(.Stale { at }, 0u32)
+    }
+}
+
+/// The worktrees under that heading, the ones that free most first.
+fn State.of_group(s: State, t: fleam.Tree, group: Group) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for d in s.trees_in(t, .Dir { dir: s.dir }) {
+        let own: Group = if s.trees.told.get_view(d) is .Some(w) {
+            match w.fate { .Clean | .Unpushed => .Harmless, .Ignored => .Ignored, _ => .Held }
+        } else {
+            .Held
+        }
+        if group is .Worktrees || group == own { out.push(d) }
+    }
+    out
+}
+
+/// Says on row `r` about the worktree `d` what would be lost with it.
+fn State.say_worktree(s: State, c: Look, t: fleam.Tree, d: u32, mut r: Row) {
+    r.amount = bytes(t.frees(d))
+    r.note_tail = false
+    let .Some(w) = s.trees.told.get_view(d) else {
+        r.note = if s.trees.asked.contains(d) { "Asking git" } else { "Git worktree" }
+        r.tone = .Plain
+        return
+    }
+    let (what, when) = (sentence(w.verdict), ", used ${ago(w.idle_days(t, d))}")
+    r.note = what.clone()
+    // The heading and the name of the folder say most of what is left out for the age.
+    let brief = what.replace(", which git ignores", "").replace("Branch ${w.branch} keeps", "Its branch keeps")
+    for says in ["$what$when", "$brief$when"] { if wide(says, c.small) + 17.0 <= s.note_room(r, 0u32) { r.note = says.clone(); break } }
+    r.tone = if w.fate.is_safe() { .Good } else { .Care }
+    r.mark = .Some(match w.fate { .Clean | .Unpushed => .Check, .Locked => .Lock, .Unknown | .Gone => .Help, _ => .Alert })
+}
+
+/// Explains the worktree `d` to somebody who picked it.
+fn State.explain_worktree(s: State, d: u32) -> Told {
+    let .Some(w) = s.trees.told.get_view(d) else {
+        return Told {
+            badge: "Git worktree", tone: .Plain, command: "",
+            says: if s.trees.asked.contains(d) {
+                "Asking git what would be lost with it."
+            } else {
+                "A second working copy of a project. Before it leaves, fleam asks git what would be lost with it."
+            },
+        }
+    }
+    let of = if w.repository == "" { "" } else { " of ${std.path.file_name(w.repository) ?? w.repository}" }
+    let on = if w.branch == "" { "" } else { ", on branch ${shown(w.branch)}" }
+    let locked = if w.locked is .Some(why) && why != "" { " The lock says: $why." } else { "" }
+    Told {
+        badge: if w.fate.is_safe() { "No work lost" } else { "Look first" },
+        tone: if w.fate.is_safe() { .Good } else { .Care },
+        says: "Git worktree$of$on. ${sentence(w.verdict)}.$locked",
+        command: "",
+    }
+}

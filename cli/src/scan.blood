@@ -1,0 +1,724 @@
+/// The parallel walk that measures a filesystem, and the reuse that makes measuring it again cheap.
+///
+/// A worker keeps the directories it found on a private stack and hands the shallow half to the
+/// shared channel when another worker is idle. Paths are opened relative to the scan root, so no
+/// descriptor outlives the directory it lists.
+namespace fleam
+
+/// Files at least this large get their own row; smaller ones only count toward their directory.
+pub const BIG: u64 = 262_144u64
+/// Threads that wait on the disk. More than the cores, because many of them wait.
+pub const WORKERS: u64 = 32u64
+/// Files this large are often databases or disk images that grow in place, and Windows does not say so while a program has them open.
+const GROWS: u64 = 67_108_864u64
+/// A file changed in place this recently may be changing still.
+const RECENT: u64 = 172_800u64
+/// A file written this recently may not be finished.
+const FRESH: u64 = 600u64
+
+/// Bytes that a worker finds before it says so, however few files they are in.
+const TOLD: u64 = 268_435_456u64
+const LIST: u64 = 65_536u64
+/// Rows that a worker keeps to itself before it hands them over.
+const KEPT: u64 = 2048u64
+/// `PATH_MAX`, less the NUL.
+const LONGEST: u64 = 4095u64
+/// `O_RDONLY | O_NOATIME` of Linux.
+const NO_ACCESS_TIME: i32 = 0x4_0000i32
+const MOUNT_ROOT: u64 = 0x2000u64
+const STAT_FLAGS: i32 = std.os.AT_SYMLINK_NOFOLLOW | std.os.AT_STATX_DONT_SYNC
+/// All of `STATX_BASIC_STATS` but the access time, and the birth time.
+const STAT_FIELDS: u32 = 0xFFFu32 & ~32u32
+const BIRTH: u32 = 0x800u32
+const DIR_BITS: u32 = 26u32
+/// The part of a directory's id that is its row among its worker's.
+const ROW: u32 = (1u32 << DIR_BITS) - 1u32
+
+@derive(Copy)
+priv struct DirRec {
+    parent: u32, name_at: u32, name_len: u16, flags: u16,
+    files: u32, newest: u32, mtime: u64, ctime: u64, own: u64, ino: u64,
+}
+@derive(Copy)
+priv struct FileRec { dir: u32, name_at: u32, name_len: u16, nlink: u16, mtime: u32, disk: u64, size: u64, ino: u64 }
+@derive(Copy)
+priv struct LinkRec { ino: u64, dir: u32, sectors: u32, nlink: u16, outside: u16 }
+/// What a helper measured for a directory another worker owns.
+@derive(Copy)
+priv struct Extra { dir: u32, files: u32, newest: u32, flags: u16, own: u64 }
+
+/// One directory still to visit: its path in the owner's `paths`, its row in the last scan, and which of the [[Plan.places]] the directory around it is in.
+@derive(Copy)
+priv struct Job { parent: u32, at: u32, len: u32, name_len: u32, prior: u32, place: u32 }
+
+/// Work sent to an idle worker: directories to walk, or one chunk of a huge directory to measure.
+priv struct Batch { jobs: Vec<Job>, paths: std.bytes.Bytes, list: std.bytes.Bytes, dir: u32 }
+
+/// Everything one worker found.
+priv struct Found {
+    dirs: Vec<DirRec>, files: Vec<FileRec>, links: Vec<LinkRec>, extra: Vec<Extra>,
+    names: std.bytes.Bytes, skips: std.bytes.Bytes, errors: u64,
+    /// Files and bytes that the [[Meter]] does not know yet.
+    entries: u64, bytes: u64,
+}
+
+priv struct Worker {
+    id: u32
+    /// Rows of directories that it handed over; the ids of those in `out` go on from there.
+    given: u32
+    out: Found
+    stack: Vec<Job>
+    /// First job not yet given away.
+    base: u64
+    paths: std.bytes.Bytes
+    list: std.bytes.Bytes
+    stx: std.os.StatxBuf
+    /// The last path given to Windows.
+    wide: Vec<u16>
+}
+
+/// What a running scan has found so far, for whoever waits for it, and a way to call it off.
+pub struct Meter {
+    entries: std.sync.Atomic<u64>, bytes: std.sync.Atomic<u64>, stop: std.sync.Atomic<bool>
+    /// The number of the scan, and where it was found, for a [[Sketch]]. That is told only when `drawn` says that somebody listens, and
+    /// not by a scan that starts from an earlier one, nor by one of the file table of Windows, which learns the paths at its end.
+    run: std.sync.Atomic<u64>, heard: std.sync.Channel<Heard>, drawn: bool
+}
+
+/// What a scan that was called off fails with; no system uses it.
+pub const STOPPED: i32 = 9999i32
+
+pub fn Meter.new(drawn: bool) -> Meter {
+    Meter {
+        entries: std.sync.Atomic.new<u64>(0u64), bytes: std.sync.Atomic.new<u64>(0u64), stop: std.sync.Atomic.new<bool>(false),
+        run: std.sync.Atomic.new<u64>(0u64), heard: std.sync.Channel.new<Heard>(0u64), drawn,
+    }
+}
+
+pub fn Meter.release(move m: Meter) { let Meter { heard, .. } = move m; std.sync.Channel.release(move heard) }
+
+/// Gets ready for the next scan.
+pub fn Meter.clear(m: Meter) { m.entries.store(0u64, .Relaxed); m.bytes.store(0u64, .Relaxed); m.stop.store(false, .Relaxed); let _ = m.run.fetch_add(1u64, .Relaxed); () }
+
+/// Adds what `f` found since it was last added.
+fn Meter.add(m: Meter, mut f: Found) {
+    let _ = m.entries.fetch_add(f.entries, .Relaxed)
+    let _ = m.bytes.fetch_add(f.bytes, .Relaxed)
+    f.entries = 0u64
+    f.bytes = 0u64
+}
+
+/// What an older tree says: [[Tree.used]], [[Tree.in_use]] and what it holds itself; and whether the new one `stays` a scan of that time.
+@derive(Copy)
+pub struct Was { used: u64, in_use: u64, disk: u64, stays: bool }
+
+/// What a scan covers and what it may reuse.
+@derive(Copy)
+pub struct Plan {
+    root: [u8], root_fd: i32, dev: u64, now: u64, workers: u64, journal: Journal
+    /// Whether the root is the top of its filesystem or one of the [[drives]], and not a folder that is mounted there.
+    whole: bool = false
+    /// The root, and what else [[places_in]] says that the scan goes into.
+    places: [(str, u64)]
+    /// The mounts below the root that it does not go into, as paths below it.
+    away: [str]
+    /// Bytes in use on the disk now, and what the tree says that this one builds on.
+    used: u64, was: Option<Was>
+    /// Rows of the last scan to list again, sorted; every other row is then taken as it is. With
+    /// `None`, each directory is checked against the disk.
+    touched: Option<[u32]>
+    /// Files that gained or lost a name since the last scan, sorted.
+    relinked: [u64]
+    /// For each linked file of the last scan, how many of its names were not in the folder that is scanned again.
+    outside: [u16]
+}
+
+/// What a directory listing or `statx` says about one file. `nlink` is 0 when unknown.
+@derive(Copy)
+priv struct Seen { size: u64, sectors: u64, mtime: u64, born: u64, ino: u64, nlink: u16 }
+
+fn Found.new() -> Found {
+    Found { dirs: [], files: [], links: [], extra: [], names: std.bytes.Bytes.new(), skips: std.bytes.Bytes.new(), errors: 0u64, entries: 0u64, bytes: 0u64 }
+}
+
+/// A time before 1970 counts as then, and one after 2106 as that.
+@inline priv fn ns(sec: i64, nsec: u32) -> u64 { std.num.clamp(sec, 0i64, 0xFFFF_FFFFi64).to_u64() * NS + nsec.to_u64() }
+/// Allocated sectors, or 0 when the count is garbage, which WSL reports for some files on Windows drives. Nearly all of those are
+/// so small that they occupy nothing. No file occupies 512 TiB. One of less than 1 KiB can be given 1 GiB in advance, but not on
+/// those drives, whose files come without a time of birth.
+@inline priv fn sectors_of(stx: std.os.StatxBuf) -> u64 {
+    let most = if stx.size < 1024u64 && (stx.mask & BIRTH) == 0u32 { 21u64 } else { 40u64 }
+    if stx.blocks < 1u64 << most { stx.blocks } else { 0u64 }
+}
+
+/// What stands for a file or folder of Linux in a tree. The device is in it, for each one numbers its files alike, and a tree can have more than one: the
+/// subvolumes of btrfs and the layers of an overlay are devices of their own.
+@inline fn number_of(stx: std.os.StatxBuf) -> u64 { stx.ino ^ stx.dev().wrapping_mul(SPREAD) }
+
+/// Measures `list[..filled]`, one directory chunk, into `dir`'s totals. Subdirectories go on the stack.
+priv fn measure(
+    mut w: Worker, plan: Plan, dir: std.os.DirFd, list: std.bytes.Bytes, filled: u64, into: u32, prefix: Job,
+    was: Prior, mut sum: Extra,
+) needs { std.os.Libc } {
+    let cur = std.os.DirCursor.over(filled, 0u64)
+    while (try { cur.next_in_chunk(list)? } catch { std.os.Errno { .. } => .None }) is .Some(e) {
+        if e.dtype == 4u8 {
+            push_child(mut w, prefix, list.view_range(e.name_off, e.name_off + e.name_len), into, was)
+            continue
+        }
+        let ok = try { dir.statx_in(list, e.name_off, e.name_len, STAT_FLAGS, STAT_FIELDS, mut w.stx)?; true } catch {
+            // A file deleted since it was listed is not an error.
+            std.os.Errno { code } => { if code != std.os.ENOENT { w.out.errors += 1u64; sum.flags |= UNREADABLE }; false },
+        }
+        if !ok { continue }
+        if e.dtype == 0u8 && (w.stx.mode & 0xF000u16) == 0x4000u16 {
+            push_child(mut w, prefix, list.view_range(e.name_off, e.name_off + e.name_len), into, was)
+            continue
+        }
+        // Another file is mounted on this one. Nothing in the folder changes when that ends, so a refresh lists it again.
+        if (w.stx.attributes & MOUNT_ROOT) != 0u64 {
+            if prefix.name_len > 0u32 {
+                w.out.skips.push_bytes(w.paths.view_range(prefix.at.to_u64(), prefix.at.to_u64() + prefix.len.to_u64()))
+                w.out.skips.push_byte('/')
+            }
+            w.out.skips.push_bytes(list.view_range(e.name_off, e.name_off + e.name_len))
+            w.out.skips.push_byte(0u8)
+            sum.flags |= HOT
+            continue
+        }
+        let seen = Seen {
+            size: w.stx.size, sectors: sectors_of(w.stx), mtime: ns(w.stx.mtime_sec, w.stx.mtime_nsec),
+            born: if (w.stx.mask & BIRTH) != 0u32 { ns(w.stx.btime_sec, w.stx.btime_nsec) } else { 0u64 },
+            ino: number_of(w.stx),
+            nlink: if w.stx.nlink > 0xFFFFu32 { 0xFFFFu16 } else { w.stx.nlink.to_u16() },
+        }
+        count_file(mut w.out, plan.now, list.view_range(e.name_off, e.name_off + e.name_len), seen, into, mut sum)
+    }
+}
+
+/// Adds one file to the totals of its directory `into`, with rows of its own when it is large or linked.
+@inline
+priv fn count_file(mut out: Found, now: u64, name: [u8], f: Seen, into: u32, mut sum: Extra) {
+    if name.eq(b"CACHEDIR.TAG") { sum.flags |= TAGGED }
+    if name.eq(b".git") { sum.flags |= LINKED }
+    let disk = f.sectors * 512u64
+    let mtime = std.num.min(f.mtime / NS, 0xFFFF_FFFFu64).to_u32()
+    sum.files += 1u32
+    out.entries += 1u64
+    out.bytes += disk
+    // One more than a day ahead is a mistake, and would hide what changed beside it.
+    if mtime > sum.newest && f.mtime <= now + 86_400u64 * NS { sum.newest = mtime }
+    if (disk >= GROWS && std.os.target() is .Windows) || changing(f, now) { sum.flags |= HOT }
+    // A link row holds 31 bits of sectors; a 1 TiB hard-linked file counts once per name instead.
+    if f.nlink != 1u16 && f.sectors <= SECTORS.to_u64() {
+        out.links.push(LinkRec { ino: f.ino, dir: into, sectors: f.sectors.to_u32(), nlink: f.nlink, outside: 0u16 })
+    } else {
+        sum.own += disk
+    }
+    if disk >= BIG {
+        let name_at = out.names.len().to_u32()
+        out.names.push_bytes(name)
+        out.files.push(FileRec { dir: into, name_at, name_len: name.len.to_u16(), nlink: std.num.max(f.nlink, 1u16), mtime, disk, size: f.size, ino: f.ino })
+    }
+}
+
+/// Whether the file may grow without its directory changing: it was written moments ago, or lately
+/// and well after it was created. A file written once, such as an installed one, is neither.
+priv fn changing(f: Seen, now: u64) -> bool {
+    f.mtime + FRESH * NS >= now || (f.mtime + RECENT * NS >= now && f.mtime > f.born + 60u64 * NS)
+}
+
+@inline
+priv fn push_child(mut w: Worker, prefix: Job, name: [u8], parent: u32, was: Prior) {
+    let at = w.paths.len()
+    // The scan root is opened as "."; its children are plain names.
+    if prefix.name_len > 0u32 {
+        w.paths.copy_out(prefix.at.to_u64(), prefix.len.to_u64())
+        w.paths.push_byte('/')
+    }
+    w.paths.push_bytes(name)
+    let len = w.paths.len() - at
+    w.paths.push_byte(0u8)
+    w.stack.push(Job { parent, at: at.to_u32(), len: len.to_u32(), name_len: name.len.to_u32(), prior: was.find(name), place: prefix.place })
+}
+
+/// The subdirectories a directory had in the last scan, ready to be looked up by name.
+pub struct Prior { tree: Option<Tree>, kids: Vec<u64> }
+
+pub fn Prior.of(tree: Option<Tree>, d: u32) -> Prior from { tree } {
+    let kids: Vec<u64> = []
+    if tree is .Some(t) && d != NO_DIR {
+        let c = d + 1u32
+        while c < t.end(d) {
+            kids.push(name_key(t.name(c)) | c.to_u64())
+            c = t.end(c)
+        }
+        kids.sort_u64()
+    }
+    Prior { tree, kids }
+}
+
+pub fn Prior.find(p: Prior, name: [u8]) -> u32 {
+    if p.kids.len() == 0u64 { return NO_DIR }
+    let .Some(t) = p.tree else { return NO_DIR }
+    let key = name_key(name)
+    let i = p.kids.view_of().partition_point(|k: u64| -> bool { k < key })
+    while i < p.kids.len() && (p.kids[i] ^ key) >> 32u64 == 0u64 {
+        let c = (p.kids[i] & 0xFFFF_FFFFu64).to_u32()
+        if t.name(c).eq(name) { return c }
+        i += 1u64
+    }
+    NO_DIR
+}
+
+/// A hash of `name` in the high 32 bits, leaving the low ones for a row.
+priv fn name_key(name: [u8]) -> u64 { fnv(name) & 0xFFFF_FFFF_0000_0000u64 }
+
+/// Appends `b[from..from + count]` to `b` itself.
+@inline
+priv fn std.bytes.Bytes.copy_out(mut b: std.bytes.Bytes, from: u64, count: u64) {
+    let at = b.len()
+    b.resize(at + count, 0u8)
+    b.copy_within(at, from, count)
+}
+
+/// Visits one directory: reuses its last measurement when nothing can have changed, else lists it.
+priv fn visit(
+    mut w: Worker, plan: Plan, root: std.os.DirFd, start: Job, prior: Option<Tree>,
+    ch: std.sync.Channel<Batch>, busy: std.sync.Atomic<u64>, idle: std.sync.Atomic<u32>,
+) needs { std.os.Libc, DiskSys } {
+    let me = (w.id << DIR_BITS) | (w.given + w.out.dirs.len().to_u32())
+    let name_at = w.out.names.len().to_u32()
+    let job = start
+    let at = job.at.to_u64()
+    let len = job.len.to_u64()
+    // What does not answer, as a network drive without its network, must not even be opened.
+    for m in plan.away {
+        if !w.paths.view_range(at, at + len).eq(m) { continue }
+        w.out.skips.push_str(m)
+        w.out.skips.push_byte(0u8)
+        return
+    }
+    for i in 1..plan.places.len { if w.paths.view_range(at, at + len).eq(plan.places[i].0) { job.place = i.to_u32() } }
+    w.out.names.push_bytes(w.paths.view_range(at + len - job.name_len.to_u64(), at + len))
+    let rec = DirRec {
+        parent: job.parent, name_at, name_len: job.name_len.to_u16(), flags: 0u16,
+        files: 0u32, newest: 0u32, mtime: 0u64, ctime: 0u64, own: 0u64, ino: 0u64,
+    }
+
+    if prior is .Some(t) && job.prior != NO_DIR {
+        let same = (t.flags(job.prior) & HIDDEN) != 0u16 || if plan.touched is .Some(rows) { !has<u32>(rows, job.prior) } else if (t.flags(job.prior) & (HOT | UNREADABLE)) != 0u16 { false } else {
+            let ok = try { root.statx_in(w.paths, at, len, STAT_FLAGS, STAT_FIELDS, mut w.stx)?; true } catch { std.os.Errno { .. } => false }
+            // Folders made in the same moment have the same times.
+            ok && w.stx.dev() == plan.places[job.place.to_u64()].1 && number_of(w.stx) == t.ino(job.prior)
+                && ns(w.stx.mtime_sec, w.stx.mtime_nsec) == t.mtime(job.prior) && ns(w.stx.ctime_sec, w.stx.ctime_nsec) == t.ctime(job.prior)
+                && has_same_files(mut w, root, t, job)
+        }
+        if same { carry(mut w, plan, t, job, me, rec, 0u16); return }
+    }
+
+    if std.os.target() is .Windows { list_windows(mut w, plan, job, me, rec, prior); return }
+    let opened: Result<std.os.DirFd, i32> = try { .Ok(open_below(root, w.paths, at, len)?) } catch { std.os.Errno { code } => .Err(code) }
+    match move opened {
+        .Err(code) => {
+            // It is gone, or a file is in its place.
+            if (code == std.os.ENOENT || code == std.os.ENOTDIR) && job.parent != NO_DIR {
+                w.out.names.truncate(name_at.to_u64())
+                // One that [[carry]] sent here is mounted on another file, and was skipped before.
+                if code == std.os.ENOTDIR && plan.touched is .Some(_) && job.prior == NO_DIR {
+                    w.out.skips.push_bytes(w.paths.view_range(at, at + len))
+                    w.out.skips.push_byte(0u8)
+                }
+                return
+            }
+            // Its own blocks still count, as they do for `du`.
+            let _ = try { root.statx_in(w.paths, at, len, STAT_FLAGS, STAT_FIELDS, mut w.stx)?; rec.own = sectors_of(w.stx) * 512u64 } catch {
+                std.os.Errno { .. } => {},
+            }
+            rec.flags = UNREADABLE
+            w.out.errors += 1u64
+            w.out.dirs.push(rec)
+        },
+        .Ok(dir) => {
+            list_dir(mut w, plan, dir, job, me, rec, name_at.to_u64(), prior, ch, busy, idle)
+            std.os.DirFd.close_quiet(move dir)
+        },
+    }
+}
+
+/// Whether the files that `t` names in the folder of `job` are as they were. One that grows in place leaves no trace in its folder.
+priv fn has_same_files(mut w: Worker, root: std.os.DirFd, t: Tree, job: Job) -> bool needs { std.os.Libc } {
+    let end = w.paths.len()
+    let (from, to) = t.files_in(job.prior)
+    for i in from..to {
+        w.paths.truncate(end)
+        w.paths.copy_out(job.at.to_u64(), job.len.to_u64())
+        w.paths.push_byte('/')
+        w.paths.push_bytes(t.file_name(i))
+        let len = w.paths.len() - end
+        w.paths.push_byte(0u8)
+        let there = try { root.statx_in(w.paths, end, len, STAT_FLAGS, STAT_FIELDS, mut w.stx)?; true } catch { std.os.Errno { .. } => false }
+        let same = there && w.stx.size == t.file_size(i) && sectors_of(w.stx) * 512u64 == t.file_disk(i)
+            && std.num.min(ns(w.stx.mtime_sec, w.stx.mtime_nsec) / NS, 0xFFFF_FFFFu64) == t.file_mtime(i).to_u64()
+        if !same { w.paths.truncate(end); return false }
+    }
+    w.paths.truncate(end)
+    true
+}
+
+/// Opens the folder at the path `b[at..at + len]` below `root`. Linux takes at most [[LONGEST]] bytes of a path at once.
+priv fn open_below(root: std.os.DirFd, b: std.bytes.Bytes, at: u64, len: u64) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    if len <= LONGEST {
+        if std.os.target() is .Linux {
+            // Only the owner of a folder may read it without a new access time.
+            try {
+                let fd = root.open_at_bytes(b.view_range(at, at + len), NO_ACCESS_TIME | std.os.o_directory() | std.os.o_nofollow(), 0u32)?
+                return std.os.DirFd.from_raw(std.os.into_raw(move fd))
+            } catch {
+                std.os.Errno { code } => if code != std.os.EPERM { fail std.os.Errno { code } },
+            }
+        }
+        return root.open_dir_at_nofollow_in(b, at, len)?
+    }
+    let cut = at + LONGEST
+    while b.byte(cut) != '/' { cut -= 1u64 }
+    let up = root.open_dir_at_nofollow_bytes(b.view_range(at, cut))?
+    defer std.os.DirFd.close_quiet(move up)
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(b.view_range(cut + 1u64, at + len))
+    rest.push_byte(0u8)
+    open_below(up, rest, 0u64, rest.len() - 1u64)?
+}
+
+priv fn has<T: Copy + std.Ord + std.Eq>(sorted: [T], x: T) -> bool {
+    let i = sorted.partition_point(|y: T| -> bool { y < x })
+    i < sorted.len && sorted[i] == x
+}
+
+priv fn list_dir(
+    mut w: Worker, plan: Plan, dir: std.os.DirFd, job: Job, me: u32, start: DirRec, name_at: u64, prior: Option<Tree>,
+    ch: std.sync.Channel<Batch>, busy: std.sync.Atomic<u64>, idle: std.sync.Atomic<u32>,
+) needs { std.os.Libc, DiskSys } {
+    let rec = start
+    try { dir.statx_self(STAT_FIELDS, mut w.stx)? } catch { std.os.Errno { .. } => {
+        rec.flags = UNREADABLE
+        w.out.errors += 1u64
+        w.out.dirs.push(rec)
+        return
+    } }
+    let own = w.paths.view_range(job.at.to_u64(), job.at.to_u64() + job.len.to_u64())
+    let place = plan.places[job.place.to_u64()]
+    if job.parent != NO_DIR && (w.stx.dev() != place.1 || ((w.stx.attributes & MOUNT_ROOT) != 0u64 && !own.eq(place.0))) {
+        w.out.names.truncate(name_at)
+        w.out.skips.push_bytes(own)
+        w.out.skips.push_byte(0u8)
+        return
+    }
+    rec.mtime = ns(w.stx.mtime_sec, w.stx.mtime_nsec)
+    rec.ctime = ns(w.stx.ctime_sec, w.stx.ctime_nsec)
+    rec.ino = number_of(w.stx)
+    let whole = if job.parent == NO_DIR && plan.whole { WHOLE } else { 0u16 }
+    let sum = Extra { dir: me, files: 0u32, newest: 0u32, flags: whole, own: sectors_of(w.stx) * 512u64 }
+    // Reserve the row before children record it as their parent.
+    let slot = w.out.dirs.len()
+    w.out.dirs.push(rec)
+
+    let was = Prior.of(prior, job.prior)
+    let list = std.mem.replace(mut w.list, std.bytes.Bytes.new())
+    let cur = std.os.DirCursor.new()
+    loop {
+        let more = try { cur.read_chunk(dir, mut list, LIST)? } catch {
+            // A folder deleted since it was opened is not an error.
+            std.os.Errno { code } => { if code != std.os.ENOENT { w.out.errors += 1u64; sum.flags |= UNREADABLE }; false },
+        }
+        if !more { break }
+        let filled = cur.chunk_bytes()
+        // A full chunk means a huge directory: let idle workers measure it while this one lists on.
+        if filled > LIST / 2u64 && plan.workers > 1u64 && idle.load(.Relaxed) > 0u32 {
+            let paths = std.bytes.Bytes.new()
+            paths.push_bytes(w.paths.view_range(job.at.to_u64(), job.at.to_u64() + job.len.to_u64() + 1u64))
+            let chunk = std.bytes.Bytes.new()
+            chunk.push_bytes(list.view_range(0u64, filled))
+            let _ = busy.fetch_add(1u64, .AcqRel)
+            let _ = ch.send(Batch { jobs: [Job { at: 0u32, ..job }], paths, list: chunk, dir: me })
+        } else {
+            measure(mut w, plan, dir, list, filled, me, job, was, mut sum)
+        }
+    }
+    w.list = move list
+    // Times too close to the scan could hide a change made in the same clock tick.
+    if rec.mtime + 2u64 * NS >= plan.now { sum.flags |= HOT }
+    rec.files = sum.files
+    rec.newest = sum.newest
+    rec.flags = sum.flags
+    rec.own = sum.own
+    w.out.dirs[slot] = rec
+}
+
+/// Keeps what the last scan knew about a directory, adding `flags`, and queues its subdirectories.
+priv fn carry(mut w: Worker, plan: Plan, t: Tree, job: Job, me: u32, rec: DirRec, flags: u16) {
+    let d = job.prior
+    let kept = flags | t.flags(d)
+    if (kept & UNREADABLE) != 0u16 { w.out.errors += 1u64 }
+    w.out.dirs.push(DirRec { files: t.direct(d), newest: t.newest_direct(d), mtime: t.mtime(d), ctime: t.ctime(d), own: t.own(d), ino: t.ino(d), flags: kept, ..rec })
+    let (f, f_end) = t.files_in(d)
+    for i in f..f_end {
+        let name_at = w.out.names.len().to_u32()
+        w.out.names.push_bytes(t.file_name(i))
+        w.out.files.push(FileRec {
+            dir: me, name_at, name_len: t.file_name(i).len.to_u16(), nlink: t.file_nlink(i), mtime: t.file_mtime(i),
+            disk: t.file_disk(i), size: t.file_size(i), ino: t.file_ino(i),
+        })
+    }
+    let (l, l_end) = t.links_in(d)
+    for x in l..l_end {
+        let i = t.link(x)
+        w.out.links.push(LinkRec { ino: t.inode_ino(i), dir: me, sectors: t.inode_sectors(i) | REUSED, nlink: t.inode_nlink(i), outside: plan.outside[i.to_u64()] })
+    }
+    let end = t.end(d)
+    let unknown = Prior.of(.None, NO_DIR)
+    let c = d + 1u32
+    while c < end {
+        push_child(mut w, job, t.name(c), me, unknown)
+        w.stack[w.stack.len() - 1u64].prior = c
+        c = t.end(c)
+    }
+    // A folder that was skipped, for another disk was mounted on it, has no row.
+    let skips = t.skips()
+    if skips.len == 0u64 { return }
+    let own = std.bytes.Bytes.new()
+    t.push_rel(d, mut own)
+    if d != 0u32 { own.push_byte('/') }
+    let from: u64 = 0u64
+    while from < skips.len {
+        let to = std.bytes.find_byte(skips, from, skips.len, 0u8)
+        let path = skips[from..to]
+        if path.starts_with(own.view_of()) && std.bytes.find_byte(path, own.len(), path.len, '/') == path.len {
+            push_child(mut w, job, path[own.len()..], me, unknown)
+        }
+        from = to + 1u64
+    }
+}
+
+/// Measures a chunk of a directory that another worker is listing.
+priv fn help(mut w: Worker, plan: Plan, root: std.os.DirFd, move batch: Batch, prior: Option<Tree>) needs { std.os.Libc } {
+    let Batch { jobs, paths, list, dir: into } = move batch
+    w.paths = paths
+    let job = jobs[0u64]
+    let opened: Result<std.os.DirFd, i32> = try { .Ok(open_below(root, w.paths, 0u64, job.len.to_u64())?) } catch { std.os.Errno { code } => .Err(code) }
+    match move opened {
+        .Err(_) => {
+            w.out.errors += 1u64
+            w.out.extra.push(Extra { dir: into, files: 0u32, newest: 0u32, flags: UNREADABLE, own: 0u64 })
+        },
+        .Ok(dir) => {
+            let sum = Extra { dir: into, files: 0u32, newest: 0u32, flags: 0u16, own: 0u64 }
+            measure(mut w, plan, dir, list, list.len(), into, job, Prior.of(prior, job.prior), mut sum)
+            w.out.extra.push(sum)
+            std.os.DirFd.close_quiet(move dir)
+        },
+    }
+}
+
+/// Gives the shallow half of the stack, usually the largest subtrees, to whoever is waiting.
+priv fn donate(mut w: Worker, ch: std.sync.Channel<Batch>, busy: std.sync.Atomic<u64>) {
+    let n = w.stack.len() - w.base
+    let give = (n + 1u64) / 2u64
+    let jobs: Vec<Job> = Vec.with_capacity(give)
+    let paths = std.bytes.Bytes.new()
+    for i in w.base..w.base + give {
+        let j = w.stack[i]
+        jobs.push(Job { at: paths.len().to_u32(), ..j })
+        paths.push_bytes(w.paths.view_range(j.at.to_u64(), j.at.to_u64() + j.len.to_u64() + 1u64))
+    }
+    w.base += give
+    let _ = busy.fetch_add(1u64, .AcqRel)
+    let _ = ch.send(Batch { jobs, paths, list: std.bytes.Bytes.new(), dir: NO_DIR })
+}
+
+/// Brings what the worker found to the `pool` once it has `least` rows. On Windows it keeps them, for [[charge_single]] has to see all of them first.
+priv fn hand_over(mut w: Worker, pool: Pool, least: u64) {
+    if std.os.target() is .Windows || w.out.dirs.len() + w.out.links.len() < least { return }
+    let first = w.id << DIR_BITS | w.given
+    w.given += w.out.dirs.len().to_u32()
+    pool.gather(mut w.out, first)
+}
+
+priv fn work(
+    k: u64, plan: Plan, pool: Pool, meter: Meter, prior: Option<Tree>, ch: std.sync.Channel<Batch>, busy: std.sync.Atomic<u64>, idle: std.sync.Atomic<u32>,
+) -> Found needs { std.os.Libc, DiskSys } {
+    let root = std.os.DirFd.from_raw(plan.root_fd)
+    let draws = meter.drawn && prior is .None
+    let traces: Vec<Trace> = []
+    let w = Worker {
+        id: k.to_u32(), given: 0u32, out: Found.new(), stack: [], base: 0u64, paths: std.bytes.Bytes.new(), list: std.bytes.Bytes.new(), stx: std.os.zero_statx(), wide: [],
+    }
+    loop {
+        let _ = idle.fetch_add(1u32, .AcqRel)
+        let got: Option<Batch> = try { .Some(ch.recv()?) } catch { std.sync.ChannelClosed {} => .None }
+        let _ = idle.fetch_sub(1u32, .AcqRel)
+        let .Some(batch) = move got else { break }
+        w.stack.clear()
+        w.base = 0u64
+        if batch.dir == NO_DIR {
+            let Batch { jobs, paths, .. } = move batch
+            w.stack = jobs
+            w.paths = paths
+        } else {
+            let len = batch.jobs[0u64].len.to_u64()
+            let (files, disk) = (w.out.entries, w.out.bytes)
+            help(mut w, plan, root, move batch, prior)
+            hand_over(mut w, pool, KEPT)
+            if draws { trace(mut traces, w.paths.view_range(0u64, len), w.out.entries - files, w.out.bytes - disk) }
+        }
+        while w.stack.len() > w.base {
+            if w.stack.len() - w.base > 1u64 && idle.load(.Relaxed) > 0u32 { donate(mut w, ch, busy) }
+            let last = w.stack.len() - 1u64
+            let job = w.stack[last]
+            w.stack.truncate(last)
+            w.paths.truncate(job.at.to_u64() + job.len.to_u64() + 1u64)
+            // Without visits the queue is soon empty, and every worker leaves the way it always does.
+            if meter.stop.load(.Relaxed) { continue }
+            let (files, disk) = (w.out.entries, w.out.bytes)
+            visit(mut w, plan, root, job, prior, ch, busy, idle)
+            hand_over(mut w, pool, KEPT)
+            if draws { trace(mut traces, w.paths.view_range(job.at.to_u64(), job.at.to_u64() + job.len.to_u64()), w.out.entries - files, w.out.bytes - disk) }
+            if w.out.entries >= 1024u64 || w.out.bytes >= TOLD {
+                meter.add(mut w.out)
+                if draws {
+                    let below = std.bytes.Bytes.new()
+                    below.push_bytes(plan.root)
+                    let _ = meter.heard.send(Heard { run: meter.run.load(.Relaxed), root: below, traces: std.mem.replace(mut traces, []) })
+                }
+            }
+        }
+        if busy.fetch_sub(1u64, .AcqRel) == 1u64 { ch.close(); break }
+    }
+    let _ = std.os.DirFd.into_raw(move root)
+    hand_over(mut w, pool, 0u64)
+    let Worker { out, .. } = move w
+    out
+}
+
+/// Measures the filesystem under `path`, and answers its tree image. With `prior`, directories
+/// that did not change since that image keep their numbers. Windows learns which those are from the
+/// drive's change journal, and measures everything when the journal does not reach back that far.
+pub fn scan(path: [u8], workers: u64, now: u64, prior: Option<Tree>, prior_dir: u32, meter: Meter) -> std.bytes.Bytes
+    needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, DiskSys } fails { std.os.Errno }
+{
+    let .Some(t) = prior else { return walk(path, workers, now, .None, NO_DIR, .None, [], now, false, meter)? }
+    if std.os.target() is .Windows {
+        // Another folder can have taken the path since.
+        let other = if identity(path) is .Ok(at) { at.1 != t.ino(prior_dir) } else { false }
+        let news: Option<Changes> = if other { .None } else { changes(path, t.journal()) }
+        let .Some(since) = news else { return walk(path, workers, now, .None, NO_DIR, .None, [], now, false, meter)? }
+        let rows: Vec<u32> = []
+        // The journal mentions a file that a program holds open once, however much it grows after that.
+        for d in prior_dir..t.end(prior_dir) { if (t.flags(d) & HOT) != 0u16 || has<u64>(since.dirs.view_of(), t.ino(d)) { rows.push(d) } }
+        // A new name for a large file leaves no trace in the folder of its first one.
+        if since.relinked.len() > 0u64 {
+            let (from, to) = t.files_under(prior_dir)
+            for f in from..to { if has<u64>(since.relinked.view_of(), t.file_ino(f)) { rows.push(t.file_dir(f)) } }
+            rows.sort_unstable()
+        }
+        return walk(path, workers, now, prior, prior_dir, .Some(rows.view_of()), since.relinked.view_of(), t.measured(), false, meter)?
+    }
+    walk(path, workers, now, prior, prior_dir, .None, [], t.measured(), false, meter)?
+}
+
+/// The image of `t` after something under the directories `touched` was deleted: those are listed
+/// again and the rest is kept, so its age stays that of `t`.
+pub fn patch(t: Tree, workers: u64, touched: Vec<u32>) -> std.bytes.Bytes
+    needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, DiskSys } fails { std.os.Errno }
+{
+    let meter = Meter.new(false)
+    defer Meter.release(move meter)
+    walk(t.root(), workers, t.scanned(), .Some(t), 0u32, .Some(touched.view_of()), [], t.measured(), true, meter)?
+}
+
+/// Measures every file under `path`, for somebody who only waits for the end.
+fn scan_all(path: [u8], workers: u64) -> std.bytes.Bytes needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks, DiskSys } fails { std.os.Errno } {
+    let meter = Meter.new(false)
+    defer Meter.release(move meter)
+    scan(path, workers, std.sys.Clock.wall().ns.to_u64(), .None, NO_DIR, meter)?
+}
+
+/// What a scan of `path`, which is on the device `dev`, goes into: `path` itself, and once each subvolume of the same btrfs that is mounted inside. For each
+/// this answers the path below `path`, and the device. A subvolume that is not mounted, such as a snapshot, shares its blocks with others and stays out.
+priv fn places_in(path: str, dev: u64, mounted: Vec<Mount>) -> Vec<(str, u64)> needs { std.os.Libc, DiskSys } {
+    let out: Vec<(str, u64)> = [("", dev)]
+    let top = if path == "/" { path.clone() } else { "$path/" }
+    let disk = disk_under(path, mounted)
+    for m in mounted {
+        if m.dev != disk || !m.whole || !m.at.starts_with(top) { continue }
+        let own = try { place_of(m.at)?.0 } catch { std.os.Errno { .. } => continue }
+        // Other filesystems have one device for all their mounts.
+        if !out.any(|p: (str, u64)| -> bool { p.1 == own }) { out.push((m.at[top.len()..].clone(), own)) }
+    }
+    out
+}
+
+/// The mounts that a scan of `path` meets and does not go into, for they are none of its `places`, as paths below `path`.
+priv fn away_in(path: str, places: Vec<(str, u64)>, mounted: Vec<Mount>) -> Vec<str> {
+    let out: Vec<str> = []
+    let top = if path == "/" { path.clone() } else { "$path/" }
+    // Another mount can hide one, and the folder that has its path then is one like any other.
+    let met: Vec<str> = [""]
+    for m in mounted {
+        if under(path, m.at) { met[0] = m.id.clone(); continue }
+        if !m.at.starts_with(top) || !met.contains(m.up) { continue }
+        let own = m.at[top.len()..].clone()
+        if places.any(|p: (str, u64)| -> bool { p.0 == own }) { met.push(m.id.clone()) } else { out.push(own) }
+    }
+    out
+}
+
+priv fn walk(
+    path: [u8], workers: u64, now: u64, prior: Option<Tree>, prior_dir: u32, touched: Option<[u32]>, relinked: [u64], measured: u64, patched: bool, meter: Meter,
+) -> std.bytes.Bytes
+    needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, DiskSys } fails { std.os.Errno }
+{
+    let (dev, volume) = place_of(path)?
+    let (text, mounted) = (std.text.from_utf8_lossy(path), mounts("self"))
+    // An overlay says how full the disk below it is, and what else that holds is not in its files.
+    let whole = mounted.any(|m: Mount| -> bool { m.at == text && m.whole && !m.kind.contains("overlay") })
+    let places = places_in(text, dev, mounted)
+    let away = away_in(text, places, mounted)
+    let root = if std.os.target() is .Windows { std.os.DirFd.from_raw(-1i32) } else { std.os.DirFd.open_path_bytes(path, true)? }
+    defer std.os.DirFd.close_quiet(move root)
+    let outside: Vec<u16> = []
+    if prior is .Some(t) {
+        for i in 0..t.inodes() { outside.push(t.inode_nlink(i.to_u32())) }
+        for l in t.links_in(prior_dir).0..t.links_in(t.end(prior_dir) - 1u32).1 {
+            let i = t.link(l).to_u64()
+            outside[i] = std.num.max(outside[i], 1u16) - 1u16
+        }
+    }
+    let plan = Plan {
+        root: path, root_fd: root.raw_fd(), dev, now, workers, whole, places: places.view_of(), away: away.view_of(), touched, relinked, outside: outside.view_of(),
+        used: volume.used, was: if prior is .Some(t) { .Some(Was { used: t.used(), in_use: t.in_use(), disk: t.disk(prior_dir), stays: patched }) } else { .None },
+        // A tree that is only patched still has to catch up from where it was.
+        journal: if patched && prior is .Some(t) {
+            t.journal()
+        } else if std.os.target() is .Windows {
+            journal(path, 0u64)
+        } else {
+            Journal { id: 0u64, next: 0u64 }
+        },
+    }
+    let ch: std.sync.Channel<Batch> = std.sync.Channel.unbounded<Batch>()
+    let busy = std.sync.Atomic.new<u64>(1u64)
+    let idle = std.sync.Atomic.new<u32>(0u32)
+    let first = std.bytes.Bytes.new()
+    first.push_bytes(b".\0")
+    let _ = ch.send(Batch {
+        jobs: [Job { parent: NO_DIR, at: 0u32, len: 1u32, name_len: 0u32, prior: if prior is .Some(_) { prior_dir } else { NO_DIR }, place: 0u32 }],
+        paths: first, list: std.bytes.Bytes.new(), dir: NO_DIR,
+    })
+    let pool = Pool.new()
+    let found = std.tasks.run_workers<Found>(workers) { k => work(k, plan, pool, meter, prior, ch, busy, idle) }
+    std.sync.Channel.release(move ch)
+    if meter.stop.load(.Relaxed) { let _ = Pool.open(move pool); fail std.os.Errno { code: STOPPED } }
+    if std.os.target() is .Windows { charge_single(mut found) }
+    build(move pool, move found, path, plan, measured)
+}

@@ -1,0 +1,79 @@
+/// A rough tree of what a scan has found so far, to look at while it runs.
+namespace fleam
+
+/// How many names of a path the sketch tells apart. What is deeper counts where that ends.
+const NAMES: u64 = 3u64
+
+/// Files in the folder `path`, below the root of the scan, or in one that counts there.
+struct Trace { path: std.bytes.Bytes, files: u32, disk: u64 }
+
+/// What one worker of scan number `run` found below `root` since it last told.
+pub struct Heard { run: u64, root: std.bytes.Bytes, traces: Vec<Trace> }
+
+/// Adds files directly in the folder `path` to `traces`. Folders that are visited one after another mostly count in the same place.
+fn trace(mut traces: Vec<Trace>, path: [u8], files: u64, disk: u64) {
+    if files == 0u64 { return }
+    let (end, names) = (0u64, 0u64)
+    while end < path.len { if path[end] == '/' { names += 1u64; if names == NAMES { break } }; end += 1u64 }
+    // The root of the scan is opened as ".".
+    let at = if path.eq(b".") { path[..0u64] } else { path[..end] }
+    if traces.len() == 0u64 || !traces[traces.len() - 1u64].path.view_of().eq(at) {
+        let own = std.bytes.Bytes.new()
+        own.push_bytes(at)
+        traces.push(Trace { path: own, files: 0u32, disk: 0u64 })
+    }
+    let last = traces.len() - 1u64
+    traces[last].files += files.to_u32()
+    traces[last].disk += disk
+}
+
+pub struct Sketch {
+    /// The scan that it is of; what is heard of an earlier one is dropped.
+    run: u64, root: std.bytes.Bytes
+    /// The one and only [[Found]] that the tree is built from, and the row in it of each path by its [[fnv]].
+    found: Vec<Found>, rows: Map<u64, u32>
+}
+
+/// An empty sketch for scan number `run`, or for one after that.
+pub fn Sketch.new(run: u64) -> Sketch { Sketch { run, root: std.bytes.Bytes.new(), found: [Found.new()], rows: Map.new() } }
+
+pub fn Sketch.add(mut s: Sketch, heard: Heard) {
+    if heard.run < s.run { return }
+    if heard.run != s.run || !s.root.view_of().eq(heard.root.view_of()) { s = Sketch.new(heard.run); s.root.push_bytes(heard.root.view_of()) }
+    for p in heard.traces {
+        let r = s.row(p.path.view_of()).to_u64()
+        s.found[0u64].dirs[r].files += p.files
+        s.found[0u64].dirs[r].own += p.disk
+    }
+}
+
+/// The row of the folder `path`, made when it is new.
+priv fn Sketch.row(mut s: Sketch, path: [u8]) -> u32 {
+    let key = fnv(path)
+    let known = s.rows.get(key) ?? NO_DIR
+    if known != NO_DIR { return known }
+    let from = path.len
+    while from > 0u64 && path[from - 1u64] != '/' { from -= 1u64 }
+    let parent = if path.len == 0u64 { NO_DIR } else { s.row(path[..std.num.max(from, 1u64) - 1u64]) }
+    let r = s.found[0u64].dirs.len().to_u32()
+    let name_at = s.found[0u64].names.len().to_u32()
+    s.found[0u64].names.push_bytes(path[from..])
+    s.found[0u64].dirs.push(DirRec {
+        parent, name_at, name_len: (path.len - from).to_u16(), flags: 0u16, files: 0u32, newest: 0u32, mtime: 0u64, ctime: 0u64, own: 0u64, ino: 0u64,
+    })
+    s.rows.insert(key, r)
+    r
+}
+
+/// The tree so far, at the folder `path`; `None` until the scan has come to it.
+pub fn Sketch.answer(s: Sketch, path: [u8], now: u64) -> Option<Answer> needs { std.os.Libc, std.tasks.Tasks, DiskSys } {
+    if s.rows.len() == 0u64 { return .None }
+    let volume = try { place_of(path)?.1 } catch { std.os.Errno { .. } => return .None }
+    let plan = Plan {
+        root: s.root.view_of(), root_fd: -1i32, dev: 0u64, now, workers: 1u64, journal: Journal { id: 0u64, next: 0u64 }, used: volume.used, was: .None,
+        places: [], away: [], touched: .None, relinked: [], outside: [],
+    }
+    let image = build(Pool.new(), s.found.clone(), s.root.view_of(), plan, now)
+    let dir = at_path(Tree.over(image.view_of()), path)?
+    .Some(Answer { image: std.ReadMap.from_bytes(move image), dir, source: .Measured, volume })
+}

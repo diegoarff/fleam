@@ -1,0 +1,251 @@
+/// The search over the whole tree, which also starts what can be done by its name; and what the words of a search mean.
+namespace fleamwindow
+
+struct Search {
+    on: bool = false
+    /// Whether the keys write in the field. Then the arrows go through the list all the same.
+    typing: bool = false
+    text: str = ""
+    /// What was found, in the order of the tree, and the largest of it. Each search has its own number.
+    no: u64 = 0u64
+    all: Vec<fleam.Hit> = []
+    hits: Vec<fleam.Hit> = []
+    /// The folder shown when the search began.
+    from: u32 = 0u32
+}
+
+/// Something to do, by its name; or a search to start from.
+struct Deed { sign: Icon, name: str, cap: str, does: Msg }
+
+/// What the search offers besides folders and files.
+fn State.deeds(s: State) -> Vec<Deed> {
+    let out: Vec<Deed> = []
+    for q in [("Files changed in the last 7 days", "<7d"), ("Videos over 100 MB", "videos >100mb")] {
+        out.push(Deed { sign: .Search, name: q.0.clone(), cap: q.1.clone(), does: .Query { text: q.1.clone() } })
+    }
+    out.push(Deed { sign: .Copy, name: "Find duplicate files", cap: "", does: .Twins })
+    if s.known.worktrees.len() > 0u64 { out.push(Deed { sign: .Branch, name: "List Git worktrees", cap: "", does: .Tab { tab: .Worktrees } }) }
+    out.push(Deed { sign: .Rise, name: if s.known.since > 0u64 { "See what grew" } else { "See what is new this week" }, cap: "", does: .Tab { tab: .Growth } })
+    out.push(Deed { sign: .Clock, name: if s.lens is .Kind { "Color the map by age" } else { "Change the colors of the map" }, cap: "L", does: .NextLens })
+    if s.roomy { out.push(Deed { sign: .Layers, name: if s.layers { "Show the map flat" } else { "Show the map in layers" }, cap: "V", does: .Layers }) }
+    if s.known.thrown_count > 0u64 { out.push(Deed { sign: .Bin, name: "See what is in the ${bin_name()}", cap: "", does: .Tab { tab: .Trash } }) }
+    if s.known.thrown_count > 0u64 { out.push(Deed { sign: .Bin, name: "Empty the ${bin_name()}…", cap: "", does: .Dialog { dialog: .Empty } }) }
+    if s.undo.len() > 0u64 { out.push(Deed { sign: .Undo, name: "Put back what last went to the ${bin_name()}", cap: "Ctrl Z", does: .Undo }) }
+    out.push(Deed { sign: .Disk, name: "Look at another disk or folder", cap: "Ctrl O", does: .Menu })
+    out.push(Deed { sign: .Refresh, name: "Scan again", cap: "F5", does: .Rescan })
+    if std.os.target() is .Windows { out.push(Deed { sign: .Shield, name: "Scan with administrator rights", cap: "", does: .Admin }) }
+    for k in COLORS { out.push(Deed { sign: k.deed().1, name: k.deed().0, cap: if k == s.colors { "now" } else { "" }, does: .Paint { colors: k } }) }
+    for z in ZOOMS { out.push(Deed { sign: z.0, name: z.1.clone(), cap: z.2.clone(), does: .Zoom { by: z.3 } }) }
+    out.push(Deed { sign: .Help, name: "Show help and all keys", cap: "?", does: .Dialog { dialog: .Keys } })
+    out
+}
+
+/// Ends the search, unless the deed is one, and does number `at` of [[State.deeds]].
+fn State.perform(mut s: State, t: fleam.Tree, at: u64) {
+    let does = s.deeds()[at].does.clone()
+    if !(does is .Query { .. }) { s.on_tree(t, .Shut) }
+    s.on(.Some(t), does)
+}
+
+/// As many results as the list takes.
+const HITS: u64 = 5000u64
+
+/// Finds what the user searches for in `t`.
+fn State.look_up(mut s: State, t: fleam.Tree) {
+    // A path finds what it leads to, also as the rows show it, and that comes first.
+    let path = s.search.text.replace("\\", "/")
+    s.search.no = s.rev
+    s.search.all = search(t, short(s, path).replace("~/", "").replace("/", " "))
+    s.search.hits = largest_of(t, s.search.all, HITS)
+    if path.starts_with("~/") { path = path.replace("~/", "${s.home}/") }
+    if hit_by(t, path) is .Some(own) { s.search.hits.sort_by(|a: fleam.Hit, b: fleam.Hit| -> std.Ordering { (a != own).cmp(b != own) }) }
+}
+
+/// Whether anything that was found is in `dir`.
+fn State.found_in(s: State, t: fleam.Tree, dir: u32) -> bool {
+    for h in s.search.all { if t.within(place(t, h), dir) { return true } }
+    false
+}
+
+/// Whether the keys write in the field.
+fn State.typing(s: State) -> bool { s.search.on && s.search.typing }
+
+/// Whether the list shows what the search offers or found.
+fn State.searching(s: State) -> bool { s.stage is .Choose && s.search.on }
+
+/// Whether the user can select anything in the list.
+fn State.any_can_go(s: State, t: fleam.Tree) -> bool { for l in s.rows.lines { if hit_at(l.item) is .Some(h) && s.can_go(t, h) { return true } }; false }
+
+/// What files are by their types, and the words that a search has for them.
+priv const FORMS: [(str, str, str); 10] = [
+    ("A video", " mp4 mkv mov avi webm m4v wmv flv ", " video videos movie movies "),
+    ("A picture", " jpg jpeg png gif heic webp tif tiff bmp svg raw cr2 nef arw dng psd ", " picture pictures photo photos image images "),
+    ("A recording", " mp3 flac wav m4a ogg opus aac aiff ", " recording recordings song songs music audio "),
+    ("An archive", " zip 7z rar tar gz tgz xz zst bz2 ", " archive archives "),
+    ("An installer", " exe msi msix dmg pkg deb rpm appimage ", " installer installers "),
+    ("A disk image", " iso img ", " installer installers "),
+    ("An AI model", " gguf safetensors ckpt pt pth onnx ", " model models "),
+    ("A virtual disk", " vdi vmdk qcow2 vhd vhdx ", " vm vms "),
+    ("A document", " pdf doc docx ppt pptx xls xlsx epub ", " document documents "),
+    ("A log", " log ", " logs "),
+]
+
+/// What a file of the type `ext` is, or nothing.
+fn form_of(ext: str) -> str {
+    for f in FORMS { if ext != "" && f.1.contains(" $ext ") { return f.0.clone() } }
+    ""
+}
+
+/// Which of `words` are in `name`, one bit for each.
+priv fn words_in(name: [u8], words: Vec<std.bytes.Bytes>) -> u32 {
+    let out: u32 = 0u32
+    for i in 0..words.len() { if has_text(name, words[i].view_of()) { out |= 1u32 << i.to_u32() } }
+    out
+}
+
+/// Whether `name` holds `text`, which is in lower case, whatever the case of the ASCII letters in `name`.
+@inline
+priv fn has_text(name: [u8], text: [u8]) -> bool {
+    if name.len < text.len { return false }
+    for i in 0..name.len - text.len + 1u64 {
+        if std.text.ascii_lower(name[i]) != text[0u64] { continue }
+        let k: u64 = 1u64
+        while k < text.len && std.text.ascii_lower(name[i + k]) == text[k] { k += 1u64 }
+        if k == text.len { return true }
+    }
+    false
+}
+
+/// What a search asks for: words, so many bytes or more or fewer, and a change so many days ago or longer, or less long.
+/// `forms` has the bit of each word that says what a file is, and what that is; `odd` is what looks like a size or an age, and is neither.
+priv struct Wish { words: Vec<std.bytes.Bytes>, forms: Vec<(u32, str)> = [], odd: Option<str> = .None, least: u64, under: u64, older: u64, newer: u64 }
+
+/// Reads a search. Spaces and slashes part its words. `>1gb`, `<200mb`, `>1y` and `<7d` are no words, and neither is the start of one of them.
+priv fn Wish.of(text: str) -> Wish {
+    let w = Wish { words: [], least: 0u64, under: 0xFFFF_FFFF_FFFF_FFFFu64, older: 0u64, newer: 0xFFFF_FFFF_FFFF_FFFFu64 }
+    for part in text.replace("/", " ").split(" ") {
+        let word = std.bytes.Bytes.new()
+        let given: [u8] = part
+        for c in given { word.push_byte(std.text.ascii_lower(c)) }
+        let b = word.view_of()
+        if b.len == 0u64 || w.words.len() == 32u64 { continue }
+        if b[0u64] != '<' && b[0u64] != '>' {
+            for f in FORMS { if f.2.contains(" ${std.text.from_utf8_lossy(b)} ") { w.forms.push((1u32 << w.words.len().to_u32(), f.0.clone())) } }
+            w.words.push(word)
+            continue
+        }
+        // In tenths, for `>1.5gb`.
+        let (n, i, point): (u64, u64, bool) = (0u64, 1u64, false)
+        let tenths = false
+        while i < b.len && n < 1_000_000u64 && (std.text.is_ascii_digit(b[i]) || (b[i] == '.' && !point)) {
+            if b[i] == '.' { point = true } else if !tenths { n = n * 10u64 + (b[i] - '0').to_u64(); tenths = point }
+            i += 1u64
+        }
+        if !tenths { n *= 10u64 }
+        let unit = std.text.from_utf8_lossy(b[i..])
+        let days: u64 = match unit { "d" => 1u64, "w" => 7u64, "mo" => 30u64, "y" => 365u64, _ => 0u64 }
+        let bytes: u64 = match unit {
+            "k" | "kb" => 1u64 << 10u32,
+            "m" | "mb" => 1u64 << 20u32,
+            "g" | "gb" => 1u64 << 30u32,
+            "t" | "tb" => 1u64 << 40u32,
+            _ => 0u64,
+        }
+        if unit != "" && days + bytes == 0u64 { w.odd = .Some(part.clone()) }
+        let more = b[0u64] == '>'
+        if days > 0u64 {
+            let age = n * days / 10u64
+            if more { w.older = age } else { w.newer = age }
+        }
+        if bytes > 0u64 {
+            let size = n.saturating_mul(bytes) / 10u64
+            if more { w.least = size } else { w.under = size }
+        }
+    }
+    w
+}
+
+priv fn Wish.fits(w: Wish, t: fleam.Tree, bytes: u64, changed: u32) -> bool {
+    let days = fleam.days_since(t, changed)
+    bytes >= w.least && bytes < w.under && days >= w.older && days < w.newer
+}
+
+/// The words that are in the name of the file `f`, or say what it is.
+priv fn Wish.met(w: Wish, t: fleam.Tree, f: u64) -> u32 {
+    let out = words_in(t.file_name(f), w.words)
+    if w.forms.len() > 0u64 {
+        let form = form_of(fleam.ext_of(t.file_name(f)))
+        for x in w.forms { if x.1 == form { out |= x.0 } }
+    }
+    out
+}
+
+/// Whether every word of the search `text` is in `name`.
+fn is_named(name: str, text: str) -> bool {
+    let words = Wish.of(text).words
+    words.len() > 0u64 && words_in(name, words) == 0xFFFF_FFFFu32 >> (32u32 - words.len().to_u32())
+}
+
+/// The least size in bytes and the least days without a change that the search `text` asks for; 0 for what it does not say.
+fn bounds(text: str) -> (u64, u64) { let w = Wish.of(text); (w.least, w.older) }
+
+/// The part of the search `text` that looks like a size or an age, and is neither.
+fn unread(text: str) -> Option<str> { Wish.of(text).odd }
+
+/// The `want` largest of many things.
+priv struct Largest { want: u64, kept: Vec<(fleam.Hit, u64)> = [], least: u64 = 0u64 }
+
+priv fn Largest.push(mut l: Largest, h: fleam.Hit, disk: u64) {
+    if disk < l.least { return }
+    l.kept.push((h, disk))
+    if l.kept.len() >= 8u64 * l.want + 64u64 { l.settle() }
+}
+
+/// Sorts what was kept, and drops what is not among the largest.
+priv fn Largest.settle(mut l: Largest) {
+    l.kept.sort_unstable_by(|a: (fleam.Hit, u64), b: (fleam.Hit, u64)| -> std.Ordering { b.1.cmp(a.1).then(a.0.cmp(b.0)) })
+    l.kept.truncate(l.want)
+    if l.want > 0u64 && l.kept.len() == l.want { l.least = l.kept[l.want - 1u64].1 }
+}
+
+/// The folders and large files of `t` that `text` finds, in the order of the tree.
+///
+/// A name holds at least one of the words, and the folders around it the others. Without a word, only files are found.
+/// A word such as `photos` also finds what is one; with a size or an age it finds only files, as in `videos >100mb`.
+priv fn search(t: fleam.Tree, text: str) -> Vec<fleam.Hit> {
+    let wish = Wish.of(text)
+    let words = wish.words
+    let bound = wish.least > 0u64 || wish.under < 0xFFFF_FFFF_FFFF_FFFFu64 || wish.older > 0u64 || wish.newer < 0xFFFF_FFFF_FFFF_FFFFu64
+    let out: Vec<fleam.Hit> = []
+    if words.len() > 0u64 || bound {
+        let every = if words.len() == 0u64 { 0u32 } else { 0xFFFF_FFFFu32 >> (32u32 - words.len().to_u32()) }
+        // The words in the path of each folder.
+        let met: Vec<u32> = Vec.filled(t.dirs, 0u32)
+        for d in 0u32..t.dirs.to_u32() {
+            if d > 0u32 {
+                let own = words_in(t.name(d), words)
+                met[d.to_u64()] = own | met[t.parent(d).to_u64()]
+                let named = own != 0u32 && met[d.to_u64()] == every && !(bound && wish.forms.len() > 0u64)
+                if named && wish.fits(t, t.disk(d), t.newest(d)) { out.push(fleam.Hit.Dir { dir: d }) }
+            }
+            let (from, to) = t.files_in(d)
+            for f in from..to {
+                let own = wish.met(t, f)
+                if (own != 0u32 || every == 0u32) && (own | met[d.to_u64()]) == every && wish.fits(t, t.file_disk(f), t.file_mtime(f)) {
+                    out.push(fleam.Hit.File { file: f })
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The `want` largest of `hits`, the largest first.
+priv fn largest_of(t: fleam.Tree, hits: Vec<fleam.Hit>, want: u64) -> Vec<fleam.Hit> {
+    let all = Largest { want }
+    for h in hits { all.push(h, t.hit_disk(h)) }
+    all.settle()
+    let out: Vec<fleam.Hit> = []
+    for h in all.kept { out.push(h.0) }
+    out
+}

@@ -1,0 +1,830 @@
+/// The map in depth: the folders from the one shown down to the picked thing are sheets above each other. Each is a map
+/// of its folder, and what leads on to the next one is lit.
+namespace fleamwindow
+
+/// How far the stack is turned and tilted, in radians, and the drag that does it.
+@derive(Copy, Eq)
+pub struct Spin {
+    turn: f32 = -0.3
+    tilt: f32 = 0.52
+    /// Whether the button is down, whether that is more than a click by now, and where the pointer was.
+    held: bool = false
+    moved: bool = false
+    x: f32 = 0.0
+    y: f32 = 0.0
+}
+
+/// Flat to layers has a little life in it; the way back just lands.
+priv const LIFT: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.55, bounce: 0.18 }, exit: ui.motion.Spring { duration: 0.42, bounce: 0.0 } }
+priv const CLIMB: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.42, bounce: 0.14 }, exit: ui.motion.Spring { duration: 0.42, bounce: 0.14 } }
+
+/// The least room the stack needs, with the names beside it.
+fn roomy(w: f32, h: f32) -> bool { w >= 540.0 && h >= 340.0 }
+
+/// The most sheets that a map `h` high shows well.
+priv fn most_floors(h: f32) -> u64 { std.num.clamp((h / 150.0).to_u64(), 3u64, 5u64) }
+
+/// One sheet of the stack.
+struct Floor {
+    /// The folder, a number for its path, and its name.
+    dir: u32, id: u64, name: str
+    sheet: Sheet
+    /// The tile that leads on.
+    lit: Option<u64>
+    /// The number of the sheet it came out of, or 0, and the rectangle there. `skips` folders between the two have no sheet.
+    under: u64, seat: Area, skips: u64
+    /// Its place in the stack, counted from the bottom, and how far it is out of that rectangle: before a change and after it.
+    slot: (f32, f32), rise: (f32, f32)
+}
+
+/// What the sheets depend on: the folder shown, the picked thing and what the filters leave, the tree and what is known about it, and the size of the map.
+@derive(Copy, Eq)
+struct Made {
+    dir: u32 = 0u32, aim: Option<fleam.Hit> = .None, fits: u64 = 0u64
+    no: u64 = 0u64, units: u64 = 0u64, shape: u64 = 0u64, known: bool = false
+    w: f32 = 0.0, h: f32 = 0.0
+}
+
+pub struct Tower {
+    priv floors: Vec<Floor> = []
+    /// The sheets that are on their way out.
+    priv gone: Vec<Floor> = []
+    priv step: Step = Step {}
+    /// How far the last change has come.
+    priv far: f32 = 1.0
+    /// What the sheets were made for, and what [[State.rev]] was.
+    priv made: Made = Made {}
+    priv dressed: u64 = 0u64
+}
+
+/// Where a sheet is now: the rectangle it fills, as if it lay on the lowest one, and its height.
+@derive(Copy)
+struct Stand { floor: u64, gone: bool, on: Area, z: f32, rise: f32, solid: f32 }
+
+/// How a point of a sheet gets on the screen.
+@derive(Copy)
+struct Eye {
+    x: f32, y: f32, w: f32, h: f32
+    sin_turn: f32, cos_turn: f32, sin_tilt: f32, cos_tilt: f32
+    /// How much shorter a sheet is than the flat map, the scale, and how far away the eye is.
+    squash: f32, zoom: f32, far: f32
+    /// The height between two sheets, and the middle of the stack, in sheets.
+    gap: f32, mid: f32
+}
+
+fn Eye.at(e: Eye, x: f32, y: f32, z: f32) -> ui.canvas.Pt {
+    let (u, v) = (x - e.w / 2.0, (y - e.h / 2.0) * e.squash)
+    let (across, near) = (u * e.cos_turn - v * e.sin_turn, u * e.sin_turn + v * e.cos_turn)
+    let k = e.zoom * e.far / (e.far - near * e.cos_tilt - z * e.sin_tilt)
+    ui.canvas.Pt.new(e.x + across * k, e.y + (near * e.sin_tilt - z * e.cos_tilt) * k)
+}
+
+/// The point at the height `z` that is seen at `px`, `py`.
+fn Eye.back(e: Eye, px: f32, py: f32, z: f32) -> (f32, f32) {
+    let (a, b) = ((px - e.x) / e.zoom / e.far, (py - e.y) / e.zoom / e.far)
+    let near = (b * (e.far - z * e.sin_tilt) + z * e.cos_tilt) / (e.sin_tilt + b * e.cos_tilt)
+    let across = a * (e.far - near * e.cos_tilt - z * e.sin_tilt)
+    let (u, v) = (across * e.cos_turn + near * e.sin_turn, near * e.cos_turn - across * e.sin_turn)
+    (u + e.w / 2.0, v / e.squash + e.h / 2.0)
+}
+
+/// The point `x`, `y` of the sheet that stands at `st`.
+fn Eye.on(e: Eye, st: Stand, x: f32, y: f32) -> ui.canvas.Pt { e.at(st.on.x + x * st.on.w / e.w, st.on.y + y * st.on.h / e.h, st.z) }
+
+/// The corners of `a` on that sheet: left and right at the back, right and left in front.
+fn Eye.quad(e: Eye, st: Stand, a: Area) -> [ui.canvas.Pt; 4] { [e.on(st, a.x, a.y), e.on(st, a.x + a.w, a.y), e.on(st, a.x + a.w, a.y + a.h), e.on(st, a.x, a.y + a.h)] }
+
+/// All of a sheet.
+priv fn all_of(w: f32, h: f32) -> Area { Area { x: 0.0, y: 0.0, w, h } }
+
+priv fn between(a: f32, b: f32, p: f32) -> f32 { a + (b - a) * p }
+
+/// The width of the names beside the stack.
+priv fn beside(w: f32) -> f32 { std.num.clamp(w * 0.21, 132.0, 220.0) }
+
+/// The room above the stack, for the name of what the path ends at.
+priv const ABOVE: f32 = 58.0
+priv const BELOW: f32 = 26.0
+/// How far one sheet is above the next, in heights of a sheet on the screen.
+priv const APART: f32 = 0.82
+
+/// The eye on `n` sheets at `p`, from 0 for the flat map to 1.
+priv fn Tower.eye(m: Tower, s: State, w: f32, h: f32, p: f32, mut v: ui.View<Msg>) -> Eye {
+    let turn = v.spring("spin turn", s.spin.turn, ui.motion.INSTANT)
+    let tilt = v.spring("spin tilt", s.spin.tilt, ui.motion.INSTANT)
+    let (room_w, room_h) = (w - beside(w) - 24.0, h - ABOVE - BELOW)
+    let n = m.floors.len()
+    let heights = v.spring("heights", 1.0 + APART * (std.num.max(n, 2u64) - 1u64).to_f32(), CLIMB)
+    // As deep as leaves no room unused at the angles it starts with. The eye makes what is near a little wider than the room.
+    let start = Spin {}
+    let (sn, cs, up) = (0.0 - std.f32.sin(start.turn), std.f32.cos(start.turn), std.f32.sin(start.tilt))
+    let share = room_h / heights / (room_w * 0.95)
+    let squash = std.num.clamp(w * (share * cs - sn * up) / (h * (cs * up - share * sn)), 0.3, 0.9)
+    let (sin_turn, cos_turn, sin_tilt, cos_tilt) = (std.f32.sin(turn), std.f32.cos(turn), std.f32.sin(tilt), std.f32.cos(tilt))
+    let wide = w * cos_turn + squash * h * std.f32.abs(sin_turn)
+    let high = (w * std.f32.abs(sin_turn) + squash * h * cos_turn) * sin_tilt
+    let zoom = std.num.min(room_w * 0.95 / wide, room_h / (high * heights))
+    let step = if n < 2u64 { 0.0 } else { std.num.min((room_h - high * zoom) / (n - 1u64).to_f32(), high * zoom * 1.12) }
+    let gap = v.spring("gap", step / (cos_tilt * zoom), CLIMB)
+    let mid = v.spring("mid", if n == 0u64 { 0.0 } else { (n - 1u64).to_f32() / 2.0 }, CLIMB)
+    // A high stack is seen from further away, so that its sheets stay about as large as each other.
+    let far = std.num.max(w * 3.4, gap * mid * sin_tilt * 14.0)
+    let e = Eye { x: 0.0, y: 0.0, w, h, sin_turn, cos_turn, sin_tilt, cos_tilt, squash, zoom, far, gap, mid }
+    // What the lowest and the highest sheet take up, seen like that, goes into the middle of the room, smaller if it has to.
+    let (x0, x1, y0, y1): (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0)
+    for z in [0.0f32 - gap * mid, gap * mid] { for x in [0.0f32, w] { for y in [0.0f32, h] {
+        let at = e.at(x, y, z)
+        x0 = std.num.min(x0, at.x); x1 = std.num.max(x1, at.x); y0 = std.num.min(y0, at.y); y1 = std.num.max(y1, at.y)
+    } } }
+    let fits = std.num.min(1.0, std.num.min(room_w / (x1 - x0), room_h / (y1 - y0)))
+    let (turned, tilted) = (turn * p, between(ui.motion.TAU / 4.0, tilt, p))
+    Eye {
+        x: between(w / 2.0, (beside(w) + w - 24.0 - (x0 + x1) * fits) / 2.0, p), y: between(h / 2.0, ABOVE + (room_h - (y0 + y1) * fits) / 2.0, p),
+        sin_turn: std.f32.sin(turned), cos_turn: std.f32.cos(turned), sin_tilt: std.f32.sin(tilted), cos_tilt: std.f32.cos(tilted),
+        squash: between(1.0, squash, p), zoom: between(1.0, zoom * fits, p), gap: gap * p, ..e
+    }
+}
+
+/// The picked thing, when it is in the folder shown.
+priv fn State.aim(s: State, t: fleam.Tree) -> Option<fleam.Hit> {
+    let hit = s.pick?
+    if t.within(place(t, hit), s.dir) && hit != (fleam.Hit.Dir { dir: s.dir }) { .Some(hit) } else { .None }
+}
+
+/// The folder in `d` whose sheet comes next on the way to `goal`. A folder that holds little more than one other thing has no sheet of its own.
+priv fn toward(t: fleam.Tree, f: Filter, units: Map<u32, bool>, d: u32, goal: fleam.Hit) -> Option<u32> {
+    let at = place(t, goal)
+    if at == d || !t.within(at, d) { return .None }
+    let c = at
+    while t.parent(c) != d { c = t.parent(c) }
+    let end = chain(t, f, units, c)
+    let e = dir_of(t, end)
+    while !t.within(at, e) { e = t.parent(e) }
+    // It is the tile of that one thing itself.
+    if end is .File { file } && (goal == (fleam.Hit.File { file }) || goal == (fleam.Hit.Dir { dir: e })) { return .None }
+    if goal == (fleam.Hit.Dir { dir: e }) { e = dir_of(t, end) }
+    if f.disk(t, e) == 0u64 { .None } else { .Some(e) }
+}
+
+/// The largest thing directly in `d`. When a filter is on, it is the one with the most that fits, unless nothing in there does.
+priv fn largest(t: fleam.Tree, f: Filter, d: u32) -> Option<fleam.Hit> {
+    let (best, most): (Option<fleam.Hit>, u64) = (.None, 0u64)
+    let some = f.by.len() > 0u64 && f.disk[d.to_u64()] > 0u64
+    let c = d + 1u32
+    while c < t.end(d) {
+        let disk = if some { f.disk[c.to_u64()] } else { t.disk(c) }
+        if disk > most { most = disk; best = .Some(fleam.Hit.Dir { dir: c }) }
+        c = t.end(c)
+    }
+    let (from, to) = t.files_in(d)
+    for x in from..to { if t.file_disk(x) > most && (!some || f.files[x]) { most = t.file_disk(x); best = .Some(fleam.Hit.File { file: x }) } }
+    best
+}
+
+/// The folders that get a sheet, from the one shown on: down to the picked thing, or to the largest in the largest, for `most` sheets.
+priv fn way(s: State, t: fleam.Tree, most: u64) -> Vec<u32> {
+    let out: Vec<u32> = [s.dir]
+    let aim = s.aim(t)
+    loop {
+        let d = out[out.len() - 1u64]
+        let goal = if aim is .Some(_) {
+            aim
+        } else if out.len() < most && (out.len() == 1u64 || !s.known.units.contains(d)) {
+            largest(t, s.filter, d)
+        } else {
+            Option<fleam.Hit>.None
+        }
+        let .Some(g) = goal else { break }
+        let .Some(next) = toward(t, s.filter, s.known.units, d, g) else { break }
+        out.push(next)
+    }
+    out
+}
+
+/// The tile that is `h`, or that it is in.
+priv fn Sheet.leads(sh: Sheet, t: fleam.Tree, h: fleam.Hit) -> Option<u64> {
+    let at = place(t, h)
+    let rest: Option<u64> = .None
+    for i in 0..sh.tiles.len() {
+        let tile = sh.tiles[i]
+        if tile.depth > 0u32 { continue }
+        if tile.what is .Rest { .. } {
+            rest = .Some(i)
+        } else if hit_of(tile.what) == .Some(h) || (tile.top != fleam.NO_DIR && t.within(at, tile.top)) {
+            return .Some(i)
+        }
+    }
+    rest
+}
+
+/// What a tile stands for: with the folders on the way to it when `room` is enough for them, or else the first of those.
+priv fn called(s: State, t: fleam.Tree, tile: Tile, font: ui.Font, room: f32) -> str {
+    if tile.what is .Dir { dir } && s.places_what(.Dir { dir }) is .Some(known) { return known }
+    let (name, inside) = s.named(t, tile)
+    if inside == fleam.NO_DIR { return name }
+    let all = trail(t, tile.top, inside, name, font, room)
+    if wide(all, font) <= room { all } else { name_of(s, t, tile.top) }
+}
+
+/// Brings the sheets up to date with the state, and starts what has to move.
+priv fn Tower.update(mut m: Tower, s: State, c: Look, t: fleam.Tree, base: Sheet, w: f32, h: f32) {
+    let made = Made {
+        dir: s.dir,
+        aim: s.aim(t),
+        fits: s.filter.rev,
+        no: s.no,
+        units: s.units_rev,
+        shape: s.filter.shape(),
+        known: s.known.sorted is .Some(_),
+        w,
+        h,
+    }
+    if made != m.made || m.floors.len() == 0u64 {
+        // A new size is not a change to watch, and neither is the first look.
+        let moves = m.floors.len() > 0u64 && w == m.made.w && h == m.made.h
+        let fresh = !moves || made.no != m.made.no || made.units != m.made.units || made.shape != m.made.shape || made.known != m.made.known
+        let was = Map.new<u64, Floor>()
+        // Where each sheet was that is out.
+        let stood: Map<u64, f32> = Map.new()
+        for all in [true, false] {
+            let old = if all { std.mem.replace(mut m.gone, []) } else { std.mem.replace(mut m.floors, []) }
+            while old.try_pop() is .Some(f) {
+                let (slot, rise) = (m.now(f.slot), m.now(f.rise))
+                f.slot = (slot, slot)
+                f.rise = (rise, rise)
+                if rise > 0.5 { stood.insert(f.id, slot) }
+                if moves { was.insert(f.id, move f) }
+            }
+        }
+        m.made = made
+        let most = most_floors(h)
+        let dirs = way(s, t, most)
+        // The first sheet and the last ones say the most.
+        let skips = dirs.len().saturating_sub(most)
+        let keep: Vec<u32> = [dirs[0]]
+        for i in skips + 1u64..dirs.len() { keep.push(dirs[i]) }
+        // Sheets that come in below one that stays push it up.
+        let (stays, shift): (Option<u64>, f32) = (.None, 0.0)
+        for k in 0..keep.len() {
+            if stays is .None && moves && stood.contains(id_at(t, .Dir { dir: keep[k] })) {
+                stays = .Some(k)
+                shift = (stood.get(id_at(t, .Dir { dir: keep[k] })) ?? 0.0) - k.to_f32()
+            }
+        }
+        for k in 0..keep.len() {
+            let dir = keep[k]
+            let id = id_at(t, .Dir { dir })
+            let to = k.to_f32()
+            let old = was.remove(id)
+            let below = if k == 0u64 { Option<u64>.None } else { Option<u64>.Some(k - 1u64) }
+            let (under, seat, name) = if below is .Some(b) {
+                let f = m.floors[b]
+                let i = f.lit ?? 0u64
+                let tile = f.sheet.tiles[i]
+                (f.id, tile.at, if tile.what == (What.Dir { dir }) { called(s, t, tile, c.title, beside(w) - 28.0) } else { name_of(s, t, dir) })
+            } else { (0u64, all_of(w, h), name_of(s, t, dir)) }
+            let (slot, rise): (f32, f32) = if old is .Some(f) {
+                (f.slot.1, f.rise.1)
+            } else if !moves {
+                (to, 1.0)
+            } else if stays is .Some(j) && k < j {
+                (to + shift, 1.0)
+            } else if k == 0u64 {
+                (-0.7, 1.0)
+            } else {
+                (to, 0.0)
+            }
+            let order = if k == 0u64 { base.order() } else if old is .Some(f) { f.sheet.order() } else { Map.new() }
+            let sheet = if !fresh && old is .Some(f) {
+                std.mem.replace(mut f.sheet, Sheet { dir, w, h, tiles: [], labels: [], ids: [] })
+            } else {
+                sheet(s, c, t, tiles(t, s.filter, s.known.units, dir, all_of(w, h), order), dir, w, h)
+            }
+            let floor = Floor {
+                dir,
+                id,
+                name,
+                sheet: move sheet,
+                lit: .None,
+                under,
+                seat,
+                skips: if k == 1u64 { skips } else { 0u64 },
+                slot: (slot, to),
+                rise: (rise, 1.0),
+            }
+            let goal = if k + 1u64 < keep.len() {
+                Option<fleam.Hit>.Some(fleam.Hit.Dir { dir: keep[k + 1u64] })
+            } else if made.aim is .Some(_) {
+                made.aim
+            } else {
+                largest(t, s.filter, dir)
+            }
+            if goal is .Some(g) && g != (fleam.Hit.Dir { dir }) && t.within(place(t, g), dir) { floor.lit = floor.sheet.leads(t, g) }
+            m.floors.push(move floor)
+        }
+        // The others sink into where they came from, or fall away below the sheet that stays.
+        let rest: Vec<u64> = was.keys()
+        for id in rest {
+            let .Some(f) = was.remove(id) else { continue }
+            if stays is .None || f.rise.0 < 0.05 { continue }
+            if f.under == 0u64 { f.slot.1 = std.num.min(f.slot.0 - shift, -1.0) } else { f.rise.1 = 0.0 }
+            m.gone.push(move f)
+        }
+        m.gone.sort_by(|a: Floor, b: Floor| -> std.Ordering { a.slot.0.cmp(b.slot.0) })
+        if moves { m.step.start(); m.far = 0.0 } else { m.gone = []; m.far = 1.0 }
+        m.dressed = 0u64
+    }
+    if m.dressed != s.rev {
+        m.dressed = s.rev
+        for k in 0..m.floors.len() { m.floors[k].sheet.dress(s, c, t) }
+    }
+}
+
+/// What a value that goes from one to another is by now.
+priv fn Tower.now(m: Tower, a: (f32, f32)) -> f32 { between(a.0, a.1, m.far) }
+
+/// Where each sheet is, the lowest first.
+priv fn Tower.stands(m: Tower, e: Eye, p: f32) -> Vec<Stand> {
+    let out: Vec<Stand> = []
+    for gone in [false, true] {
+        let all = if gone { m.gone } else { m.floors }
+        for k in 0..all.len() {
+            let f = all[k]
+            let slot = m.now(f.slot)
+            let rise = if f.under == 0u64 { 1.0 } else { m.now(f.rise) * p }
+            let full = all_of(e.w, e.h)
+            let (on, z) = (full, (slot - e.mid) * e.gap)
+            for st in out {
+                let id = if st.gone { m.gone[st.floor].id } else { m.floors[st.floor].id }
+                if f.under != id { continue }
+                let (kx, ky) = (st.on.w / e.w, st.on.h / e.h)
+                on = blend(Area { x: st.on.x + f.seat.x * kx, y: st.on.y + f.seat.y * ky, w: f.seat.w * kx, h: f.seat.h * ky }, full, rise)
+                z = st.z + (z - st.z) * rise
+            }
+            out.push(Stand { floor: k, gone, on, z, rise, solid: std.num.clamp(rise * 4.0, 0.0, 1.0) * std.num.clamp(1.0 + slot, 0.0, 1.0) })
+        }
+    }
+    out.sort_by(|a: Stand, b: Stand| -> std.Ordering { a.z.cmp(b.z) })
+    out
+}
+
+/// Fills the shape with the corners `q`.
+priv fn fill_quad(mut out: Vec<ui.engine.TriInst>, q: [ui.canvas.Pt; 4], ink: ui.Color) {
+    out.push(ui.engine.tri_solid(q[0].x, q[0].y, q[1].x, q[1].y, q[2].x, q[2].y, ink, 1.0, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_CA))
+    out.push(ui.engine.tri_solid(q[0].x, q[0].y, q[2].x, q[2].y, q[3].x, q[3].y, ink, 1.0, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_AB))
+}
+
+/// The color of a tile of a sheet, which is that of the flat map. A folder whose parts are not shown looks like a closed one.
+priv fn ground(s: State, c: Look, t: fleam.Tree, tile: Tile) -> ui.Color {
+    if tile.goes { return if tile.hushed { tile.fill } else { c.red } }
+    if tile.open && tile.depth == 1u32 && !tile.hushed {
+        match s.lens { .Kind => c.leaf[tile.kind], .Age => s.age_tint(c, t, tile.what), .Growth => tile.calm }
+    } else {
+        tile.calm
+    }
+}
+
+/// Black or white, whichever is easier to read on `fill`. That is a contrast of at least 4.5 to 1 on any color.
+priv fn clear_on(fill: ui.Color) -> ui.Color { hex(if fill.r * 0.2126 + fill.g * 0.7152 + fill.b * 0.0722 > 0.179 { 0x000000u32 } else { 0xFFFFFFu32 }) }
+
+/// Draws the [[Look.screen]] of each tile as lines and dots that lie on the sheet, so that they slant with it.
+priv fn Floor.screens(f: Floor, s: State, c: Look, t: fleam.Tree, e: Eye, st: Stand, p: f32, mut v: ui.View<Msg>) {
+    let lines: Vec<(ui.canvas.Pt, ui.canvas.Pt, ui.canvas.StrokeStyle)> = []
+    // How far apart the lines are. A sheet is seen from the side, so those across it are drawn further apart than they look.
+    let (dx, dy): (f32, f32) = (9.0, 13.0 / e.squash)
+    for i in 0..f.sheet.tiles.len() {
+        let tile = f.sheet.tiles[i]
+        if tile.goes || tile.depth > 1u32 || (tile.open && tile.depth == 0u32) { continue }
+        let .Some(screen) = screen_of(tile.kind) else { continue }
+        let a = Area { x: tile.at.x + 2.0, y: tile.at.y + 3.0, w: tile.at.w - 4.0, h: tile.at.h - 6.0 }
+        let ink = clear_on(ground(s, c, t, tile)).with_alpha((if tile.hushed { 0.07 } else { 0.18 }) * st.solid * std.num.clamp(p, 0.0, 1.0))
+        let line = ui.canvas.StrokeStyle { width: 1.0, ink }
+        if screen == 4u64 {
+            for k in 1..std.f32.ceil(a.w / dx).to_u64() { let x = a.x + k.to_f32() * dx; lines.push((e.on(st, x, a.y), e.on(st, x, a.y + a.h), line)) }
+        } else if screen == 3u64 {
+            // Across a square of the sheet as it is seen, `k` steps from the corner at the back.
+            let high = a.h * dx / dy
+            for k in 1..std.f32.ceil((a.w + high) / dx / 1.5).to_u64() {
+                let far = k.to_f32() * dx * 1.5
+                let (right, left) = (std.num.min(far, a.w), std.num.max(far - high, 0.0))
+                lines.push((e.on(st, a.x + right, a.y + (far - right) * dy / dx), e.on(st, a.x + left, a.y + (far - left) * dy / dx), line))
+            }
+        } else {
+            for k in 1..std.f32.ceil(a.h / dy).to_u64() {
+                let y = a.y + k.to_f32() * dy
+                // Dots, each row half a step further.
+                let step: f32 = if screen == 0u64 { 9.0 } else { 4.5 }
+                let from = if screen < 2u64 && k % 2u64 == 1u64 { step / 2.0 / e.zoom } else { 0.0 }
+                if from >= a.w { continue }
+                lines.push((e.on(st, a.x + from, y), e.on(st, a.x + a.w, y), if screen < 2u64 {
+                    ui.canvas.StrokeStyle { width: 1.6, ink: ink.with_alpha(ink.a * 1.5), dash_period: step, dash_duty: 1.6 / step, caps: ui.CAP_DASH }
+                } else {
+                    line
+                }))
+            }
+        }
+    }
+    // One canvas holds 256 strokes.
+    let from: u64 = 0u64
+    while from < lines.len() {
+        let end = std.num.min(from + 256u64, lines.len())
+        v.canvas("screens$from", ui.Size { w: e.w, h: e.h }, |mut x, _| { for i in from..end { x.line(lines[i].0, lines[i].1, lines[i].2) } })
+        from = end
+    }
+}
+
+/// The shapes of one sheet. `p` is as in [[Tower.eye]].
+priv fn Floor.shapes(f: Floor, s: State, c: Look, t: fleam.Tree, e: Eye, st: Stand, p: f32) -> Vec<ui.engine.TriInst> {
+    let out: Vec<ui.engine.TriInst> = []
+    let full = all_of(e.w, e.h)
+    let deep = std.num.clamp(p, 0.0, 1.0)
+    let q = e.quad(st, full)
+    // The two edges that face the eye.
+    let low = e.quad(Stand { z: st.z - 5.0 * p, ..st }, full)
+    let there = st.solid * deep
+    fill_quad(mut out, [q[3], q[2], low[2], low[3]], mix(c.canvas, c.dim, 0.34).with_alpha(there))
+    fill_quad(mut out, if e.sin_turn < 0.0 { [q[0], q[3], low[3], low[0]] } else { [q[2], q[1], low[1], low[2]] }, mix(c.canvas, c.dim, 0.22).with_alpha(there))
+    fill_quad(mut out, q, mix(c.canvas, c.panel, deep).with_alpha(st.solid))
+    // How much of the depth of a sheet is left on the screen. The gaps look the same in both directions.
+    let tall = e.zoom * e.squash * e.sin_tilt
+    let bites: Vec<(f32, f32, f32)> = []
+    let gap_x = 1.0 + (0.8 / e.zoom - 1.0) * deep
+    let gap_y = 1.0 + (0.8 / tall - 1.0) * deep
+    let inner = std.num.clamp(1.0 - p * 2.0, 0.0, 1.0)
+    for i in 0..f.sheet.tiles.len() {
+        let tile = f.sheet.tiles[i]
+        // A sheet shows what is directly in its folder, and hints at what is in that.
+        if tile.depth > 1u32 && inner == 0.0 { continue }
+        let a = Area { x: tile.at.x + gap_x, y: tile.at.y + gap_y, w: tile.at.w - 2.0 * gap_x, h: tile.at.h - 2.0 * gap_y }
+        // Boxes too small for a gap between them become one surface.
+        if a.w * e.zoom * st.on.w / e.w < 1.5 || a.h * tall * st.on.h / e.h < 1.5 { if tile.depth > 0u32 { continue }; a = tile.at }
+        let own = ground(s, c, t, tile)
+        let ink = if tile.depth > 1u32 { tile.fill.with_alpha(inner) } else { mix(tile.fill, own, deep) }
+        fill_quad(mut out, e.quad(st, a), ink.with_alpha(ink.a * st.solid))
+        if tile.depth > 0u32 && inner == 0.0 { continue }
+        if tile.part > 0.0 {
+            let high = a.h * tile.part
+            fill_quad(mut out, e.quad(st, Area { y: a.y + a.h - high, h: high, ..a }), c.red.with_alpha(st.solid))
+        }
+        let size = std.num.min(std.num.min(a.w * e.zoom, a.h * tall) * 0.5, 12.0)
+        if tile.bitten && size > 4.0 { bites.push((a.x + a.w + gap_x, a.y - gap_y, size)) }
+    }
+    // A bite out of the right corner at the back, as round as on the flat map; a large one shows the marks of three teeth.
+    for (x, y, size) in bites {
+        let steps: u64 = 12u64
+        let corner = e.on(st, x, y)
+        let last = corner
+        for k in 0..steps + 1u64 {
+            let turn = ui.motion.TAU / 4.0 * k.to_f32() / steps.to_f32()
+            let reach = size * if size < 9.0 { 1.0 } else { 0.74 + 0.26 * std.f32.abs(std.f32.sin(turn * 6.0)) }
+            let next = e.on(st, x - reach * std.f32.cos(turn) / e.zoom, y + reach * std.f32.sin(turn) / tall)
+            if k > 0u64 {
+                out.push(ui.engine.tri_solid(
+                    corner.x,
+                    corner.y,
+                    last.x,
+                    last.y,
+                    next.x,
+                    next.y,
+                    c.canvas.with_alpha(st.solid),
+                    1.0,
+                    ui.engine.NO_CLIP,
+                    ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA,
+                ))
+            }
+            last = next
+        }
+    }
+    out
+}
+
+priv fn outline(mut x: ui.canvas.Ctx, q: [ui.canvas.Pt; 4], width: f32, ink: ui.Color) {
+    for i in 0..4u64 { x.line(q[i], q[(i + 1u64) % 4u64], ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND }) }
+}
+
+priv fn center(q: [ui.canvas.Pt; 4]) -> ui.canvas.Pt { ui.canvas.Pt.mid(ui.canvas.Pt.mid(q[0], q[2]), ui.canvas.Pt.mid(q[1], q[3])) }
+
+/// The line from one sheet to the next. It leaves and arrives straight.
+priv fn thread(mut x: ui.canvas.Ctx, a: ui.canvas.Pt, b: ui.canvas.Pt, st: ui.canvas.StrokeStyle) {
+    let d = (a.y - b.y) * 0.5
+    x.cubic_bezier(a, ui.canvas.Pt.new(a.x, a.y - d), ui.canvas.Pt.new(b.x, b.y + d), b, st)
+}
+
+/// The stack at `p`, from 0 for the flat map to 1, with what the pointer and the keys do on it.
+fn layers(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, p: f32, mut m: Scene, mut v: ui.View<Msg>) {
+    m.tower.update(s, c, t, m.sheet, w, h)
+    let _ = m.tower.step.run("climb", CLIMB, mut v)
+    m.tower.far = if s.still || m.tower.step.to - m.tower.step.from < 0.001 {
+        1.0
+    } else {
+        (m.tower.step.at - m.tower.step.from) / (m.tower.step.to - m.tower.step.from)
+    }
+    let e = m.tower.eye(s, w, h, p, mut v)
+    let tower = m.tower
+    let stands = tower.stands(e, p)
+    let shows = std.num.clamp(p * 2.5 - 1.5, 0.0, 1.0)
+    let has_keys = !s.typing() && s.stage is .Choose
+    m.chart = v.scope_id().child("map")
+    v.stack("map", ui.Box {
+        w: px(w),
+        h: px(h),
+        style: v.style(ui.Style { bg: .Some(c.canvas), radius: c.corner(8.0), clip_children: true, focus_for: m.chart }),
+    }) { mut v =>
+        if has_keys { one_stop(mut v) }
+        for i in 0..stands.len() {
+            let st = stands[i]
+            if st.solid < 0.01 { continue }
+            let f = if st.gone { tower.gone[st.floor] } else { tower.floors[st.floor] }
+            if !st.gone { v.stack_at("under", i, ui.Box.fill()) { mut v => tower.walls(c, e, st, stands, p, mut v) } }
+            v.stack_at("floor", i, ui.Box.fill()) { mut v =>
+                v.tris(f.shapes(s, c, t, e, st, p).view_of())
+                if c.print && s.lens is .Kind { f.screens(s, c, t, e, st, p, mut v) }
+                tower.lines(s, c, e, st, stands, p, mut v)
+                if shows > 0.0 && !st.gone {
+                    let from: Option<f32> = .None
+                    for o in stands { if !o.gone && o.floor + 1u64 == st.floor && tower.knot(e, o) is .Some(k) { from = .Some(k.x) } }
+                    v.stack("names", ui.Box.fill()) { mut v => f.names(s, c, t, e, st, st.floor + 1u64 == tower.floors.len(), from, shows, mut v) }
+                }
+            }
+        }
+        // The flat map lets go of its words and pictures first.
+        if p < 0.06 {
+            v.stack("flat", ui.Box.fill()) { mut v => m.sheet.paint(c, onto(all_of(w, h), all_of(w, h)), 1.0 - 16.0 * p, 1.0 - 16.0 * p, 1.0, 1.0, mut v) }
+        }
+        if shows > 0.0 { v.stack("beside", ui.Box.fill()) { mut v => tower.labels(s, c, t, e, stands, shows, mut v) } }
+        if p >= 0.99 && !s.still && s.over is .Some(o) && o.floor < tower.floors.len() && o.tile < tower.floors[o.floor].sheet.tiles.len() {
+            tip(s, c, t, tower.floors[o.floor].sheet.tiles[o.tile], o.x, o.y, w, h, mut v)
+        }
+    }
+    if s.still { return }
+    v.on_input(|move ev| {
+        let at = tower.hit(e, stands, ev.x, ev.y)
+        let hit: Option<fleam.Hit> = if at is .Some((k, i)) {
+            .Some(hit_of(tower.floors[k].sheet.tiles[i].what) ?? fleam.Hit.Dir { dir: tower.floors[k].dir })
+        } else {
+            .None
+        }
+        match ev.kind {
+            .Move => if s.spin.held {
+                let (dx, dy) = (ev.x - s.spin.x, ev.y - s.spin.y)
+                if !s.spin.moved && std.f32.abs(dx) + std.f32.abs(dy) < 5.0 { return .Take }
+                .Send(Msg.Spin {
+                    spin: Spin {
+                        turn: std.num.clamp(s.spin.turn - dx * 0.005, -0.75, 0.75),
+                        tilt: std.num.clamp(s.spin.tilt + dy * 0.005, 0.35, 0.85),
+                        held: true,
+                        moved: true,
+                        x: ev.x,
+                        y: ev.y,
+                    },
+                })
+            } else if at is .Some((floor, tile)) {
+                .Send(Msg.Over { over: .Some(Over { tile, x: ev.x, y: ev.y, floor }) })
+            } else if s.over is .Some(_) { .Send(Msg.Over { over: .None }) } else { .Pass },
+            .Leave => .Send(Msg.Over { over: .None }),
+            .Down { button: .Left, clicks } => if hit is .Some(hit) && (ev.mods.ctrl || ev.mods.cmd || ev.mods.shift) {
+                .Send(Msg.Mark1 { hit })
+            } else if clicks >= 2u32 {
+                // The first click picked it, and what lies under the pointer now may have come out of it.
+                if s.pick is .Some(h) { .Send(Msg.Enter { dir: place(t, h) }) } else { .Send(Msg.Spin { spin: Spin {} }) }
+            } else {
+                .Send(Msg.Spin { spin: Spin { held: true, moved: false, x: ev.x, y: ev.y, ..s.spin } })
+            },
+            .Up { button: .Left } => .Send(Msg.Land { hit: if s.spin.moved || !s.spin.held { .None } else { hit } }),
+            .Cancel => .Send(Msg.Land { hit: .None }),
+            .Down { button: .Right, .. } => if hit is .Some(hit) {
+                .Send(Msg.Ask { about: Context { hit: .Some(hit), x: ev.rect.x + ev.x, y: ev.rect.y + ev.y } })
+            } else {
+                .Pass
+            },
+            .Wheel { dy, .. } => {
+                if dy < 0.0 && tower.floors.len() < 2u64 { return .Take }
+                .Send(Msg.Wheel { into: if dy < 0.0 { .Some(tower.floors[1].dir) } else { .None }, at: ev.time_ns })
+            },
+            _ => .Pass,
+        }
+    })
+    if !has_keys || s.rows_have_keys() || s.at_tabs() { return }
+    // Up and Down go along the path, Left and Right to the things beside it on its sheet.
+    let n = tower.floors.len()
+    let inside = tower.floors[n - 1u64].lit is .None && n > 1u64
+    let on = tower.floors[if inside { n - 2u64 } else { n - 1u64 }]
+    let first = tower.floors[0]
+    let steps: [(ui.KeyIn, Option<fleam.Hit>); 4] = [
+        (ui.KeyIn.Up, if s.pick is .None { first.lit_hit() } else if inside { tower.floors[n - 1u64].most(s, t) } else { .None }),
+        (ui.KeyIn.Down, if s.pick is .None { on.lit_hit() } else if on.dir != s.dir { .Some(fleam.Hit.Dir { dir: on.dir }) } else { .None }),
+        (ui.KeyIn.Left, if s.pick is .None { on.lit_hit() } else { on.next_to(false) }),
+        (ui.KeyIn.Right, if s.pick is .None { on.lit_hit() } else { on.next_to(true) }),
+    ]
+    for k in steps { if k.1 is .Some(hit) { v.key(k.0, ui.Mods {}, Msg.Step { hit }); v.key(k.0, ui.Mods { shift: true }, Msg.Reach { hit }) } }
+}
+
+/// What is lit.
+priv fn Floor.lit_hit(f: Floor) -> Option<fleam.Hit> { let i = f.lit?; hit_of(f.sheet.tiles[i].what) }
+
+/// The largest thing on the sheet.
+priv fn Floor.most(f: Floor, s: State, t: fleam.Tree) -> Option<fleam.Hit> { let i = f.sheet.leads(t, largest(t, s.filter, f.dir)?)?; hit_of(f.sheet.tiles[i].what) }
+
+/// The thing after what is lit, or before it, by size.
+priv fn Floor.next_to(f: Floor, after: bool) -> Option<fleam.Hit> {
+    let i = f.lit?
+    let best: Option<fleam.Hit> = .None
+    for k in 0..f.sheet.tiles.len() {
+        if f.sheet.tiles[k].depth > 0u32 || k == i || (k > i) != after { continue }
+        if hit_of(f.sheet.tiles[k].what) is .Some(h) { best = .Some(h); if after { break } }
+    }
+    best
+}
+
+/// The sheet under a point, the highest one, and the tile of it.
+priv fn Tower.hit(m: Tower, e: Eye, stands: Vec<Stand>, x: f32, y: f32) -> Option<(u64, u64)> {
+    let i = stands.len()
+    while i > 0u64 {
+        i -= 1u64
+        let st = stands[i]
+        if st.gone || st.solid < 0.5 { continue }
+        let (bx, by) = e.back(x, y, st.z)
+        let (sx, sy) = ((bx - st.on.x) * e.w / st.on.w, (by - st.on.y) * e.h / st.on.h)
+        if sx < 0.0 || sy < 0.0 || sx > e.w || sy > e.h { continue }
+        let tile = m.floors[st.floor].sheet.hit(sx, sy, 0u32)?
+        return .Some((st.floor, tile))
+    }
+    .None
+}
+
+/// Where the path meets the sheet that stands at `o`.
+priv fn Tower.knot(m: Tower, e: Eye, o: Stand) -> Option<ui.canvas.Pt> {
+    let i = m.floors[o.floor].lit?
+    .Some(center(e.quad(o, m.floors[o.floor].sheet.tiles[i].at)))
+}
+
+/// How what is lit on a sheet becomes the next one: a line from each of its corners up to the same corner there. The sheet hides the start of them.
+priv fn Tower.walls(m: Tower, c: Look, e: Eye, st: Stand, stands: Vec<Stand>, p: f32, mut v: ui.View<Msg>) {
+    let .Some(i) = m.floors[st.floor].lit else { return }
+    let q = e.quad(st, m.floors[st.floor].sheet.tiles[i].at)
+    let deep = std.num.clamp(p, 0.0, 1.0) * st.solid
+    for o in stands {
+        if o.gone || o.floor != st.floor + 1u64 { continue }
+        let up = e.quad(o, all_of(e.w, e.h))
+        let skips = m.floors[o.floor].skips > 0u64
+        v.canvas("walls", ui.Size { w: e.w, h: e.h }, |mut x, _| {
+            for k in 0..4u64 {
+                x.line(q[k], up[k], ui.canvas.StrokeStyle {
+                    width: 1.0,
+                    ink: c.faint.with_alpha(0.5 * deep),
+                    dash_period: if skips { 6.0 } else { 0.0 },
+                    dash_duty: 0.5,
+                    caps: if skips { ui.CAP_DASH } else { 0u32 },
+                })
+            }
+        })
+    }
+}
+
+/// The lines on a sheet and from it up to the next: its edge, what is lit, and the path.
+priv fn Tower.lines(m: Tower, s: State, c: Look, e: Eye, st: Stand, stands: Vec<Stand>, p: f32, mut v: ui.View<Msg>) {
+    let f = if st.gone { m.gone[st.floor] } else { m.floors[st.floor] }
+    let deep = std.num.clamp(p, 0.0, 1.0) * st.solid
+    let full = all_of(e.w, e.h)
+    let (before, after): (Option<Stand>, Option<Stand>) = (.None, .None)
+    for o in stands { if !o.gone && !st.gone { if o.floor + 1u64 == st.floor { before = .Some(o) } else if o.floor == st.floor + 1u64 { after = .Some(o) } } }
+    v.canvas("lines", ui.Size { w: e.w, h: e.h }, |mut x, _| {
+        outline(mut x, e.quad(st, full), 1.0, mix(c.line, c.dim, 0.35).with_alpha(deep))
+        if s.over is .Some(o) && !st.gone && o.floor == st.floor && o.tile < f.sheet.tiles.len() && f.lit != .Some(o.tile) {
+            outline(mut x, e.quad(st, f.sheet.tiles[o.tile].at), 1.0, c.ink.with_alpha(0.8 * deep))
+        }
+        if st.gone { return }
+        let here = m.knot(e, st)
+        // Behind a sheet the path is dashed.
+        if before is .Some(b) && m.knot(e, b) is .Some(from) && here is .Some(to) {
+            thread(mut x, from, to, ui.canvas.StrokeStyle {
+                width: 1.25,
+                ink: c.vein.with_alpha(0.55 * deep),
+                dash_period: 5.0,
+                dash_duty: 0.45,
+                caps: ui.CAP_DASH,
+            })
+        }
+        let .Some(i) = f.lit else { return }
+        let q = e.quad(st, f.sheet.tiles[i].at)
+        outline(mut x, q, 2.0, c.lit.with_alpha(deep))
+        let .Some(at) = here else { return }
+        if after is .Some(o) {
+            if m.knot(e, o) is .Some(to) {
+                thread(mut x, at, to, ui.canvas.StrokeStyle { width: 1.75, ink: c.vein.with_alpha(deep), s1: std.num.clamp(o.rise, 0.0, 1.0) })
+            }
+        }
+        let end = after is .None || (after is .Some(o) && m.knot(e, o) is .None)
+        let r: f32 = if end { 4.5 } else { 3.0 }
+        x.arc(at, (r + 2.0) / 2.0, 0.0, ui.motion.TAU, ui.canvas.StrokeStyle { width: r + 2.0, ink: c.canvas.with_alpha(0.7 * deep) })
+        x.arc(at, r / 2.0, 0.0, ui.motion.TAU, ui.canvas.StrokeStyle { width: r, ink: c.vein.with_alpha(deep) })
+    })
+}
+
+/// Whether text `long` points from `x` on, `half` a height above and below `y`, is inside the shape with the corners `q`.
+priv fn holds(q: [ui.canvas.Pt; 4], x: f32, y: f32, long: f32, half: f32) -> bool {
+    for i in 0..4u64 {
+        let (a, b) = (q[i], q[(i + 1u64) % 4u64])
+        for p in [(x, y - half), (x + long, y - half), (x, y + half), (x + long, y + half)] {
+            if (b.x - a.x) * (p.1 - a.y) - (b.y - a.y) * (p.0 - a.x) < 0.0 { return false }
+        }
+    }
+    true
+}
+
+/// The names of the things on a sheet, upright, where they fit. What the path ends at, on the `top` sheet, has its name above the stack. The path
+/// comes up from `from`.
+priv fn Floor.names(f: Floor, s: State, c: Look, t: fleam.Tree, e: Eye, st: Stand, top: bool, from: Option<f32>, shows: f32, mut v: ui.View<Msg>) {
+    for i in 0..f.sheet.tiles.len() {
+        let tile = f.sheet.tiles[i]
+        if tile.depth > 0u32 || tile.what is .Rest { .. } { continue }
+        let lit = f.lit == .Some(i)
+        if lit && top { continue }
+        let q = e.quad(st, tile.at)
+        // Most are too narrow for any word.
+        if !lit && std.num.max(q[1].x, q[2].x) - std.num.min(q[0].x, q[3].x) < 24.0 { continue }
+        let at = center(q)
+        let font = if lit { c.title } else { c.small }
+        let name = called(s, t, tile, font, 0.0)
+        let done = false
+        for text in [called(s, t, tile, font, 220.0), name.clone(), fit_name(name, font, 90.0, 4u64), fit_name(name, font, 60.0, 4u64)] {
+            let long = wide(text, font)
+            // Beside the dot on what is lit, rather where the path does not pass, and in the middle of the others.
+            let sides: [f32; 2] = if (from ?? at.x) > at.x { [at.x - 10.0 - long, at.x + 10.0] } else { [at.x + 10.0, at.x - 10.0 - long] }
+            for x in if lit { sides } else { [at.x - long / 2.0, at.x - long / 2.0] } {
+                if done || text == "" || !(holds(q, x - 4.0, at.y, long + 8.0, 7.0) || (lit && long <= 60.0)) { continue }
+                done = true
+                // The color in the middle of the tile, which may be that of something in it. Where that says little about the rest, words
+                // stand on the color of the window.
+                let j = f.sheet.hit(tile.at.x + tile.at.w / 2.0, tile.at.y + tile.at.h / 2.0, 1u32) ?? i
+                let mixed = c.print || !(s.lens is .Kind)
+                let behind = if mixed { c.canvas } else { ground(s, c, t, f.sheet.tiles[j]) }
+                let color = (if mixed { c.ink } else { clear_on(behind) }).with_alpha(shows * st.solid)
+                let size = bytes(s.filter.size(t, tile.what))
+                let below = if lit { x } else { at.x - wide(size, c.small) / 2.0 }
+                let two = holds(q, std.num.min(x, below) - 4.0, at.y, std.num.max(long, wide(size, c.small)) + 8.0, if lit { 22.0 } else { 15.0 })
+                let y = at.y - if two && !lit { 17.0 } else { 9.0 }
+                // Lines stop short of words.
+                let (left, right) = if two { (std.num.min(x, below), std.num.max(x + long, below + wide(size, c.small))) } else { (x, x + long) }
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(left - 5.0, y + 1.0, right - left + 10.0, if two { 32.0 } else { 16.0 }),
+                    fill: behind.with_alpha(shows * st.solid * if mixed { 0.86 } else { 1.0 }),
+                    radius: c.corner(4.0),
+                })
+                let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x, y, long + 2.0, 18.0), color, font })
+                if two { let _ = v.paint_text(size, ui.PaintText { at: ui.Rect.new(below, y + 16.0, wide(size, c.small) + 2.0, 18.0), color, font: c.small }) }
+            }
+        }
+    }
+}
+
+/// The names of the sheets with their sizes, each with a line to its sheet, and the name of what the path ends at.
+priv fn Tower.labels(m: Tower, s: State, c: Look, t: fleam.Tree, e: Eye, stands: Vec<Stand>, shows: f32, mut v: ui.View<Msg>) {
+    let room = beside(e.w) - 28.0
+    let marks: Vec<(ui.canvas.Pt, ui.canvas.Pt)> = []
+    let last: f32 = 0.0
+    for st in stands {
+        if st.gone { continue }
+        let f = m.floors[st.floor]
+        let q = e.quad(st, all_of(e.w, e.h))
+        let corner = if q[3].x < q[0].x { q[3] } else { q[0] }
+        let seen = shows * st.solid
+        let name = fit(f.name, c.title, room, false)
+        let _ = v.paint_text(name, ui.PaintText { at: ui.Rect.new(14.0, corner.y - 9.0, room, 18.0), color: c.ink.with_alpha(seen), font: c.title })
+        let _ = v.paint_text(bytes(s.filter.disk(t, f.dir)), ui.PaintText {
+            at: ui.Rect.new(14.0, corner.y + 8.0, room, 18.0),
+            color: c.dim.with_alpha(seen),
+            font: c.small,
+        })
+        if f.skips > 0u64 {
+            let _ = v.paint_text(many(f.skips, "more folder"), ui.PaintText {
+                at: ui.Rect.new(14.0, (last + corner.y) / 2.0, room, 18.0),
+                color: c.faint.with_alpha(seen),
+                font: c.small,
+            })
+        }
+        last = corner.y
+        marks.push((ui.canvas.Pt.new(14.0 + wide(name, c.title) + 8.0, corner.y), corner))
+        // What the path ends at has its name above the stack.
+        if st.floor + 1u64 != m.floors.len() || f.lit is .None { continue }
+        let tile = f.sheet.tiles[f.lit ?? 0u64]
+        let at = center(e.quad(st, tile.at))
+        let high = std.num.min(std.num.min(q[0].y, q[1].y), std.num.min(q[2].y, q[3].y)) - 6.0
+        let what = fit_name(called(s, t, tile, c.title, 300.0), c.title, 300.0, 0u64)
+        let size = bytes(s.filter.size(t, tile.what))
+        let long = wide(what, c.title) + 8.0 + wide(size, c.small)
+        let x = std.num.clamp(at.x - 6.0, 14.0, e.w - long - 14.0)
+        let _ = v.paint_text(what, ui.PaintText { at: ui.Rect.new(x, high - 20.0, long, 18.0), color: c.ink.with_alpha(seen), font: c.title })
+        let _ = v.paint_text(size, ui.PaintText {
+            at: ui.Rect.new(x + wide(what, c.title) + 8.0, high - 20.0, long, 18.0),
+            color: c.dim.with_alpha(seen),
+            font: c.small,
+        })
+        marks.push((ui.canvas.Pt.new(at.x, high), ui.canvas.Pt.new(at.x, at.y - 7.0)))
+    }
+    v.canvas("marks", ui.Size { w: e.w, h: e.h }, |mut x, _| {
+        for a in marks {
+            if a.1.x - a.0.x > 6.0 || a.1.y - a.0.y > 6.0 { x.line(a.0, a.1, ui.canvas.StrokeStyle { width: 1.0, ink: c.faint.with_alpha(0.7 * shows) }) }
+        }
+    })
+}

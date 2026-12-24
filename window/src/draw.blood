@@ -1,0 +1,1278 @@
+/// The window around the map: the path, the search, the whole disk as one bar, what leaves, and the questions.
+namespace fleamwindow
+
+const NARROW: f32 = 760.0
+priv const HEADER: f32 = 50.0
+priv const TRAY: f32 = 52.0
+priv const GAP: f32 = 12.0
+
+/// Asks about `hit` with a menu that ends above the buttons of its card, at the right edge of the panel.
+fn over_card(s: State, vp: ui.Size, hit: fleam.Hit) -> Context {
+    Context { hit: .Some(hit), x: vp.w - 6.0, y: vp.h - TRAY - GAP - 49.0, row: s.rows.focus }
+}
+
+/// Asks about `hit` with a menu below its row, when the keys are there.
+priv fn over_row(s: State, vp: ui.Size, hit: fleam.Hit) -> Context {
+    let at = over_card(s, vp, hit)
+    if s.rows.focus && s.row_of(hit) is .Some(i) {
+        let pane = s.rows.pane
+        at.x = vp.w - GAP - pane.w
+        at.y = vp.h - TRAY - GAP - pane.under - pane.room + (i + 1u64).to_f32() * s.tall() - s.lead() - s.rows.scroll
+    }
+    at
+}
+
+/// `path` with the home directory as `~`, or by name when it is all of the path.
+fn short(s: State, path: str) -> str {
+    let b: [u8] = path
+    if path == s.home { "Home" } else if path.starts_with("${s.home}/") { "~${std.text.from_utf8_lossy(b[s.home.len()..])}" } else { path.clone() }
+}
+
+fn root_name(s: State) -> str { if s.path == s.home { "Home" } else if s.path == "/" { "This computer" } else { std.path.file_name(s.path) ?? s.path } }
+
+fn name_of(s: State, t: fleam.Tree, d: u32) -> str {
+    if d == 0u32 { root_name(s) } else if is_games(t, d) { "Steam games" } else if s.is_home(t, d) { "Home" } else if t.parent(d) == 0u32 && s.path == "/" && t.name(d).eq(b"home") { "/home" } else { shown(t.name(d)) }
+}
+
+/// Whether `d` is the home folder. This compares the names first, because it is asked for every name on the map.
+fn State.is_home(s: State, t: fleam.Tree, d: u32) -> bool {
+    let home: [u8] = s.home
+    home.ends_with(t.name(d)) && fleam.path_text(t, d) == s.home
+}
+
+/// `h` by a name that also says enough away from its place: the one that it had before it went to the trash, what a well-known place holds, or
+/// together with the folder around it, when that holds nothing else or many folders have the name.
+fn full_name(s: State, t: fleam.Tree, h: fleam.Hit) -> str {
+    if s.thrown_of(t, h) is .Some(i) { return shown(std.path.file_name(s.known.thrown[i].was) ?? s.known.thrown[i].was) }
+    if s.places_what(h) is .Some(text) { return text }
+    let name = name_at(s, t, h)
+    let .Dir { dir } = h else { return name }
+    if dir == 0u32 || t.parent(dir) == 0u32 || is_games(t, dir) || (t.disk(dir) < whole(t, t.parent(dir)) && !fleam.opaque(t.name(dir))) { return name }
+    "${name_of(s, t, t.parent(dir))} / $name"
+}
+
+/// Whether Steam keeps its games in `d`, whose own name says nothing.
+fn is_games(t: fleam.Tree, d: u32) -> bool { d != 0u32 && t.name(d).eq(b"common") && t.name(t.parent(d)).eq(b"steamapps") }
+
+/// What changes while the window waits: what a running scan has found, what is free on the disk, what a running deletion has freed, and how near the
+/// review is to deleting, from 0 to 1.
+@derive(Copy)
+pub struct Pulse { now: u64 = 0u64, seen: u64 = 0u64, bytes: u64 = 0u64, free: u64 = 0u64, freed: u64 = 0u64, ripe: f32 = 1.0 }
+
+/// `rough` stands in for a tree that is not there yet.
+pub fn draw(s: State, got: Option<fleam.Answer>, rough: Option<fleam.Answer>, at: Pulse, mut m: Scene, mut v: ui.View<Msg>) {
+    m.album.frame += 1u64
+    let c = Look { screens: m.screens, ..look(s.colors) }
+    m.album.gray = c.print
+    let vp = v.vp()
+    m.wide = vp.w
+    m.high = vp.h
+    m.tabs = []
+    v.stack("root", ui.Box { style: v.style(ui.Style { bg: .Some(c.canvas) }), w: px(vp.w), h: px(vp.h) }) { mut v =>
+        let volume = if got is .Some(a) { a.volume } else { fleam.Volume { total: 0u64, used: 0u64, avail: 0u64 } }
+        // The scan knew what was free then, and the disk what is free now.
+        if got is .Some(_) && at.free > 0u64 { volume.used = (volume.used + volume.avail).saturating_sub(at.free); volume.avail = at.free }
+        if got is .Some(a) {
+            page(s, c, a.tree(), volume, at, vp, mut m, mut v)
+        } else if s.lost != "" {
+            lost(s, c, vp, mut v)
+        } else if rough is .Some(a) && !s.asking {
+            page(s, c, a.tree(), a.volume, at, vp, mut m, mut v)
+        } else {
+            first_scan(s, c, vp, at, mut v)
+        }
+        m.field = v.scope_id().child("menu").child("hold").child("list").child("other").child("path")
+        m.find = v.scope_id().child("page").child("header").child("tools").child("search").child("find")
+        if s.menu { places(s, c, if got is .Some(a) { .Some(a.tree()) } else { .None }, volume.avail, vp, mut v) }
+        if s.dialog is .Some(on) && got is .Some(a) { dialog(s, c, a.tree(), volume, on, vp, mut v) }
+    }
+}
+
+fn page(s: State, c: Look, t: fleam.Tree, volume: fleam.Volume, at: Pulse, vp: ui.Size, mut m: Scene, mut v: ui.View<Msg>) {
+    let narrow = vp.w < NARROW
+    keys(s, mut v)
+    let w = vp.w - 2.0 * GAP
+    // Without the map, there is nothing to say about its colors.
+    let bare = narrow && (s.stage != Stage.Choose || vp.h < 520.0)
+    let ribbon_h: f32 = if bare { 26.0 } else if narrow && !in_a_line(s, c, t, volume, w) { 82.0 } else { 58.0 }
+    let body_h = vp.h - HEADER - ribbon_h - TRAY - GAP
+    // The figure climbs to what is free now, in every place that says it.
+    let room = if s.still { volume.avail } else { v.spring("room", (volume.avail / 1_048_576u64).to_f32(), ui.motion.DRIFT).to_u64() * 1_048_576u64 }
+    let free = "${bytes(room)} free"
+    v.col("page", ui.Box { w: px(vp.w), h: px(vp.h), pad: ui.Insets.xy(GAP, 0.0) }) { mut v =>
+        header(s, c, t, at.now, w, narrow, mut v)
+        ribbon(s, c, t, volume, free, at, w, ribbon_h, narrow, bare, mut v)
+        if bare { aside(s, c, t, at, w, body_h, mut m, mut v) } else if narrow {
+            let map_h = std.f32.round(std.num.min(body_h * 0.32, w * 0.6))
+            // The list pushes most of the map up when it scrolls.
+            let most = map_h - 56.0
+            let to = std.num.min(s.rows.scroll, most)
+            let up = std.f32.round(std.num.clamp(if s.still { to } else { v.spring("up", to, ui.motion.SWIFT) }, 0.0, most))
+            v.stack("fold", ui.Box { w: px(w), h: px(map_h - up), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                map(s, c, t, w, map_h, mut m, mut v)
+            }
+            v.spacer("gap", px(1.0), px(GAP))
+            aside(s, c, t, at, w, body_h - map_h + up - GAP, mut m, mut v)
+        } else {
+            let table = s.table && s.tab is .Tree | .Files | .Types
+            let side = std.num.clamp(if table { 700.0 } else { s.wide ?? std.num.clamp(std.f32.round(w * 0.32), 352.0, 460.0) }, 326.0, w - 340.0)
+            v.row("body", ui.Box { w: px(w), h: px(body_h) }) { mut v =>
+                map(s, c, t, w - side - GAP, body_h, mut m, mut v)
+                edge(s, c, GAP + w, body_h, mut v)
+                aside(s, c, t, at, side, body_h, mut m, mut v)
+            }
+        }
+        v.spacer("below", px(1.0), px(GAP / 2.0))
+        tray(s, c, t, at, m.won, w, narrow, bare, mut v)
+    }
+    if s.context is .Some(on) { context(s, c, t, on, vp, mut v) }
+}
+
+/// What stands beside the map: the panel, or how far the scan is.
+priv fn aside(s: State, c: Look, t: fleam.Tree, at: Pulse, w: f32, h: f32, mut m: Scene, mut v: ui.View<Msg>) {
+    if s.no != 0u64 { panel(s, c, t, at.now, w, h, mut m, mut v); return }
+    v.col("panel", ui.Box {
+        style: v.style(ui.Style { bg: .Some(c.panel), border_w: 1.0, border: .Some(c.line), radius: c.corner(10.0), clip_children: true }),
+        w: px(w),
+        h: px(h),
+        pad: ui.Insets.all(19.0),
+        gap: 14.0,
+    }) { mut v =>
+        measuring(s, c, w - 40.0, at, mut v)
+    }
+}
+
+/// The edge between the map and the panel, which ends at `right`. A drag moves it; a double click makes the panel wide, and back.
+priv fn edge(s: State, c: Look, right: f32, h: f32, mut v: ui.View<Msg>) {
+    v.stack("edge", ui.Box { w: px(GAP), h: px(h) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(GAP / 2.0 - 1.5, h / 2.0 - 18.0, 3.0, 36.0),
+            fill: match s.grip { .Off => c.line, .Over => c.faint, .Held => c.dim },
+            radius: c.corner(1.5),
+        })
+    }
+    if s.still { return }
+    v.on_input(|move ev| match ev.kind {
+        .Down { button: .Left, clicks } => if clicks >= 2u32 {
+            .Send(Msg.Wide { wide: if s.wide is .Some(_) { .None } else { .Some(right * 0.62) } })
+        } else {
+            .Send(Msg.Grip { grip: .Held })
+        },
+        .Move => if s.grip is .Held {
+            .Send(Msg.Wide { wide: .Some(right - ev.rect.x - ev.x - GAP / 2.0) })
+        } else if s.grip is .Off {
+            .Send(Msg.Grip { grip: .Over })
+        } else {
+            .Pass
+        },
+        .Up { .. } => .Send(Msg.Grip { grip: .Over }),
+        .Leave | .Cancel => .Send(Msg.Grip { grip: .Off }),
+        _ => .Pass,
+    })
+}
+
+/// An open menu or question hears only the keys that are declared in it. The toolkit calls the Ctrl key `cmd`.
+priv fn keys(s: State, mut v: ui.View<Msg>) {
+    let plain = ui.Mods {}
+    let ctrl = ui.Mods { cmd: true }
+    let alt = ui.Mods { opt: true }
+    v.key(ui.KeyIn.Char { ch: 'q' }, ctrl, Msg.Quit)
+    v.key(ui.KeyIn.Char { ch: 'o' }, ctrl, Msg.Menu)
+    // On some keyboards, the plus sign needs Shift.
+    let zooms: [(u32, i64); 4] = [('+', 100i64), ('=', 100i64), ('-', -100i64), ('_', -100i64)]
+    for shift in [false, true] {
+        for k in zooms { v.key(ui.KeyIn.Char { ch: k.0 }, ui.Mods { cmd: true, shift }, Msg.Zoom { by: k.1 }) }
+    }
+    v.key(ui.KeyIn.Char { ch: '0' }, ctrl, Msg.Zoom { by: 0i64 })
+    if s.no == 0u64 { return }
+    v.key(ui.KeyIn.Escape, plain, Msg.Shut)
+    v.key(ui.KeyIn.Char { ch: 'r' }, ctrl, Msg.Rescan)
+    v.key(ui.KeyIn.F { n: 5u8 }, plain, Msg.Rescan)
+    v.key(ui.KeyIn.Char { ch: 'z' }, ctrl, Msg.Undo)
+    if s.stage is .Choose { v.key(ui.KeyIn.Char { ch: 's' }, ctrl, Msg.Only) }
+    let page = (s.rows.pane.room / s.tall()).to_i64() - 1i64
+    let jumps: [(ui.KeyIn, i64); 4] = [(ui.KeyIn.PageUp, -page), (ui.KeyIn.PageDown, page), (ui.KeyIn.Home, -0xFFFF_FFFFi64), (ui.KeyIn.End, 0xFFFF_FFFFi64)]
+    let typing = s.typing()
+    if s.at_tabs() && !typing && !s.rows_have_keys() { v.key(ui.KeyIn.Down, plain, Msg.Move { by: 1i64, mark: false }) }
+    if s.rows_have_keys() || typing {
+        v.key(ui.KeyIn.Up, plain, if s.search.on && s.at_top() { Msg.Search } else { Msg.Move { by: -1i64, mark: false } })
+        v.key(ui.KeyIn.Down, plain, Msg.Move { by: 1i64, mark: false })
+        // In the field, Home and End are for the text.
+        for i in 0..if typing { 2u64 } else { jumps.len } { v.key(jumps[i].0, plain, Msg.Move { by: jumps[i].1, mark: false }) }
+    }
+    if s.rows_have_keys() {
+        v.key(ui.KeyIn.Up, ui.Mods { shift: true }, Msg.Move { by: -1i64, mark: true })
+        v.key(ui.KeyIn.Down, ui.Mods { shift: true }, Msg.Move { by: 1i64, mark: true })
+    }
+    if s.stage is .Choose {
+        v.key(ui.KeyIn.F { n: 10u8 }, ui.Mods { shift: true }, Msg.Ask { about: over_row(s, v.vp(), s.about() ?? fleam.Hit.Dir { dir: s.dir }) })
+    }
+    if !typing || s.rows.focus { v.key(ui.KeyIn.Space, plain, Msg.Mark) }
+    if typing {
+        // The other keys write.
+        v.key(ui.KeyIn.Enter, plain, Msg.Open)
+        // Once the arrows are in the list, it is no longer about the words in the field.
+        if s.rows.focus { v.key(ui.KeyIn.Char { ch: 'a' }, ctrl, Msg.All) }
+        if s.rows.lines.len() > 0u64 { v.key(ui.KeyIn.Tab, plain, Msg.Results) }
+        return
+    }
+    if s.rows_have_keys() {
+        v.key(ui.KeyIn.Left, plain, Msg.Fold)
+        v.key(ui.KeyIn.Right, plain, Msg.Unfold)
+    }
+    v.key(ui.KeyIn.Char { ch: 'c' }, plain, Msg.Copy)
+    v.key(ui.KeyIn.Char { ch: 'e' }, plain, Msg.Show)
+    v.key(ui.KeyIn.Char { ch: 'o' }, plain, Msg.View)
+    for shift in [false, true] { v.key(ui.KeyIn.Char { ch: '?' }, ui.Mods { shift }, Msg.Dialog { dialog: .Keys }) }
+    v.key(ui.KeyIn.F { n: 1u8 }, plain, Msg.Dialog { dialog: .Keys })
+    if s.stage != Stage.Choose { v.key(ui.KeyIn.Enter, ctrl, if s.stage is .Review { Msg.Go } else { Msg.Back }); return }
+    v.key(ui.KeyIn.Enter, plain, Msg.Open)
+    v.key(ui.KeyIn.Char { ch: 'a' }, ctrl, Msg.All)
+    v.key(ui.KeyIn.Delete, plain, if s.any() { Msg.Add } else { Msg.Toss })
+    v.key(ui.KeyIn.Left, alt, Msg.Past)
+    v.key(ui.KeyIn.Right, alt, Msg.Future)
+    v.key(ui.KeyIn.Up, alt, Msg.Up)
+    v.key(ui.KeyIn.Backspace, plain, Msg.Up)
+    v.key(ui.KeyIn.Char { ch: 'r' }, plain, Msg.Review)
+    v.key(ui.KeyIn.Char { ch: 'l' }, plain, Msg.NextLens)
+    v.key(ui.KeyIn.Char { ch: 'v' }, plain, Msg.Layers)
+    v.key(ui.KeyIn.Char { ch: 's' }, plain, Msg.Only)
+    let tabs: [(u32, Tab); 5] = [('1', .Clean), ('2', .Tree), ('3', .Apps), ('t', .Tree), ('f', .Files)]
+    for k in tabs { v.key(ui.KeyIn.Char { ch: k.0 }, plain, Msg.Tab { tab: k.1 }) }
+}
+
+/// The keys that the window knows, for the list of them; the first half beside the second.
+priv const KEYS: [(str, str); 23] = [
+    ("Space", "select it, or keep it"), ("Shift Up, Down", "select one after another"), ("Ctrl A", "select what a search or filter lists"), ("R", "review what is selected"), ("Ctrl Enter", "delete what the review lists"), ("Delete", "move it to the trash, or add it to the review"),
+    ("Ctrl Z", "undo the last step"), ("Arrows", "go from one to the next"), ("Enter", "go into the folder"), ("Backspace", "go up one folder"),
+    ("Alt Left, Right", "go back, and forward"), ("/ or Ctrl K", "search, or do anything"), ("Ctrl O", "look at another disk or folder"), ("1 2 3", "go to a tab"), ("L", "color the map by kind or by age"), ("V", "show the map flat or in layers"),
+    ("S or Ctrl S", "show only what matches, or all"), ("Ctrl +, -, 0", "larger or smaller text, or as before"),
+    ("E", "show it in the file manager"), ("O", "open a picture or a video"), ("C", "copy its path"), ("F5", "scan again"), ("Escape", "close, or go up"),
+]
+
+priv fn header(s: State, c: Look, t: fleam.Tree, now: u64, w: f32, narrow: bool, mut v: ui.View<Msg>) {
+    let crumb = ui.Style { hover_bg: .Some(c.raised), radius: c.corner(6.0), pad: ui.Insets.xy(7.0, 0.0) }
+    // Nothing can be searched before it is found.
+    let rough = s.no == 0u64
+    let find_w: f32 = if rough { 0.0 } else if narrow { if s.search.on { w - 134.0 } else { 0.0 } } else { std.num.min(w * 0.22, 250.0) }
+    // The path needs the room more.
+    let fresh = if w < 900.0 || rough {
+        ""
+    } else if !(s.busy is .No) {
+        s.busy.says()
+    } else {
+        "scanned ${fleam.age(now.saturating_sub(t.scanned()) / fleam.NS)} ago"
+    }
+    let brand: f32 = if narrow { 30.0 } else { 146.0 }
+    let room = w - find_w - brand - wide(fresh, c.small) - if narrow { 146.0 } else { 174.0 }
+    v.row("header", ui.Box { w: px(w), h: px(HEADER), align: .Center, justify: .SpaceBetween }) { mut v =>
+        v.row("path", ui.Box { w: .Hug, align: .Center, gap: 1.0 }) { mut v =>
+            // A narrow window has room for one of them.
+            if narrow && s.dir != 0u32 {
+                icon_button(mut v, c, "past", .Left, "Back", "Alt Left", false, if s.past.len() > 0u64 { Msg.Past } else { Msg.Up })
+            } else {
+                logo(mut v, 20.0, c.red, c.canvas)
+            }
+            if narrow && s.search.on { return }
+            v.spacer("after", px(8.0), px(1.0))
+            if !narrow {
+                v.text("fleam", "fleam", v.style(ink(c.head, c.ink)))
+                v.spacer("then", px(10.0), px(1.0))
+                icon_button(mut v, c, "past", .Left, "Back", "Alt Left", s.past.len() + s.before.len() == 0u64 && !s.is_page(), Msg.Past)
+                icon_button(mut v, c, "future", .Right, "Forward", "Alt Right", s.future.len() + s.after.len() == 0u64, Msg.Future)
+            }
+            // The root, then as many of the nearest folders as fit.
+            // In a narrow window that is only the folder shown, and the way back is in front of it.
+            let tight = (narrow || rough) && s.dir != 0u32
+            let alone = narrow && tight
+            // How large it is, and how much of that is on the map.
+            let size = s.filter.says(t, .Dir { dir: s.dir }, true)
+            if (tight || narrow) && wide(size, c.small) + if tight {
+                200.0
+            } else {
+                wide(root_name(s), c.title) + 70.0
+            } > room {
+                size = s.filter.says(t, .Dir { dir: s.dir }, false)
+            }
+            // Alone, the name matters more.
+            if alone && wide(size, c.small) + wide(name_of(s, t, s.dir), c.title) + 52.0 > room { size = "" }
+            if size != "" { room -= wide(size, c.small) + 12.0 }
+            let root = fit(root_name(s), c.title, std.num.max(room - 40.0, 60.0), true)
+            // The folder shown always has its name; the root gives way to it.
+            if tight || (s.dir != 0u32 && wide(root, c.title) + std.num.min(wide(name_of(s, t, s.dir), c.title), 200.0) + 88.0 > room) { root = "" }
+            let left = room - wide(root, c.title) - if alone { 12.0 } else if tight { 52.0 } else { 60.0 }
+            let most = if root == "" { left - 28.0 } else { 200.0 }
+            let steps: Vec<u32> = []
+            let d = s.dir
+            while d != 0u32 {
+                let need = std.num.min(wide(name_of(s, t, d), c.title), most) + 28.0
+                if left < need { break }
+                left -= need
+                steps.push(d)
+                d = t.parent(d)
+            }
+            if !alone { v.row("root", ui.Box {
+                style: v.style(ui.Style { focus_for: v.scope_id().child("root"), ..crumb }),
+                w: .Hug,
+                h: px(28.0),
+                align: .Center,
+                gap: 6.0,
+            }) { mut v =>
+                v.on_click(if s.dir == 0u32 { Msg.Menu } else { Msg.Enter { dir: 0u32 } })
+                icon(mut v, "disk", .Disk, 15.0, c.dim)
+                if root == "" { v.describe(0u8, root_name(s)) } else { v.text("name", root, v.style(ink(c.title, if s.dir == 0u32 { c.ink } else { c.dim }))) }
+                if s.dir == 0u32 { v.spacer("then", px(4.0), px(1.0)); icon(mut v, "more", .Down, 11.0, c.dim) }
+            } }
+            if s.dir != 0u32 && !alone { elsewhere(s, c, mut v) }
+            if d != 0u32 && !tight {
+                icon(mut v, "cut", .Right, 11.0, c.faint)
+                v.row("dots", ui.Box {
+                    style: v.style(ui.Style { focus_for: v.scope_id().child("dots"), pad: ui.Insets.xy(4.0, 0.0), ..crumb }),
+                    w: .Hug,
+                    h: px(28.0),
+                    align: .Center,
+                }) { mut v =>
+                    v.on_click(Msg.Enter { dir: d })
+                    v.describe(0u8, name_of(s, t, d))
+                    v.text("cut", "…", v.style(ink(c.text, c.dim)))
+                }
+            }
+            for i in 0..steps.len() {
+                let d = steps[steps.len() - 1u64 - i]
+                v.row_at("step", d.to_u64(), ui.Box { w: .Hug, align: .Center, gap: 1.0 }) { mut v =>
+                    if !alone || i > 0u64 { icon(mut v, "then", .Right, 11.0, c.faint) }
+                    v.row("go", ui.Box {
+                        style: v.style(ui.Style { focus_for: v.scope_id().child("go"), ..crumb }),
+                        w: .Hug,
+                        h: px(28.0),
+                        align: .Center,
+                    }) { mut v =>
+                        v.on_click(Msg.Enter { dir: d })
+                        v.text("name", fit_name(name_of(s, t, d), c.title, most, 0u64), v.style(ink(c.title, if d == s.dir { c.ink } else { c.dim })))
+                    }
+                }
+            }
+            if alone { elsewhere(s, c, mut v) }
+            if size != "" { v.text("size", size, v.style(ui.Style { font: c.small, color: .Some(c.dim), pad: ui.Insets { left: 5.0 } })) }
+        }
+        v.row("tools", ui.Box { w: .Hug, align: .Center, gap: 2.0 }) { mut v =>
+            if fresh != "" { v.text("fresh", fresh, v.style(ui.Style { font: c.small, color: .Some(c.faint), pad: ui.Insets.xy(6.0, 0.0) })) }
+            if rough { recolor(c, mut v); return }
+            // The wheel turns where the button was.
+            if !(s.busy is .No) {
+                v.row("wait", ui.Box { w: px(30.0), h: px(30.0), align: .Center, justify: .Center }) { mut v => ui.kit.spinner(mut v, "spin", 14.0, c.dim) }
+            } else {
+                icon_button(mut v, c, "scan", .Refresh, "Scan again", "F5", false, Msg.Rescan)
+            }
+            v.spacer("gap", px(4.0), px(1.0))
+            if find_w > 0.0 { search_box(s, c, find_w, mut v) } else { icon_button(mut v, c, "open", .Search, "Search", "Ctrl K", false, Msg.Search) }
+            if s.stage is .Choose {
+                if !s.typing() { v.key(ui.KeyIn.Char { ch: '/' }, ui.Mods {}, Msg.Search) }
+                v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods { cmd: true }, Msg.Search)
+                v.key(ui.KeyIn.Char { ch: 'k' }, ui.Mods { cmd: true }, Msg.Search)
+            }
+            v.spacer("gap2", px(4.0), px(1.0))
+            recolor(c, mut v)
+            icon_button(mut v, c, "help", .Help, "Help", "?", false, Msg.Dialog { dialog: .Keys })
+        }
+    }
+}
+
+/// The button for [[places]].
+priv fn elsewhere(s: State, c: Look, mut v: ui.View<Msg>) {
+    let style = v.style(ui.Style { hover_bg: .Some(c.raised), radius: c.corner(6.0), focus_for: v.scope_id().child("other") })
+    v.stack("other", ui.Box { style, w: px(22.0), h: px(22.0) }) { mut v =>
+        v.on_click(Msg.Menu)
+        v.describe(0u8, "Look at another disk or folder")
+        v.row("middle", ui.Box { w: px(22.0), h: px(22.0), align: .Center, justify: .Center }) { mut v => icon(mut v, "more", .Down, 11.0, c.dim) }
+        if !s.menu { hint(mut v, c, "Look at another disk or folder", "Ctrl O", 0.0, 22.0, .Below) }
+    }
+}
+
+/// The button that lists the themes.
+priv fn recolor(c: Look, mut v: ui.View<Msg>) {
+    icon_button(mut v, c, "colors", .Half, "Theme and text size", "", false, Msg.Ask { about: Context { hit: .None, x: v.vp().w - 6.0, y: HEADER - 4.0 } })
+}
+
+priv fn search_box(s: State, c: Look, w: f32, mut v: ui.View<Msg>) {
+    let on = s.search.on
+    let style = v.style(ui.Style {
+        bg: .Some(c.panel),
+        border_w: 1.0,
+        border: .Some(if s.typing() && !s.rows.focus { c.faint } else { c.line }),
+        hover_border: .Some(c.faint),
+        radius: c.corner(7.0),
+        pad: ui.Insets.xy(9.0, 0.0),
+        focus_for: v.scope_id().child("search"),
+    })
+    v.row("search", ui.Box { style, w: px(w), h: px(30.0), align: .Center, gap: 7.0 }) { mut v =>
+        if !on { v.on_click(Msg.Search) }
+        icon(mut v, "glass", .Search, 14.0, c.faint)
+        if on {
+            let spec = ui.FieldSpec {
+                w: px(w - 66.0),
+                h: px(24.0),
+                style: v.style(ui.Style {
+                    font: c.text,
+                    color: .Some(if s.search.text == "" { c.faint } else { c.ink }),
+                    // While the keys are in the list, it does not look as if the next one writes.
+                    caret_ink: if s.rows.focus { .Some(ui.Color.clear()) } else { .None },
+                    bg: .Some(c.panel),
+                    pad: ui.Insets.xy(0.0, 3.0),
+                }),
+            }
+            v.field("find", "Search", s.search.text, spec, |move text| Msg.Query { text })
+            v.row("close", ui.Box {
+                style: v.style(ui.Style { hover_bg: .Some(c.raised), radius: c.corner(5.0), focus_for: v.scope_id().child("close") }),
+                w: px(22.0),
+                h: px(22.0),
+                align: .Center,
+                justify: .Center,
+            }) { mut v =>
+                v.on_click(Msg.Shut)
+                icon(mut v, "x", .Cross, 12.0, c.faint)
+            }
+        } else {
+            v.row("open", ui.Box { w: px(w - 41.0), h: px(28.0), align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.text("words", "Search", v.style(ink(c.text, c.faint)))
+                v.text("cap", "Ctrl K", v.style(ink(c.small, c.faint)))
+            }
+        }
+    }
+}
+
+/// A share of the disk or of a folder: how much it is now, and what of that stays.
+priv struct Part {
+    name: str, now: u64, disk: u64, color: ui.Color
+    /// What a click picks on the map, or does else.
+    sift: Option<Sift>, does: Option<Msg>
+}
+
+/// Which screen tells it from the others in print, by its number for [[Look.screen]].
+priv fn Part.screen(p: Part, c: Look) -> Option<u64> { if p.color == c.away { .Some(AWAY) } else if p.sift is .Some(.Sort { sort }) { .Some(sort) } else { .None } }
+
+/// The whole disk but for what is free: what the folder shown holds by sort or by age, and what is elsewhere. The parts keep their order while something is selected.
+priv fn parts(s: State, c: Look, t: fleam.Tree, volume: fleam.Volume, narrow: bool) -> Vec<Part> {
+    let out = parts_in(s, c, t, narrow)
+    let hidden = volume.used.saturating_sub(t.disk(s.dir))
+    if out.len() > 0u64 && hidden > volume.total / 200u64 {
+        let elsewhere = if narrow { "Elsewhere" } else { "Elsewhere on this disk" }
+        let (name, does) = if s.no == 0u64 {
+            ("The rest of this disk", Option<Msg>.None)
+        } else if s.dir != 0u32 {
+            (elsewhere, Option<Msg>.Some(Msg.Enter { dir: 0u32 }))
+        } else if (t.flags(0u32) & fleam.WHOLE) != 0u16 || (disk_of(s) is .Some(path) && path == s.path) {
+            ("Not scanned", Option<Msg>.Some(Msg.Dialog { dialog: .Hidden }))
+        } else {
+            (elsewhere, if disk_of(s) is .Some(_) { Option<Msg>.Some(Msg.Dialog { dialog: .Elsewhere }) } else { Option<Msg>.None })
+        }
+        out.push(Part { name, disk: hidden.saturating_sub(s.load.frees.saturating_sub(s.load.here())), now: hidden, color: c.away, sift: .None, does })
+    }
+    out
+}
+
+/// What the folder shown holds by sort or by age.
+priv fn parts_in(s: State, c: Look, t: fleam.Tree, narrow: bool) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let dir = s.dir
+    if s.no == 0u64 {
+        out.push(Part { name: "Found so far", now: t.disk(dir), disk: t.disk(dir), color: c.dots[fleam.Sort.System.index()], sift: .None, does: .None })
+        return out
+    }
+    if s.known.sorted is .None || s.here.kinds.len() == 0u64 { return out }
+    // What is too little to see on the bar is not named either, unless the map is about it.
+    let least = t.disk(dir) / 1000u64
+    if s.lens is .Kind {
+        for i in 0..fleam.SORTS {
+            let sift = Sift.Sort { sort: i }
+            if s.here.kinds[i] > least || s.filter.legend == .Some(sift) {
+                out.push(Part {
+                    name: fleam.Sort.at(i).name(),
+                    disk: s.here.kinds[i],
+                    now: s.here.kinds[i],
+                    color: if c.print { c.leaf[i] } else { c.dots[i] },
+                    sift: .Some(sift),
+                    does: .None,
+                })
+            }
+        }
+        out.sort_by(|a: Part, b: Part| -> std.Ordering { b.disk.cmp(a.disk) })
+        for i in 0..out.len() {
+            if out[i].sift is .Some(.Sort { sort }) && s.load.taken.len() > sort { out[i].disk = out[i].disk.saturating_sub(s.load.taken[sort]) }
+        }
+    } else if s.lens is .Age {
+        let gone = s.load.here()
+        for i in 0..AGES.len {
+            let k = AGES.len - 1u64 - i
+            // What tools make again is mostly old.
+            let less = std.num.min(gone, s.here.ages[k])
+            gone -= less
+            let sift = Sift.Age { step: k }
+            if s.here.ages[k] > least || s.filter.legend == .Some(sift) {
+                out.push(Part {
+                    name: if narrow { SHORT_AGES[k] } else { AGES[k].3 },
+                    disk: s.here.ages[k] - less,
+                    now: s.here.ages[k],
+                    color: age_color(c, k),
+                    sift: .Some(sift),
+                    does: .None,
+                })
+            }
+        }
+    } else {
+        let more: u64 = 0u64
+        for g in s.known.grew { if t.within(place(t, g.hit), dir) { more += t.hit_disk(g.hit).saturating_sub(g.old) } }
+        out.push(Part { name: "New since the last scan from an earlier day", disk: more, now: more, color: c.grew, sift: .None, does: .None })
+        out.push(Part {
+            name: "There before",
+            disk: t.disk(dir).saturating_sub(more + s.load.here()),
+            now: t.disk(dir).saturating_sub(more),
+            color: mix(c.canvas, c.dim, if c.print { 0.22 } else { 0.6 }),
+            sift: .None,
+            does: .None,
+        })
+    }
+    out
+}
+
+/// The disk that the place shown is on, when it is one to go to.
+fn disk_of(s: State) -> Option<str> {
+    for d in s.disks { if d.2 { return .Some(d.0.clone()) } }
+    .None
+}
+
+/// The disk as one bar. What leaves is red and lies next to what is free, which it is about to be.
+priv fn ribbon(s: State, c: Look, t: fleam.Tree, volume: fleam.Volume, free: str, at: Pulse, w: f32, h: f32, narrow: bool, bare: bool, mut v: ui.View<Msg>) {
+    let parts = parts(s, c, t, volume, narrow)
+    // What is already gone during a deletion is free, and no longer about to be.
+    let leaving = s.load.frees.saturating_sub(at.freed)
+    v.col("ribbon", ui.Box { w: px(w), h: px(h), gap: 6.0 }) { mut v =>
+        let more = if leaving > 0u64 { "+${bytes(leaving)}" } else { "" }
+        let bar_w = w - wide("${bytes(volume.avail)} free", c.title) - wide(more, c.title) - if more == "" { 14.0 } else { 20.0 }
+        v.row("disk", ui.Box { w: px(w), h: px(18.0), align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.stack("bar", ui.Box {
+                w: px(bar_w),
+                h: px(14.0),
+                style: v.style(ui.Style { bg: .Some(if c.print { c.panel } else { c.raised }), radius: c.corner(4.0), clip_children: true }),
+            }) { mut v =>
+                let sum = std.num.max(volume.used + volume.avail, 1u64).to_f64()
+                let x: f32 = 0.0
+                // They lie over all that is painted.
+                let screens: Vec<(u64, ui.Rect, f32)> = []
+                for i in 0..parts.len() {
+                    let p = parts[i]
+                    let quiet = s.filter.legend is .Some(_) && s.filter.legend != p.sift
+                    let long = std.num.max((p.disk.to_f64() / sum).to_f32() * bar_w, 1.0)
+                    let _ = v.paint_rect(ui.PaintRect {
+                        at: ui.Rect.new(x, 0.0, std.num.max(long - 1.0, 0.5), 14.0),
+                        fill: if quiet { mix(c.canvas, p.color, 0.3) } else { p.color },
+                    })
+                    if p.screen(c) is .Some(k) {
+                        screens.push((k, ui.Rect.new(x, 0.0, std.num.max(long - 1.0, 0.5), 14.0), if quiet { 0.4 } else { 1.0 }))
+                    }
+                    x += long
+                }
+                let to = (leaving.to_f64() / sum).to_f32() * bar_w
+                let long = if s.still { to } else { v.spring("leaving", to, ui.motion.SETTLE) }
+                if long > 0.5 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, std.num.max(long, 3.0), 14.0), fill: c.red }) }
+                for i in 0..screens.len() { c.screen(screens[i].0, screens[i].1, screens[i].2, i, mut v) }
+            }
+            // The names below are for the keyboard, so these are no buttons.
+            v.on_input(|move ev| {
+                if !(ev.kind is .Down { button: .Left, .. }) { return .Pass }
+                let end: f32 = 0.0
+                for p in parts {
+                    end += std.num.max((p.disk.to_f64() / std.num.max(volume.used + volume.avail, 1u64).to_f64()).to_f32() * bar_w, 1.0)
+                    if ev.x < end { return if p.click() is .Some(msg) { .Send(msg) } else { .Pass } }
+                }
+                .Pass
+            })
+            v.row("free", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                v.text("now", free, v.style(ink(c.title, if s.note.won > 0u64 { c.good } else { c.ink })))
+                if more != "" { v.text("more", more, v.style(ink(c.title, c.good))) }
+            }
+        }
+        if bare { return }
+        parts = on_map(s, c, t, parts, narrow)
+        let by = lens_label(s, narrow)
+        let view = if s.layers { "View: layers" } else { "View: flat" }
+        let layered = s.roomy && !narrow
+        let only = only_room(s, c, narrow)
+        let set = wide(by, c.small) + 30.0 + if layered { wide(view, c.small) + 28.0 } else { 0.0 }
+        // A narrow window has a line more for the names that need it.
+        let two = narrow && h > 60.0
+        let first = if two { named(c, parts, 0u64, true, w) } else { 0u64 }
+        if named(c, parts, first, narrow, w - set - only - 24.0) < parts.len() {
+            for i in 0..parts.len() {
+                parts[i].name = match parts[i].name { "Containers and VMs" => "VMs", "Elsewhere on this disk" => "Elsewhere", name => name.clone() }
+            }
+            if two { first = named(c, parts, 0u64, true, w) }
+        }
+        // Beside a filter's button and the names, it may have no room for the one that `L` stands for.
+        if two && only > 0.0 && named(c, parts, first, true, w - set - only - 24.0) < parts.len() { set = 0.0 }
+        let rest = w - set - only - 24.0
+        if two { v.row("names", ui.Box { w: px(w), h: px(20.0), align: .Center }) { mut v => legend(s, c, parts, 0u64, first, true, mut v) } }
+        let to = named(c, parts, first, narrow, rest)
+        v.row("legend", ui.Box { w: px(w), h: px(26.0), align: .Center, justify: if narrow { .SpaceBetween } else { .Start }, gap: 8.0 }) { mut v =>
+            if narrow { legend(s, c, parts, first, to, true, mut v) }
+            v.row("set", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                if s.no == 0u64 { return }
+                if layered { told_button(mut v, c, "view", view, c.dim, if s.layers { "Show the map flat" } else { "Show the map in layers" }, "V", Msg.Layers) }
+                let next = match s.next_lens() { .Kind => "Color by kind of file", .Age => "Color by age", .Growth => "Color what is new" }
+                if set > 0.0 { told_button(mut v, c, "lens", by, c.dim, next, "L", Msg.NextLens) }
+                if narrow { only_button(s, c, true, mut v) }
+            }
+            if narrow { return }
+            // Where most of the disk is outside of the folder shown, the way there does not hide in a name.
+            let look = "See the whole disk"
+            let (last, leads) = (parts.len().saturating_sub(1u64), false)
+            if to > 0u64 && parts[last].does == .Some(Msg.Dialog { dialog: .Elsewhere }) && parts[last].now > t.disk(s.dir) {
+                let room = rest - wide(look, c.small) - 28.0
+                leads = named(c, parts, first, false, room) > last
+                if !leads {
+                    let whole = std.mem.replace(mut parts[last].name, "Elsewhere")
+                    leads = named(c, parts, first, false, room) > last
+                    if !leads { parts[last].name = whole }
+                }
+            }
+            legend(s, c, parts, first, to, false, mut v)
+            if leads && disk_of(s) is .Some(path) { told_button(mut v, c, "whole", look, c.dim, "", "", .Place { path }) }
+            if s.no > 0u64 { only_button(s, c, false, mut v) }
+        }
+    }
+}
+
+/// Of `all`, the parts of the disk, those whose names stand above the map: where a filter needs the room, only those that are on it.
+priv fn on_map(s: State, c: Look, t: fleam.Tree, all: Vec<Part>, narrow: bool) -> Vec<Part> {
+    if narrow && s.filter.by.len() > 0u64 { parts_in(s, c, t, narrow) } else { all.clone() }
+}
+
+priv fn lens_label(s: State, narrow: bool) -> str { "${if narrow { "By " } else { "Colors: " }}${match s.lens { .Kind => "kind", .Age => "age", .Growth => "growth" }}" }
+
+/// The room that the button of a filter needs.
+priv fn only_room(s: State, c: Look, narrow: bool) -> f32 { if s.filter.by.len() == 0u64 { 0.0 } else { wide(only_label(s, narrow), c.small) + 44.0 } }
+
+/// Whether the names above the map of a narrow window have room beside the buttons there.
+priv fn in_a_line(s: State, c: Look, t: fleam.Tree, volume: fleam.Volume, w: f32) -> bool {
+    let parts = on_map(s, c, t, parts(s, c, t, volume, true), true)
+    named(c, parts, 0u64, true, w - wide(lens_label(s, true), c.small) - 54.0 - only_room(s, c, true)) == parts.len()
+}
+
+/// Which of `parts`, from number `from` on, is the first whose name does not fit into `room` any more.
+priv fn named(c: Look, parts: Vec<Part>, from: u64, narrow: bool, room: f32) -> u64 {
+    let (i, left) = (from, room)
+    while i < parts.len() {
+        left -= wide(parts[i].name, c.small) + if narrow {
+            if c.print { 30.0 } else { 25.0 }
+        } else {
+            wide(bytes(parts[i].now), c.small) + if c.print { 39.0 } else { 34.0 }
+        }
+        if left < 0.0 { break }
+        i += 1u64
+    }
+    i
+}
+
+/// The parts `from..to` by name. A click on a kind or an age picks it on the map.
+priv fn legend(s: State, c: Look, parts: Vec<Part>, from: u64, to: u64, narrow: bool, mut v: ui.View<Msg>) {
+    v.row("names", ui.Box { w: .Hug, h: px(24.0), align: .Center, gap: 2.0 }) { mut v =>
+        for i in from..to {
+            let p = parts[i]
+            let size = if narrow { "" } else { bytes(p.now) }
+            let plain = p.sift is .None
+            let on = !plain && s.filter.legend == p.sift
+            let style = v.style(ui.Style {
+                bg: if on { .Some(c.raised) } else { .None },
+                hover_bg: if plain && p.does is .None { .None } else { .Some(c.raised) },
+                radius: c.corner(6.0),
+                pad: ui.Insets.xy(if narrow { 4.0 } else { 6.0 }, 0.0),
+                focus_for: v.id_at("name", i),
+            })
+            v.row_at("name", i, ui.Box { style, w: .Hug, h: px(24.0), align: .Center, gap: 6.0 }) { mut v =>
+                part_click(p, mut v)
+                swatch(mut v, c, Paint { color: p.color, screen: p.screen(c) })
+                v.text("what", p.name, v.style(ink(c.small, if on { c.ink } else { c.dim })))
+                if size != "" { v.text("size", size, v.style(ink(c.small, if on { c.dim } else { c.faint }))) }
+            }
+        }
+        if (from > 0u64 || !narrow) && to < parts.len() {
+            let (rest, names) = ("+${parts.len() - to}", "")
+            for p in parts.slice(to, parts.len()) { names = "$names${if names == "" { "" } else { ", " }}${p.name} ${bytes(p.now)}" }
+            let long = wide(rest, c.small) + 14.0
+            let style = v.style(ui.Style { bg: .Some(c.raised), hover_bg: .Some(mix(c.raised, c.ink, 0.1)), radius: c.corner(6.0), focus_for: v.scope_id().child("rest") })
+            v.stack("rest", ui.Box { style, w: px(long), h: px(22.0) }) { mut v =>
+                part_click(parts[to], mut v)
+                v.describe(0u8, names)
+                let _ = v.paint_text(rest, ui.PaintText { at: ui.Rect.new(7.0, 2.0, long, 18.0), color: c.dim, font: c.small })
+                hint(mut v, c, names, "", if narrow { 0.5 } else { 1.0 }, long, .Below)
+            }
+        }
+    }
+}
+
+priv fn Part.click(p: Part) -> Option<Msg> {
+    if p.does is .Some(does) { .Some(does.clone()) } else if p.sift is .Some(by) { .Some(Msg.Legend { by: by.clone() }) } else { .None }
+}
+
+priv fn part_click(p: Part, mut v: ui.View<Msg>) { if p.click() is .Some(msg) { v.on_click(msg) } }
+
+/// The width of the button that deletes, which stays while its words change; and how much the keys for it add.
+priv const GO: f32 = 236.0
+priv const KEYED: f32 = 64.0
+
+/// What leaves and the step after it, and how the last step went, unless the panel says that already. Nothing that deletes is ever where a click before it was.
+priv fn tray(s: State, c: Look, t: fleam.Tree, at: Pulse, said: bool, w: f32, narrow: bool, bare: bool, mut v: ui.View<Msg>) {
+    let some = s.any()
+    let come = if s.still { 1.0 } else { v.spring("come", if some { 1.0 } else { 0.0 }, ui.motion.REFLOW) }
+    v.row("tray", ui.Box { w: px(w), h: px(TRAY), align: .Center, justify: .SpaceBetween }) { mut v =>
+        if s.busy is .Deleting | .Emptying {
+            let all = if s.busy is .Emptying { s.known.shared.freed(t, dirs_of(s.load.trash)) } else { s.load.frees }
+            let gone = std.num.min(at.freed, all)
+            v.col("work", ui.Box { w: px(w), gap: 7.0 }) { mut v =>
+                v.text(
+                    "what",
+                    if all == 0u64 {
+                        Busy.Tossing.says()
+                    } else if gone == 0u64 {
+                        s.busy.says()
+                    } else {
+                        "${s.busy.says()}, ${bytes(gone)} of ${bytes(all)} freed"
+                    },
+                    v.style(ink(c.title, c.ink)),
+                )
+                v.stack("bar", ui.Box { w: px(w), h: px(4.0), style: v.style(ui.Style { bg: .Some(c.raised), radius: c.corner(2.0) }) }) { mut v =>
+                    let share = v.spring("gone", if all == 0u64 { 0.0 } else { (gone.to_f64() / all.to_f64()).to_f32() }, ui.motion.SETTLE)
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, std.num.max(w * share, 4.0), 4.0), fill: c.red, radius: c.corner(2.0) })
+                }
+            }
+            return
+        }
+        match s.stage {
+            .Review => {
+                if s.word.text != "" && !narrow {
+                    news(s, c, false, w - GO - KEYED - 130.0, narrow, mut v)
+                } else if narrow {
+                    v.spacer("left", px(0.0), px(1.0))
+                } else {
+                    v.text(
+                        "says",
+                        if !some {
+                            ""
+                        } else if s.load.frees > 0u64 && s.load.bin > 0u64 {
+                            "Only what goes to the ${bin_name()} can be put back."
+                        } else if s.load.frees > 0u64 {
+                            "What is deleted cannot be put back."
+                        } else {
+                            "You can put it back from the ${bin_name()}."
+                        },
+                        v.style(ink(c.text, c.dim)),
+                    )
+                }
+                v.row("answer", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                    let go = if s.load.bin == 0u64 {
+                        "Delete ${bytes(s.load.frees)}"
+                    } else if s.load.frees == 0u64 {
+                        "Move ${bytes(s.load.bin)} to the ${bin_name()}"
+                    } else {
+                        "Delete ${bytes(s.load.frees)}, trash ${bytes(s.load.bin)}"
+                    }
+                    let long = if narrow { GO } else { GO + KEYED }
+                    let (label, how) = if !some {
+                        ("Nothing leaves", Push.Off)
+                    } else if !(s.busy is .No) {
+                        (s.busy.says(), Push.Off)
+                    } else if s.waits(t) {
+                        ("Asking git", Push.Off)
+                    } else if !s.load.checked {
+                        (Busy.Checking.says(), Push.Off)
+                    } else {
+                        (go, if at.ripe < 1.0 { Push.Wait { far: long * at.ripe } } else { Push.Danger })
+                    }
+                    push(mut v, c, "next", "Cancel", .Quiet, .None, if narrow { "" } else { "Esc" }, px(if narrow { 84.0 } else { 104.0 }), Msg.Back)
+                    push(
+                        mut v, c, "delete", label, how, .None,
+                        if narrow || !(how is .Danger) { "" } else { "Ctrl Enter" },
+                        px(long), Msg.Go,
+                    )
+                }
+                return
+            },
+            .Left => { news(s, c, false, w - 100.0, narrow, mut v); push(mut v, c, "next", "Done", .Main, .None, "", .Hug, Msg.Back); return },
+            .Choose => {},
+        }
+        let total = bytes(s.load.frees + s.load.bin)
+        let note = s.told()
+        let told = note.text != "" || (note.won > 0u64 && !said)
+        // In a narrow window the buttons of a message need the room of the others.
+        let takes = narrow && told && note.offers
+        let doing = if s.busy is .No | .Looking | .Updating | .Scanning { "" } else { s.busy.says() }
+        let safe = if s.kind(SAFE) is .Some(i) { s.load.kinds[i].frees } else { 0u64 }
+        let main = if narrow { "Review ${bytes(safe)}" } else { "Review ${bytes(safe)} of safe files" }
+        // Beside a message, a narrow window has room for the sum only on the button.
+        let go = if some && narrow && told { "Review $total" } else { "Review" }
+        // The button for the next step stays where it is when something is selected.
+        let next = std.num.max(if safe > 0u64 { wide(main, c.title) + 24.0 } else { 0.0 }, wide(go, c.title) + if narrow { 24.0 } else { 44.0 })
+        // What offers a button stands with the other buttons.
+        let beside = told && !narrow && (some || note.offers)
+        v.row("sum", ui.Box { w: .Hug, align: .Center, gap: 12.0 }) { mut v =>
+            let room = w - if takes {
+                if some { next + 20.0 } else { 0.0 }
+            } else if some {
+                next + if narrow { wide("Clear", c.title) + 40.0 } else { wide(total, c.big) + 180.0 }
+            } else if safe > 0u64 {
+                wide(main, c.title) + 60.0
+            } else {
+                20.0
+            }
+            if some && !(narrow && told) {
+                let where = if s.load.picks.len() == 0u64 {
+                    " for the ${bin_name()}"
+                } else if s.load.binned.len() > 0u64 {
+                    ", ${bytes(s.load.frees)} to delete and ${bytes(s.load.bin)} for the ${bin_name()}"
+                } else {
+                    " in ${many(s.load.picks.len(), "folder")}"
+                }
+                leaves(c, "total", total, c.big, come, mut v)
+                if narrow || told || doing != "" { where = "" }
+                // A narrow window may have room for the amount alone.
+                if !narrow || wide(total, c.big) + wide("selected", c.text) + 24.0 <= room {
+                    v.text("selected", fit("selected$where", c.text, room, false), v.style(ink(c.text, c.dim)))
+                }
+            }
+            if told && !beside { news(s, c, said, room, narrow, mut v); return }
+            if told { return }
+            if doing != "" { v.text("busy", doing, v.style(ink(c.text, c.ink))); return }
+            if some { return }
+            let hello = if s.new && !s.in_layers() && !bare {
+                if narrow { "Each box is a file or a folder." } else { "Each box is a file or a folder. The bigger it is, the more space it takes." }
+            } else if s.known.sorted is .None {
+                "Looking for what can go"
+            } else if s.in_layers() {
+                "Each sheet shows what is in the outlined box below it. Drag to turn."
+            } else if safe > 0u64 {
+                if narrow { "You see the list before anything goes." } else { "Nothing is deleted for good before you have seen the list." }
+            } else if s.pick is .Some(_) {
+                "Nothing is selected to delete."
+            } else if t.entries(s.dir) <= 1u32 {
+                ""
+            } else {
+                "Click something to see what it is."
+            }
+            if narrow {
+                v.text_box("hello", hello, px(room), .Hug, v.style(ink(c.small, c.dim)))
+            } else {
+                v.text("hello", fit(hello, c.text, room, false), v.style(ink(c.text, c.dim)))
+            }
+        }
+        v.row("do", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            if beside {
+                let taken = if some {
+                    wide(total, c.big) + wide("selected", c.text) + wide("Unselect all", c.title) + next + 100.0
+                } else if safe > 0u64 {
+                    next + 40.0
+                } else {
+                    20.0
+                }
+                news(s, c, said, w - taken, narrow, mut v)
+                v.spacer("then", px(4.0), px(1.0))
+            }
+            if some {
+                if !takes { push(mut v, c, "clear", if narrow { "Clear" } else { "Unselect all" }, .Quiet, .None, "", .Hug, Msg.Clear) }
+                push(mut v, c, "next", go, .Main, .None, if narrow || s.typing() { "" } else { "R" }, px(next), Msg.Review)
+            } else if safe > 0u64 && !takes {
+                push(mut v, c, "safe", main, if s.tab is .Clean && !s.searching() { .Main } else { .Quiet }, .None, "", px(next), Msg.Review)
+            }
+        }
+    }
+}
+
+/// How the last thing went, with a way to take it back; without what it freed when that is `said` already.
+priv fn news(s: State, c: Look, said: bool, w: f32, narrow: bool, mut v: ui.View<Msg>) {
+    let note = s.told()
+    let undo = note.offers && s.busy is .No | .Looking | .Updating | .Scanning
+    // What went to the trash is still on the disk. While something is selected, that comes first.
+    let empties = undo && !s.any() && s.load.cleared is .None && s.known.thrown_count > 0u64 && !(s.tab is .Trash)
+    v.row("news", ui.Box { w: .Hug, align: .Center, gap: 12.0 }) { mut v =>
+        let won = if note.won > 0u64 && !said && (!narrow || note.text == "") { "${bytes(note.won)} freed" } else { "" }
+        if won != "" { v.text("won", won, v.style(ink(c.big, c.good))) }
+        let room = w - (if won == "" { 0.0 } else { wide(won, c.big) + 12.0 }) - if undo { if narrow { 70.0 } else { 120.0 } } else { 0.0 }
+        let empty = if narrow { "Empty ${bin_name()}…" } else { "Empty the ${bin_name()}…" }
+        if narrow && wrapped(note.text, c.small, room - wide(empty, c.title) - 36.0).len() > 3u64 { empty = "Empty…" }
+        if empties { room -= wide(empty, c.title) + 36.0 }
+        if narrow {
+            // Three lines of small text have room.
+            v.text_box("note", in_lines(note.text, c.small, room, 3u64), px(room), .Hug, v.style(ink(c.small, if note.bad { c.blood } else { c.ink })))
+        } else {
+            v.text(
+                "note",
+                fit(if note.more == "" || s.any() { note.text } else { "${note.text} ${note.more}" }, c.text, room, false),
+                v.style(ink(c.text, if note.bad { c.blood } else { c.ink })),
+            )
+        }
+        if undo { push(mut v, c, "undo", "Undo", .Quiet, if narrow { .None } else { .Some(.Undo) }, if narrow { "" } else { "Ctrl Z" }, .Hug, Msg.Undo) }
+        if empties { push(mut v, c, "empty", empty, .Quiet, .None, "", .Hug, .Dialog { dialog: .Empty }) }
+    }
+}
+
+/// Counts what belongs to other users too.
+const COUNT: str = "sudo fleam /"
+
+/// A question or a list over the window, in its middle.
+priv fn dialog(s: State, c: Look, t: fleam.Tree, volume: fleam.Volume, on: Dialog, vp: ui.Size, mut v: ui.View<Msg>) {
+    let w = std.num.min(if !(on is .Keys) { 440.0 } else if c.print { 780.0 } else { 680.0 }, vp.w - 2.0 * GAP)
+    let inner = w - 44.0
+    v.stack("dialog", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: true }), w: px(vp.w), h: px(vp.h) }) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Shut)
+        v.rect(
+            "away",
+            ui.Box { style: v.style(ui.Style { bg: .Some(c.canvas.with_alpha(if c.dark { 0.86 } else { 0.72 })) }), w: px(vp.w), h: px(vp.h) },
+        )
+        v.on_click(Msg.Shut)
+        let away = v.scope_id().child("away")
+        v.col("middle", ui.Box { w: px(vp.w), h: px(vp.h), align: .Center, justify: .Center }) { mut v =>
+            v.col("box", ui.Box { style: floating(c, 22.0, away, mut v), w: px(w), gap: 10.0 }) { mut v =>
+                match on {
+                    .Keys => help(s, c, inner, vp.h - 2.0 * (TRAY + GAP) - 44.0, mut v),
+                    .Empty => {
+                        let sum = s.known.shared.freed(t, dirs_of(s.load.trash))
+                        let names = ""
+                        let named = std.num.min(s.known.thrown.len(), 3u64)
+                        let most = if named == 1u64 { inner - 40.0 } else { 150.0 }
+                        for i in 0..named {
+                            let was = s.known.thrown[i].was
+                            let between = if i == 0u64 { "" } else if i + 1u64 == named && s.known.thrown_count == named { " and " } else { ", " }
+                            names = "$names$between${fit_name(shown(std.path.file_name(was) ?? was), c.text, most, 0u64)}"
+                        }
+                        if s.known.thrown_count > named && named > 0u64 { names = "$names and ${many(s.known.thrown_count - named, "smaller thing")}" }
+                        let why = ""
+                        for d in s.load.holds.keys() { why = " It cannot be emptied now: ${s.load.holds.get(d) ?? ""}." }
+                        let says = "${if names == "" { "" } else { "In it: $names. " }}None of it can be put back after this.$why"
+                        let ready = s.load.checked && s.busy is .No && why == ""
+                        ask(
+                            c, "Empty the ${bin_name()}?", "", says,
+                            if ready || why != "" { "Empty it, free ${bytes(sum)}" } else { "Checking" },
+                            if ready { .Danger } else { .Off }, inner, mut v,
+                        )
+                    },
+                    .Hidden => {
+                        let hidden = bytes(volume.used.saturating_sub(t.disk(0u32)))
+                        if std.os.target() is .Windows {
+                            ask(
+                                c, "Count the other $hidden too?", "",
+                                "The disk uses $hidden more than fleam could see. Windows hides restore points, system folders and what other users own. With administrator rights fleam reads the drive's own file table, which has all of it. Windows asks you first.",
+                                "Use administrator rights", .Main, inner, mut v,
+                            )
+                        } else {
+                            ask(
+                                c,
+                                "$hidden was not scanned",
+                                "",
+                                "The disk uses that much more than fleam may look at: what other users own, and what the file system keeps for itself. Run “$COUNT” in a terminal to count what other users own.",
+                                "Copy the command",
+                                .Main,
+                                inner,
+                                mut v,
+                            )
+                        }
+                    },
+                    .Elsewhere => ask(
+                        c, "${bytes(volume.used.saturating_sub(t.disk(0u32)))} is elsewhere on this disk", "",
+                        "fleam looked only in ${if s.path == s.home { "your home folder" } else { short(s, s.path) }}. The rest is the system, programs and other folders.",
+                        "See the whole disk", .Main, inner, mut v,
+                    ),
+                    .Uninstall { app } => {
+                        let a = s.known.apps[app]
+                        let how = if a.by == "Steam" {
+                            "Steam opens and asks once more."
+                        } else if a.by != "" {
+                            "${a.by} has no way to remove a game from outside. Its library opens, and you remove the game there."
+                        } else {
+                            "Its own uninstaller opens and may ask more."
+                        }
+                        let saves = if a.game { " Saved games and settings in its folder may go with it." } else { "" }
+                        let yes = if s.opening {
+                            if a.by == "" { "Opening the uninstaller" } else { "Opening ${a.by}" }
+                        } else if a.by == "" {
+                            "Uninstall"
+                        } else if a.by == "Steam" {
+                            "Uninstall with Steam"
+                        } else {
+                            "Open ${a.by}"
+                        }
+                        ask(
+                            c, "Uninstall ${a.name}?", short(s, fleam.path_text(t, a.dir)),
+                            "${bytes(a.disk)} in ${many(items(t, a.dir), "item")}. $how$saves This cannot be undone.",
+                            yes, if s.opening { .Off } else { .Danger }, inner, mut v,
+                        )
+                    },
+                    .Stuck => {
+                        let .Some((app, path)) = s.stuck else { return }
+                        let there = fleam.at_path(t, path)
+                        ask(
+                            c, "The uninstaller of $app did not open", short(s, path),
+                            "It may be gone already. fleam can move the folder of the app to the ${bin_name()} instead. It may still show up in the list of installed apps.",
+                            if there is .Some(dir) { "Move ${bytes(t.disk(dir))} to the ${bin_name()}" } else { "" }, .Danger, inner, mut v,
+                        )
+                    },
+                }
+            }
+        }
+    }
+}
+
+/// Goes `by` rows on from row `from` of the help, to `last` at most.
+priv fn leaf(s: State, from: u64, last: u64, by: i64) -> Msg { Msg.Choice { by: std.num.clamp(from.to_i64() + by, 0i64, last.to_i64()) - s.choice.to_i64() } }
+
+/// How to read the map, and every key, in at most `room`. The keys that have no room are scrolled to.
+priv fn help(s: State, c: Look, w: f32, room: f32, mut v: ui.View<Msg>) {
+    v.text("title", "Help", v.style(ink(c.head, c.ink)))
+    let two = w > 520.0
+    // The title, what follows, the button, and the gaps.
+    let left = room - if two { 118.0 } else { 136.0 }
+    v.text_box(
+        "map",
+        "Each box is a file or a folder. The bigger it is, the more space it takes. What is red is selected. Nothing is deleted for good before you review it and confirm.",
+        px(w), .Hug, v.style(ink(c.text, c.dim)),
+    )
+    let keys: Vec<(str, str)> = []
+    for k in KEYS { if k.0 != "V" || s.roomy { keys.push((k.0.clone(), k.1.replace("the trash", "the ${bin_name()}"))) } }
+    let half = if two { (keys.len() + 1u64) / 2u64 } else { keys.len() }
+    let side_w = if two { (w - 20.0) / 2.0 } else { w }
+    let cap_w = std.num.max(wide("Alt Left, Right", c.small) + 22.0, 112.0)
+    let tall = if keys.any(|k: (str, str)| -> bool { wide(k.1, c.small) > side_w - cap_w }) { 36.0 } else { std.num.clamp(left / half.to_f32(), 21.0, 25.0) }
+    let fit_in = std.num.clamp((left / tall).to_u64(), 3u64, half)
+    let last = half - fit_in
+    let from = std.num.min(s.choice, last)
+    if last > 0u64 {
+        let page = fit_in.to_i64()
+        for k in [
+            (ui.KeyIn.Up, -1i64),
+            (ui.KeyIn.Down, 1i64),
+            (ui.KeyIn.PageUp, -page),
+            (ui.KeyIn.PageDown, page),
+            (ui.KeyIn.Home, -page * 9i64),
+            (ui.KeyIn.End, page * 9i64),
+        ] {
+            v.key(k.0, ui.Mods {}, leaf(s, from, last, k.1))
+        }
+    }
+    v.row("all", ui.Box { w: px(w), gap: 20.0 }) { mut v =>
+        if last > 0u64 {
+            let long = tall * fit_in.to_f32()
+            let _ = v.paint_rect(ui.PaintRect {
+                at: ui.Rect.new(w + 9.0, long * from.to_f32() / half.to_f32(), 4.0, long * fit_in.to_f32() / half.to_f32()),
+                fill: mix(c.panel, c.dim, 0.45),
+                radius: c.corner(2.0),
+            })
+        }
+        for side in 0..(if two { 2u64 } else { 1u64 }) {
+            v.col_at("side", side, ui.Box { w: px(side_w) }) { mut v =>
+                for i in side * half + from..std.num.min(side * half + from + fit_in, keys.len()) {
+                    v.row_at("key", i, ui.Box { w: px(side_w), h: px(tall), align: .Center }) { mut v =>
+                        v.row("cap", ui.Box { w: px(cap_w) }) { mut v => cap(mut v, c, keys[i].0) }
+                        v.text_box("does", keys[i].1, px(side_w - cap_w), .Hug, v.style(ink(c.small, c.dim)))
+                    }
+                }
+            }
+        }
+    }
+    if last > 0u64 { v.on_input(|move ev| if ev.kind is .Wheel { dy, .. } { .Send(leaf(s, from, last, if dy > 0.0 { 1i64 } else { -1i64 })) } else { .Pass }) }
+    v.row("end", ui.Box { w: px(w), justify: .End }) { mut v => push(mut v, c, "ok", "Close", .Quiet, .None, "Esc", .Hug, Msg.Shut) }
+}
+
+priv fn ask(c: Look, question: str, path: str, says: str, yes: str, how: Push, w: f32, mut v: ui.View<Msg>) {
+    v.text_box("title", question, px(w), .Hug, v.style(ink(c.head, c.ink)))
+    if path != "" { v.text("path", fit(path, c.small, w, true), v.style(ink(c.small, c.faint))) }
+    v.text_box("says", says, px(w), .Hug, v.style(ink(c.text, c.dim)))
+    v.spacer("room", px(1.0), px(4.0))
+    let no = if yes == "" { "Close" } else { "Cancel" }
+    // Under each other where they do not fit side by side.
+    if yes != "" && wide(yes, c.title) + 24.0 + 8.0 + 110.0 > w {
+        v.col("answer", ui.Box { w: px(w), gap: 8.0 }) { mut v =>
+            push(mut v, c, "yes", yes, how, .None, "", px(w), Msg.Yes)
+            push(mut v, c, "no", no, .Quiet, .None, "Esc", px(w), Msg.Shut)
+        }
+        return
+    }
+    v.row("answer", ui.Box { w: px(w), gap: 8.0, justify: .End }) { mut v =>
+        push(mut v, c, "no", no, .Quiet, .None, "Esc", .Hug, Msg.Shut)
+        if yes != "" { push(mut v, c, "yes", yes, how, .None, "", .Hug, Msg.Yes) }
+    }
+}
+
+/// The other places to look at: each disk, the home folder, and any other folder. In a narrow window also the folders on the way to the one shown.
+priv fn places(s: State, c: Look, tree: Option<fleam.Tree>, free: u64, vp: ui.Size, mut v: ui.View<Msg>) {
+    let w = std.num.min(340.0, vp.w - 2.0 * GAP)
+    v.stack("menu", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: true }), w: px(vp.w), h: px(vp.h) }) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Shut)
+        v.rect("away", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: px(vp.w), h: px(vp.h) })
+        v.on_click(Msg.Menu)
+        let away = v.scope_id().child("away")
+        v.col("hold", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: GAP, top: HEADER - 6.0 } }) { mut v =>
+            v.col("list", ui.Box { style: floating(c, 6.0, away, mut v), w: px(w), gap: 2.0 }) { mut v =>
+                if vp.w < NARROW && s.dir != 0u32 && tree is .Some(t) {
+                    let d = t.parent(s.dir)
+                    while d != 0u32 {
+                        v.row_at("above", d.to_u64(), ui.Box {
+                            style: v.style(ui.Style { hover_bg: .Some(c.raised), radius: c.corner(6.0), pad: ui.Insets.xy(10.0, 0.0), focus_for: v.id_at("above", d.to_u64()) }),
+                            w: px(w - 12.0),
+                            h: px(32.0),
+                            align: .Center,
+                            gap: 8.0,
+                        }) { mut v =>
+                            v.on_click(Msg.Place { path: fleam.path_text(t, d) })
+                            icon(mut v, "up", .Folder, 14.0, c.dim)
+                            v.text("name", fit(name_of(s, t, d), c.title, w - 60.0, true), v.style(ink(c.title, c.ink)))
+                        }
+                        d = t.parent(d)
+                    }
+                }
+                place_rows(s, c, w - 12.0, free, true, mut v)
+                other(s, c, w - 12.0, mut v)
+            }
+        }
+    }
+}
+
+/// The field for the path of any other folder, and what is wrong with it.
+priv fn other(s: State, c: Look, w: f32, mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Visit)
+    v.key(ui.KeyIn.Up, ui.Mods {}, Msg.Choice { by: -1i64 })
+    v.key(ui.KeyIn.Down, ui.Mods {}, Msg.Choice { by: 1i64 })
+    v.col("other", ui.Box { w: px(w), gap: 6.0, pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
+        push(mut v, c, "choose", "Choose a folder…", .Quiet, .Some(.Folder), "", px(w - 20.0), Msg.Choose)
+        let style = v.style(ui.Style {
+            font: c.text,
+            color: .Some(if s.typed == "" { c.faint } else { c.ink }),
+            bg: .Some(c.canvas),
+            border_w: 1.0,
+            border: .Some(if s.wrong == "" { c.line } else { c.blood }),
+            radius: c.corner(6.0),
+            pad: ui.Insets.xy(8.0, 6.0),
+        })
+        v.field("path", "Or type its path", s.typed, ui.FieldSpec { w: px(w - 20.0), h: px(32.0), style }, |move text| Msg.Typed { text })
+        if s.wrong != "" { v.text("wrong", s.wrong, v.style(ink(c.small, c.blood))) }
+    }
+}
+
+/// The disks and the home folder, to go to; with `keys` the arrows choose one. The disk of the place shown has `free` bytes left, when that is known.
+priv fn place_rows(s: State, c: Look, w: f32, free: u64, keys: bool, mut v: ui.View<Msg>) {
+    let (goals, here) = (s.goals(), disk_of(s) ?? "")
+    for i in 0..goals.len() {
+        let path = goals[i]
+        if path == s.path && !keys { continue }
+        let on = keys && s.typed == "" && s.choice == i
+        let room: Option<fleam.Volume> = .None
+        for d in s.disks { if d.0 == path { room = .Some(if free > 0u64 && here == path { fleam.Volume { avail: free, ..d.1 } } else { d.1 }) } }
+        v.col_at("place", i, ui.Box {
+            style: v.style(ui.Style {
+                bg: if on { .Some(c.raised) } else { .None },
+                hover_bg: .Some(c.raised),
+                radius: c.corner(6.0),
+                pad: ui.Insets.xy(10.0, 8.0),
+                focus_for: v.id_at("place", i),
+            }),
+            w: px(w),
+            gap: 7.0,
+        }) { mut v =>
+            v.on_click(Msg.Place { path: path.clone() })
+            let name = if path == "/" { "This computer" } else if path == s.home { "Your home folder" } else { path.clone() }
+            let rest = w - wide(name, c.title) - 52.0
+            let says = if room is .Some(r) {
+                let whole = "${bytes(r.avail)} free of ${bytes(r.total)}"
+                if wide(whole, c.small) <= rest { whole } else { "${bytes(r.avail)} free" }
+            } else { path.clone() }
+            v.row("top", ui.Box { w: px(w - 20.0), justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.row("which", ui.Box { w: .Hug, align: .Center, gap: 7.0 }) { mut v =>
+                    v.text("name", fit(name, c.title, w - 120.0, true), v.style(ink(c.title, c.ink)))
+                    if path == s.path { icon(mut v, "here", .Check, 12.0, c.dim) }
+                }
+                v.text("says", fit(says, c.small, std.num.max(rest, 68.0), true), v.style(ink(c.small, c.dim)))
+            }
+            let .Some(r) = room else { return }
+            let used = (r.used.to_f64() / std.num.max(r.total, 1u64).to_f64()).to_f32()
+            v.stack("bar", ui.Box {
+                w: px(w - 20.0),
+                h: px(4.0),
+                style: v.style(ui.Style { bg: .Some(if on { c.line } else { c.raised }), radius: c.corner(2.0) }),
+            }) { mut v =>
+                v.rect("used", ui.Box { style: v.style(ui.Style { bg: .Some(c.dim), radius: c.corner(2.0) }), w: px((w - 20.0) * used), h: px(4.0) })
+            }
+        }
+    }
+}
+
+/// Why the place cannot be shown, and other places to go to.
+priv fn lost(s: State, c: Look, vp: ui.Size, mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, Msg.Quit)
+    let w = std.num.min(440.0, vp.w - 48.0)
+    v.col("lost", ui.Box { w: px(vp.w), h: px(vp.h), align: .Center, justify: .Center }) { mut v =>
+        v.col("words", ui.Box { w: px(w), gap: 10.0 }) { mut v =>
+            logo(mut v, 44.0, c.red, c.canvas)
+            v.spacer("room", px(1.0), px(4.0))
+            v.text("why", s.lost, v.style(ink(c.big, c.ink)))
+            v.text("where", fit(s.path, c.text, w, true), v.style(ink(c.text, c.dim)))
+            v.spacer("then", px(1.0), px(8.0))
+            place_rows(s, c, w, 0u64, true, mut v)
+            other(s, c, w, mut v)
+        }
+    }
+}
+
+/// The first look at a place, before anything of it can be drawn.
+priv fn first_scan(s: State, c: Look, vp: ui.Size, at: Pulse, mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, Msg.Quit)
+    // A saved scan is there before anything has to be measured.
+    if at.seen == 0u64 && !s.asking { return }
+    let w = std.num.min(440.0, vp.w - 48.0)
+    v.col("first", ui.Box { w: px(vp.w), h: px(vp.h), align: .Center, justify: .Center }) { mut v =>
+        v.col("words", ui.Box { w: px(w), gap: 14.0 }) { mut v =>
+            logo(mut v, 44.0, c.red, c.canvas)
+            measuring(s, c, w, at, mut v)
+        }
+    }
+}
+
+/// How far the scan is, and other places to go to.
+priv fn measuring(s: State, c: Look, w: f32, at: Pulse, mut v: ui.View<Msg>) {
+    let used: u64 = 0u64
+    let windows = std.os.target() is .Windows
+    // How much there is to find is known for a whole disk only.
+    for d in s.disks { if s.path == d.0 { used = d.1.used } }
+    let share = if used == 0u64 { 0.0 } else { std.num.min((at.bytes.to_f64() / used.to_f64()).to_f32(), 1.0) }
+    v.text("what", "Measuring ${if s.path == "/" { "this computer" } else { fit(root_name(s), c.big, w - 130.0, true) }}", v.style(ink(c.big, c.ink)))
+    if used > 0u64 { v.stack("bar", ui.Box { w: px(w), h: px(6.0), style: v.style(ui.Style { bg: .Some(c.raised), radius: c.corner(3.0) }) }) { mut v =>
+        let at = v.spring("share", share, ui.motion.SETTLE)
+        v.rect("done", ui.Box { style: v.style(ui.Style { bg: .Some(c.ink), radius: c.corner(3.0) }), w: px(std.num.max(w * at, 6.0)), h: px(6.0) })
+    } }
+    v.row("counts", ui.Box { w: px(w), justify: .SpaceBetween }) { mut v =>
+        v.row("found", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            if used == 0u64 { ui.kit.spinner(mut v, "spin", 13.0, c.dim) }
+            v.text("items", many(at.seen, "item"), v.style(ink(c.text, c.dim)))
+        }
+        v.text("bytes", if used == 0u64 { bytes(at.bytes) } else { "${bytes(at.bytes)} of ${bytes(used)}" }, v.style(ink(c.text, c.dim)))
+    }
+    if windows {
+        v.spacer("space", px(1.0), px(10.0))
+        v.col("offer", ui.Box {
+            style: v.style(ui.Style { bg: .Some(c.panel), border_w: 1.0, border: .Some(c.line), radius: c.corner(10.0), pad: ui.Insets.all(16.0) }),
+            w: px(w),
+            gap: 12.0,
+        }) { mut v =>
+            v.text_box(
+                "why",
+                "With administrator rights fleam reads the drive's own file table. That is much faster, and it also counts what Windows hides from you. Windows asks once.",
+                px(w - 34.0), .Hug, v.style(ink(c.text, c.dim)),
+            )
+            if s.asking {
+                v.text("wait", "Answer the question from Windows", v.style(ink(c.text, c.ink)))
+            } else {
+                push(mut v, c, "ask", "Use administrator rights", .Main, .Some(.Shield), "", .Hug, Msg.Admin)
+            }
+            if s.word.text != "" { v.text("note", s.word.text, v.style(ink(c.small, c.dim))) }
+        }
+    }
+    v.spacer("room", px(1.0), px(10.0))
+    v.text("or", "Or look at", v.style(ink(c.small, c.faint)))
+    place_rows(s, c, w, 0u64, false, mut v)
+}

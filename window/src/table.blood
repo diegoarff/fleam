@@ -1,0 +1,773 @@
+/// How the rows of the lists look, with and without columns, and the menu of the right button. Only the rows in sight are made.
+namespace fleamwindow
+
+/// What the right button asks about, where in the window, and whether in a `row` of the list. Without a `hit`, it is about the window, which has
+/// themes to choose from.
+@derive(Copy, Eq)
+pub struct Context { hit: Option<fleam.Hit>, x: f32, y: f32, row: bool = false }
+
+priv const HEADS: f32 = 27.0
+priv const BAR: f32 = 10.0
+/// The space after the last row.
+const TAIL: f32 = 8.0
+/// The height of a line of text.
+priv const LINE: f32 = 18.0
+/// Where the words of a row without columns start.
+const LEFT: f32 = 34.0
+
+/// How much room is kept after the amount of such a row: for a way on in the list of what can go, and elsewhere as much as in a table.
+fn State.after(s: State) -> f32 { if s.tab is .Clean && s.stage is .Choose && !s.searching() { 28.0 } else { 8.0 } }
+
+/// How wide and high the picture of a file is in a row.
+priv const PHOTO: f32 = 32.0
+
+/// The width of the picture before the words of the row, with the gap after it.
+fn Row.lead(r: Row) -> f32 { if r.photo is .Some(_) || r.what is .Some(_) { PHOTO + 10.0 } else { 0.0 } }
+
+/// How the width of a table is shared out; a column without room has no width.
+@derive(Copy)
+priv struct Columns { tick: f32, name: f32, place: f32, share: f32, size: f32, count: f32, changed: f32 }
+
+priv fn columns(s: State, w: f32) -> Columns {
+    let c = Columns { tick: 24.0, name: 0.0, place: 0.0, share: 0.0, size: 76.0, count: 0.0, changed: 0.0 }
+    match s.tab {
+        // In a narrow panel the names need the room more than the bars do.
+        .Tree => { if w >= 480.0 { c.share = 98.0 }; if w >= 560.0 { c.count = 62.0 }; if w >= 640.0 { c.changed = 104.0 } },
+        .Types => { c.tick = 0.0; c.share = if w >= 340.0 { 92.0 } else { 42.0 }; c.size = 70.0; c.count = 46.0 },
+        _ => if s.is_table() { c.changed = 104.0 } else { c.tick = 0.0 },
+    }
+    c.name = w - 16.0 - c.tick - c.share - c.size - c.count - c.changed
+    if s.tab is .Files && c.tick > 0.0 { c.place = std.f32.round(c.name * 0.5); c.name -= c.place }
+    c
+}
+
+/// `part` of `all`, for people.
+fn percent(part: u64, all: u64) -> str {
+    let tenths = if all == 0u64 { 0u64 } else { (part.to_f64() * 1000.0 / all.to_f64() + 0.5).to_u64() }
+    if tenths == 0u64 && part > 0u64 {
+        "<0.1%"
+    } else if tenths >= 100u64 || tenths == 0u64 {
+        "${(tenths + 5u64) / 10u64}%"
+    } else {
+        "${tenths / 10u64}.${tenths % 10u64}%"
+    }
+}
+
+/// The list that the panel shows, `w` by `h`.
+fn listing(s: State, c: Look, t: fleam.Tree, now: u64, w: f32, h: f32, mut m: Scene, mut v: ui.View<Msg>) {
+    v.col("listing", ui.Box { w: px(w), h: px(h) }) { mut v =>
+        if s.rows.lines.len() == 0u64 {
+            nothing(c, s.why_empty(t), w, mut v)
+            if s.searching() {
+                v.row("out", ui.Box { w: px(w), pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+                    push(mut v, c, "clear", "Clear search", .Quiet, .None, "Esc", .Hug, .Shut)
+                }
+            }
+            return
+        }
+        let k = columns(s, w - BAR)
+        let top = if s.sortable() { HEADS } else { 0.0 }
+        if top > 0.0 { heads(s, c, k, w, mut v) }
+        let most: u32 = 1u32
+        if s.tab is .Tree { for l in s.rows.lines { most = std.num.max(most, l.depth) } }
+        let step = std.num.min(13.0, k.name * 0.42 / most.to_f32())
+        let table = s.is_table()
+        m.pane = Pane { room: h - top, w: w - BAR }
+        m.list = v.scope_id().child("rolling")
+        rolling(s, c, w, h - top, mut v, { i, mut v =>
+            match s.rows.lines[i].item {
+                .Head { group } => {
+                    let (title, amount) = heading(s, t, group, now)
+                    head_row(
+                        c,
+                        i,
+                        title,
+                        amount,
+                        match group { .Lately => .Some(Icon.Clock), .Risky | .Never => .Some(Icon.Alert), _ => .None },
+                        if !(group is .Hits | .Listed && s.any_can_go(t)) { .None } else if s.all_go(t) { .Some(("Keep all", Msg.KeepAll)) } else { .Some(("Select all", Msg.All)) },
+                        s.tall(),
+                        w - BAR,
+                        s.after(),
+                        mut v,
+                    )
+                },
+                .Note { group } => note_row(c, i, notes(s, t, group), c.faint, 8.0, s.tall(), w - BAR, mut v),
+                .Why { hit } => note_row(
+                    c,
+                    i,
+                    if s.goes(t, what_of(hit)) && s.risk(t, hit) is .Some(why) { "Careful: $why." } else { "" },
+                    c.grew,
+                    LEFT,
+                    s.tall(),
+                    w - BAR,
+                    mut v,
+                ),
+                .Type { at } => type_line(s, c, i, at, k, mut v),
+                .At { what } => if table {
+                    line(s, c, t, i, what, k, step, mut v)
+                } else {
+                    row(s, c, t, i, row_for(s, c, t, s.rows.lines[i]), w - BAR, mut m.album, mut v)
+                },
+                _ => row(s, c, t, i, row_for(s, c, t, s.rows.lines[i]), w - BAR, mut m.album, mut v),
+            }
+        })
+    }
+}
+
+/// Makes the container one stop for the Tab key, however much is in it. The arrows move in there, and these keys are for the thing they are at.
+fn one_stop(mut v: ui.View<Msg>) {
+    v.on_click(Msg.Tick)
+    v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.Open)
+    v.on_key(ui.KeyIn.Space, ui.Mods {}, Msg.Mark)
+}
+
+/// The rows of the list, with a scrollbar.
+priv fn rolling(s: State, c: Look, w: f32, room: f32, mut v: ui.View<Msg>, each: |u64, mut ui.View<Msg>| -> ()) {
+    let (n, tall, lead) = (s.rows.lines.len(), s.tall(), s.lead())
+    let end = std.num.max(s.length() - room, 0.0)
+    // A leap is not a way to watch.
+    let at = std.num.clamp(if s.still { s.rows.scroll } else { v.spring("roll${s.rows.leap}", s.rows.scroll, ui.motion.SWIFT) }, 0.0, end)
+    let first = ((at + lead) / tall).to_u64()
+    let last = std.num.min(first + (room / tall).to_u64() + 2u64, n)
+    v.stack("rolling", ui.Box { w: px(w), h: px(room) }) { mut v =>
+        one_stop(mut v)
+        v.row("seen", ui.Box { w: px(w), h: px(room) }) { mut v =>
+            v.list("rows", ui.Box { w: px(w - BAR), h: px(room), style: v.style(ui.Style { clip_children: true }) }, ui.ListAt {
+                first,
+                end: last,
+                anchor: first,
+                top: first.to_f32() * tall - lead - at,
+                sticky: .None,
+                count: n,
+            }) { mut v =>
+                for i in first..last { each(i, mut v) }
+            }
+            if end > 0.0 { scrollbar(s, c, at, end, room, mut v) }
+        }
+        // There are more rows below, and above. The names of columns have their own line.
+        if at < end - 0.5 {
+            v.col("more", ui.Box { w: px(w - BAR), h: px(room), justify: .End }) { mut v =>
+                v.rect("fade", ui.Box {
+                    w: px(w - BAR),
+                    h: px(20.0),
+                    style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: c.panel.with_alpha(0.0), to: c.panel, vertical: true }) }),
+                })
+            }
+        }
+        if at > 0.5 && !s.sortable() { v.rect("edge", ui.Box { w: px(w), h: px(1.0), style: v.style(ui.Style { bg: .Some(c.line) }) }) }
+    }
+    if !s.still { v.on_input(|move ev| roll(s, ev)) }
+}
+
+/// Turns the wheel, three lines of a table for each notch. Only what is right under the pointer hears it: a row, the scrollbar, or the list where neither is.
+fn roll(s: State, ev: ui.InputEvent) -> ui.Reply<Msg> {
+    if ev.kind is .Wheel { dy, precise, .. } { .Send(Msg.Scroll { to: s.rows.scroll + if precise { dy } else { dy * 3.25 } }) } else { .Pass }
+}
+
+priv fn heads(s: State, c: Look, k: Columns, w: f32, mut v: ui.View<Msg>) {
+    v.col("heads", ui.Box { w: px(w), h: px(HEADS) }) { mut v =>
+        v.row("names", ui.Box { w: px(w), h: px(HEADS - 1.0), align: .Center }) { mut v =>
+            let (what, share, count) = if s.tab is .Types { ("Type", "Share", "Files") } else { ("Name", "Of parent", "Items") }
+            if (s.tab is .Apps && s.known.opened) || (s.tab is .Files && !s.is_table()) {
+                // The rows say under the name when somebody last opened the app or changed the file, so these are no columns.
+                v.row("by", ui.Box { w: px(k.name + k.tick + 8.0), align: .Center, pad: ui.Insets { left: 8.0 } }) { mut v =>
+                    v.text("sort", "Sort by", v.style(ink(c.small, c.faint)))
+                    head(s, c, what, .Name, 56.0, false, mut v)
+                    head(s, c, if s.tab is .Apps { "Last opened" } else { "Changed" }, .Changed, 90.0, false, mut v)
+                }
+            } else {
+                head(s, c, what, .Name, k.name + k.tick + 8.0, false, mut v)
+            }
+            if k.place > 0.0 { v.row("place", ui.Box { w: px(k.place) }) { mut v => v.text("name", "Folder", v.style(ink(c.small, c.faint))) } }
+            if k.share > 0.0 { v.row("share", ui.Box { w: px(k.share), justify: .End }) { mut v => v.text("name", share, v.style(ink(c.small, c.faint))) } }
+            head(s, c, "Size", .Size, k.size, true, mut v)
+            if k.count > 0.0 { head(s, c, count, .Count, k.count, true, mut v) }
+            if k.changed > 0.0 { head(s, c, "Changed", .Changed, k.changed, true, mut v) }
+        }
+        v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(c.line) }), w: px(w), h: px(1.0) })
+    }
+}
+
+/// The name of a column, which sorts by it; a second time, the other way round.
+priv fn head(s: State, c: Look, name: str, by: By, w: f32, right: bool, mut v: ui.View<Msg>) {
+    let on = s.rows.by == by
+    let style = v.style(ui.Style { pad: ui.Insets { left: if right { 0.0 } else { 8.0 } }, radius: c.corner(5.0), focus_for: v.scope_id().child(name) })
+    v.row(name, ui.Box { w: px(w), h: px(HEADS - 5.0), align: .Center, justify: if right { .End } else { .Start }, gap: 3.0, style }) { mut v =>
+        v.on_click(Msg.Sort { by })
+        // Names start at A, and everything else at its most.
+        if on { icon(mut v, "way", if s.rows.back == (by is .Name) { .Down } else { .Up }, 9.0, c.dim) }
+        v.text("name", name, v.style(ui.Style {
+            font: c.small,
+            color: .Some(if on { c.ink } else { c.faint }),
+            hover_color: .Some(c.ink),
+            inherit_hover: true,
+        }))
+    }
+}
+
+/// Writes `text` on a row, in the middle of `y..y + tall`.
+priv fn word(text: str, font: ui.Font, color: ui.Color, x: f32, y: f32, tall: f32, mut v: ui.View<Msg>) {
+    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x, y + (tall - LINE) / 2.0, wide(text, font) + 2.0, LINE), color, font })
+}
+
+/// A word of warning. What looks printed has no color for it, so there it stands in a light box.
+fn warning(c: Look, text: str, x: f32, y: f32, tall: f32, mut v: ui.View<Msg>) {
+    if !c.print || text == "" { word(text, c.small, c.grew, x, y, tall, mut v); return }
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 1.0, y + (tall - 15.0) / 2.0, wide(text, c.small) + 6.0, 15.0), fill: c.dim })
+    word(text, c.small, c.canvas, x + 2.0, y, tall, mut v)
+}
+
+/// The same as [[word]], so that it ends at `right`.
+priv fn cell(text: str, font: ui.Font, color: ui.Color, right: f32, tall: f32, mut v: ui.View<Msg>) {
+    word(text, font, color, right - wide(text, font), 0.0, tall, mut v)
+}
+
+/// A number for a share, with a bar where the column is wide enough.
+priv fn share(c: Look, hue: ui.Color, part: u64, all: u64, right: f32, w: f32, tall: f32, mut v: ui.View<Msg>) {
+    cell(percent(part, all), c.small, c.dim, right, tall, mut v)
+    if w < 88.0 { return }
+    let of = if all == 0u64 { 0.0 } else { std.num.min((part.to_f64() / all.to_f64()).to_f32(), 1.0) }
+    let left = right - 88.0
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, tall / 2.0 - 2.5, 44.0, 5.0), fill: c.line, radius: c.corner(2.5) })
+    if of > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, tall / 2.0 - 2.5, std.num.max(44.0 * of, 2.0), 5.0), fill: hue, radius: c.corner(2.5) }) }
+}
+
+priv fn glyph(what: What, hue: ui.Color, c: Look, x: f32, y: f32, mut v: ui.View<Msg>) {
+    match what {
+        .Dir { .. } => {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y - 5.5, 6.5, 5.0), fill: mix(c.panel, hue, 0.72), radius: c.corner(1.5) })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y - 3.5, 13.0, 9.0), fill: hue, radius: c.corner(2.0) })
+        },
+        .File { .. } => {
+            let _ = v.paint_rect(ui.PaintRect {
+                at: ui.Rect.new(x + 1.5, y - 6.0, 10.0, 12.0),
+                fill: mix(c.panel, hue, 0.22),
+                radius: c.corner(2.0),
+                border_w: 1.2,
+                border_color: hue,
+            })
+        },
+        .Rest { .. } => for i in 0..3u64 {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + 1.0 + 4.5 * i.to_f32(), y - 1.0, 2.0, 2.0), fill: c.faint, radius: c.corner(1.0) })
+        },
+    }
+}
+
+/// What a row without columns shows.
+struct Row {
+    title: str, note: str, amount: str
+    /// What stands before the title: a box to tick and what it does, or else a sign, or else a dot.
+    tick: Option<(Chosen, Msg)>, sign: Option<(Icon, ui.Color)>, dot: Option<ui.Color>
+    faded: bool
+    /// Whether it is one of the first things to read, and what its note is.
+    strong: bool, tone: Tone
+    /// A sign before the note that says the same as its color.
+    mark: Option<Icon>
+    /// Whether the end of the title, or of the note, matters more than its start.
+    tail: bool, note_tail: bool
+    /// What a click does: it lists or hides the rows under it, leads to another list, or says how.
+    way: Option<Icon>
+    shine: Shine
+    /// The file whose picture stands before the words; and what stands there without one, so that the words of all rows start at the same place.
+    photo: Option<u64>, what: Option<What>
+    /// Whether it cannot be selected. The card says why.
+    locked: bool
+}
+
+/// What a few words say about something: nothing special, that it is safe, that it is worth a second look, or bad news.
+@derive(Copy, Eq)
+enum Tone { Plain, Good, Care, Bad }
+
+fn Look.of(c: Look, tone: Tone) -> ui.Color { match tone { .Plain => c.faint, .Good => if c.print { c.dim } else { c.good }, .Care => c.grew, .Bad => c.blood } }
+
+fn Row.new(title: str, note: str, amount: str) -> Row {
+    Row {
+        title: title.clone(),
+        note: note.clone(),
+        amount: amount.clone(),
+        tick: .None,
+        sign: .None,
+        dot: .None,
+        faded: false,
+        strong: false,
+        tone: .Plain,
+        mark: .None,
+        tail: false,
+        note_tail: false,
+        way: .None,
+        shine: .Everything,
+        photo: .None,
+        what: .None,
+        locked: false,
+    }
+}
+
+/// How row `ix` stands out when the keys are at it, or it is picked on the map, or under the pointer. What the search would do on Enter stands out while
+/// the user types.
+priv fn State.ground(s: State, c: Look, ix: u64, radius: f32) -> ui.Style {
+    let item = s.rows.lines[ix].item
+    let at = s.rows.cursor == .Some(item)
+    let bg: Option<ui.Color> = if at && (s.rows.focus || item is .Deed { .. }) {
+        .Some(mix(c.raised, c.ink, 0.07))
+    } else if hit_at(item) is .Some(h) && s.pick == .Some(h) {
+        .Some(c.raised)
+    } else {
+        .None
+    }
+    // The focus ring around the row stands for the list, when the keys are at that row.
+    let ring = if at { s.list } else { ui.NO_KEY }
+    ui.Style { bg, hover_bg: if bg is .Some(_) { bg } else { .Some(mix(c.panel, c.raised, 0.7)) }, radius: c.corner(radius), focus_for: ring }
+}
+
+/// What a row does with the pointer, besides a click. `box` is how far its box to tick reaches.
+priv fn hears(s: State, ix: u64, move shine: Shine, box: f32, mut v: ui.View<Msg>) {
+    if s.still { return }
+    let item = s.rows.lines[ix].item
+    // The small things of a folder have no name, and only the folder can be asked about.
+    let about: Option<fleam.Hit> = if item is .At { what } {
+        if hit_of(what) is .Some(h) { .Some(h) } else if what is .Rest { dir, .. } { .Some(fleam.Hit.Dir { dir }) } else { .None }
+    } else {
+        .None
+    }
+    let own = hit_at(item) is .Some(_) && s.stage is .Choose
+    v.on_input(|move ev| match ev.kind {
+        .Move => if s.shine != shine { .Send(Msg.Shine { on: shine.clone() }) } else { .Pass },
+        .Leave => if s.shine != Shine.Everything { .Send(Msg.Shine { on: .Everything }) } else { .Pass },
+        .Down { button: .Left, clicks } => {
+            let .Some(hit) = about else { return .Pass }
+            if !own || ev.x < box {
+                .Pass
+            } else if ev.mods.ctrl || ev.mods.shift || ev.mods.cmd {
+                .Send(Msg.Mark1 { hit })
+            } else if clicks >= 2u32 {
+                .Send(if hit is .Dir { .. } { Msg.Open } else { Msg.Show })
+            } else {
+                .Pass
+            }
+        },
+        .Down { button: .Right, .. } => if about is .Some(hit) {
+            .Send(Msg.Ask { about: Context { hit: .Some(hit), x: ev.rect.x + ev.x, y: ev.rect.y + ev.y, row: true } })
+        } else {
+            .Pass
+        },
+        _ => roll(s, ev),
+    })
+}
+
+/// Stands in row `ix` where the box to tick would be for `h`, which cannot be selected, and says why.
+priv fn lock(s: State, c: Look, t: fleam.Tree, ix: u64, h: fleam.Hit, w: f32, tall: f32, mut v: ui.View<Msg>) {
+    let below = s.rows.pane.room + s.rows.scroll + s.lead() - (ix + 1u64).to_f32() * tall
+    v.row("mark", ui.Box { w: px(w), h: px(tall), align: .Center, justify: .End, pad: ui.Insets { right: std.num.min(w - 24.0, 8.0) } }) { mut v =>
+        v.stack("lock", ui.Box { w: px(20.0), h: px(20.0) }) { mut v =>
+            v.on_click(Msg.Mark1 { hit: h })
+            let why = sentence(s.stays(t, h) ?? s.theirs(t, h) ?? "")
+            v.describe(0u8, why)
+            v.row("middle", ui.Box { w: px(20.0), h: px(20.0), align: .Center, justify: .Center }) { mut v => icon(mut v, "lock", .Lock, 12.0, c.faint) }
+            hint(mut v, c, why, "", 0.0, 20.0, if below < HINT { .Above } else { .Below })
+        }
+    }
+}
+
+/// A row with a title, a note under it, and an amount.
+priv fn row(s: State, c: Look, t: fleam.Tree, ix: u64, r: Row, w: f32, mut a: Album, mut v: ui.View<Msg>) {
+    let start = LEFT + s.rows.lines[ix].depth.to_f32() * 18.0
+    let left = start + r.lead()
+    let end = w - s.after()
+    let tall = s.tall()
+    let font = if r.strong { c.title } else { c.text }
+    v.row_at("row", ix, ui.Box {
+        style: v.style(s.ground(c, ix, 7.0)),
+        w: px(w),
+        h: px(tall),
+        align: .Center,
+        justify: .SpaceBetween,
+    }) { mut v =>
+        v.on_click(Msg.Press { row: ix })
+        let top = (tall - ROW) / 2.0
+        let high: f32 = if r.note == "" { tall - 2.0 * top } else { 25.0 }
+        if !c.print && r.photo is .None && r.what is .Some(what) { glyph(what, r.dot ?? c.dim, c, start + 9.5, tall / 2.0, mut v) }
+        let room = end - wide(r.amount, font) - 12.0 - left
+        word(
+            // Only a file or a folder has a name whose end says something.
+            if r.tail || r.strong { fit(r.title, font, room, r.tail) } else { fit_name(r.title, font, room, 0u64) }, font,
+            if r.faded { c.dim } else { c.ink }, left, top, high, mut v,
+        )
+        word(r.amount, font, if r.faded { c.faint } else { c.ink }, end - wide(r.amount, font), top, high, mut v)
+        let sign: f32 = if r.mark is .Some(_) { 17.0 } else { 0.0 }
+        if r.note != "" {
+            let note = fit(r.note, c.small, end - left - sign, r.note_tail)
+            if r.tone is .Care { warning(c, note, left + sign, top + 20.0, 18.0, mut v) } else { word(note, c.small, c.of(r.tone), left + sign, top + 20.0, 18.0, mut v) }
+        }
+        if r.tick is .Some(k) {
+            v.row("mark", ui.Box { w: px(start), h: px(tall), align: .Center, justify: .End, pad: ui.Insets { right: 10.0 } }) { mut v =>
+                v.on_click(k.1.clone())
+                v.describe(0u8, "Select ${r.title}")
+                tick_box(mut v, c, k.0)
+            }
+        } else if r.sign is .Some(k) {
+            v.row("sign", ui.Box { w: px(left), h: px(tall), align: .Center, justify: .End, pad: ui.Insets { right: 10.0 } }) { mut v =>
+                icon(mut v, "what", k.0, 16.0, k.1)
+            }
+        } else if r.locked && hit_at(s.rows.lines[ix].item) is .Some(h) {
+            lock(s, c, t, ix, h, start, tall, mut v)
+        } else {
+            v.row("mark", ui.Box { w: px(start), h: px(tall), align: .Center, pad: ui.Insets { left: 9.0 } }) { mut v =>
+                if r.dot is .Some(_) && r.what is .None && hit_at(s.rows.lines[ix].item) is .Some(h) { swatch(mut v, c, s.paint(c, t, what_of(h))) }
+            }
+        }
+        if r.photo is .Some(file) {
+            let image = a.get(t, file, key_at(t, file, 1u64), PHOTO, PHOTO, true, 0.0)
+            v.row("photo", ui.Box { w: .Fill, h: px(tall), align: .Center }) { mut v =>
+                v.stack("on", ui.Box {
+                    w: px(PHOTO),
+                    h: px(PHOTO),
+                    style: v.style(ui.Style {
+                        bg: .Some(mix(c.panel, r.dot ?? c.dim, 0.3)),
+                        radius: c.corner(5.0),
+                        clip_children: true,
+                        opacity: if r.faded { 0.4 } else { 1.0 },
+                    }),
+                }) { mut v =>
+                    if !image.is_none() { v.image("it", ui.Size { w: PHOTO, h: PHOTO }, image) }
+                }
+            }
+        }
+        if c.print && r.photo is .None && r.what is .Some(what) {
+            v.row("kind", ui.Box { w: .Fill, h: px(tall), align: .Center, pad: ui.Insets { left: 9.0 } }) { mut v => swatch(mut v, c, s.paint(c, t, what)) }
+        }
+        if r.mark is .Some(what) {
+            v.row("says", ui.Box { w: .Fill, h: px(tall), align: .End, pad: ui.Insets { left: r.lead(), bottom: tall - top - 35.0 } }) { mut v =>
+                icon(mut v, "how", what, 12.0, c.of(r.tone))
+            }
+        }
+        if r.way is .Some(to) {
+            v.row("way", ui.Box {
+                w: px(s.after()),
+                h: px(tall),
+                align: .Center,
+                justify: .Center,
+                pad: ui.Insets { bottom: tall - 2.0 * top - high },
+            }) { mut v =>
+                icon(mut v, "way", to, 12.0, c.dim)
+            }
+        }
+    }
+    hears(s, ix, r.shine.clone(), if r.tick is .Some(_) { left } else { 0.0 }, mut v)
+}
+
+/// The name of a part of the list, and what is in it together, `after` points from the right edge; with `all`, a button for all of it.
+priv fn head_row(c: Look, ix: u64, title: str, amount: str, sign: Option<Icon>, all: Option<(str, Msg)>, tall: f32, w: f32, after: f32, mut v: ui.View<Msg>) {
+    v.row_at("head", ix, ui.Box {
+        w: px(w),
+        h: px(tall),
+        justify: if sign is .Some(_) { .Start } else { .End },
+        align: .End,
+        pad: if sign is .Some(_) { ui.Insets { left: 8.0, bottom: 9.0 } } else { ui.Insets { right: after, bottom: std.num.min(tall - 26.0, 3.0) } },
+    }) { mut v =>
+        if tall == TALL && ix > 0u64 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(8.0, 12.0, w - 16.0, 1.0), fill: c.line }) }
+        let left: f32 = if sign is .Some(_) { 26.0 } else { 8.0 }
+        let end = w - after - if all is .Some(b) { wide(b.0, c.small) + 20.0 } else { wide(amount, c.small) }
+        // Its first half says enough where there is no room for more.
+        let says = if wide(title, c.small) > end - left - 12.0 { title.split(", ")[0].clone() } else { title.clone() }
+        let title = fit(says, c.small, end - left - 12.0, false)
+        if sign is .Some(_) { warning(c, title, left, tall - 27.0, 24.0, mut v) } else { word(title, c.small, c.faint, left, tall - 27.0, 24.0, mut v) }
+        if all is .Some(b) { small_button(mut v, c, "all", b.0, c.ink, b.1.clone()) } else { word(amount, c.small, c.faint, end, tall - 27.0, 24.0, mut v) }
+        if sign is .Some(what) { icon(mut v, "sign", what, 12.0, c.grew) }
+    }
+}
+
+/// A sentence between the rows.
+priv fn note_row(c: Look, ix: u64, text: str, color: ui.Color, left: f32, tall: f32, w: f32, mut v: ui.View<Msg>) {
+    v.col_at("note", ix, ui.Box { w: px(w), h: px(tall), pad: ui.Insets { left, right: 8.0, top: 5.0 } }) { mut v =>
+        v.text_box("text", text, px(w - 8.0 - left), .Hug, v.style(ink(c.small, color)))
+    }
+}
+
+/// One line of the tree or of the files, with columns; `step` is how far each level goes in.
+priv fn line(s: State, c: Look, t: fleam.Tree, ix: u64, what: What, k: Columns, step: f32, mut v: ui.View<Msg>) {
+    let depth = s.rows.lines[ix].depth
+    let w = k.tick + k.name + k.place + k.share + k.size + k.count + k.changed + 16.0
+    let hit = hit_of(what)
+    let rest = what is .Rest { .. }
+    let goes = s.goes(t, what)
+    let hue = s.tint(c, t, what)
+    let tree = s.tab is .Tree
+    v.row_at("line", ix, ui.Box {
+        w: px(w),
+        h: px(FLAT),
+        align: .Center,
+        style: v.style(s.ground(c, ix, 6.0)),
+    }) { mut v =>
+        if hit is .Some(_) { v.on_click(Msg.Press { row: ix }) }
+        let from = 4.0 + k.tick
+        let in_ = if tree { depth.to_f32() * step } else { 0.0 }
+        if tree {
+            for d in 1u32..depth { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(from + d.to_f32() * step + 5.0, 0.0, 1.0, FLAT), fill: c.line }) }
+        }
+        let x = from + in_ + if tree { 16.0 } else { 0.0 }
+        if !c.print || rest { glyph(what, hue, c, x, FLAT / 2.0, mut v) }
+        let ends = k.tick + 8.0 + k.name
+        let name = match what {
+            .Dir { dir } => name_of(s, t, dir),
+            .File { file } => s.file_name(t, file),
+            .Rest { count, .. } => many(count, "smaller item"),
+        }
+        word(fit_name(name, c.text, ends - x - 28.0, 0u64), c.text, if rest { c.dim } else { c.ink }, x + 20.0, 0.0, FLAT, mut v)
+        // The map shows one folder of the tree.
+        let note = if !tree || hit is .None {
+            ""
+        } else if s.dir != 0u32 && what == (What.Dir { dir: s.dir }) {
+            "on the map"
+        } else {
+            s.places_what(hit ?? fleam.Hit.Dir { dir: 0u32 }) ?? ""
+        }
+        if x + 32.0 + wide(name, c.text) + wide(note, c.small) <= ends { word(note, c.small, c.faint, x + 28.0 + wide(name, c.text), 0.0, FLAT, mut v) }
+        if !tree && what is .File { file } {
+            word(fit(short(s, fleam.path_text(t, t.file_dir(file))), c.small, k.place - 14.0, true), c.small, c.faint, ends, 0.0, FLAT, mut v)
+        }
+        let right = ends + k.place + k.share
+        if k.share > 0.0 {
+            share(
+                c, if rest { c.faint } else { hue }, size_of(t, what),
+                match what { .Dir { dir } => t.disk(if dir == 0u32 { 0u32 } else { t.parent(dir) }), _ => t.disk(dir_of(t, what)) },
+                right, k.share, FLAT, mut v,
+            )
+        }
+        right += k.size
+        let shut = what is .Dir { dir } && unknown(t, dir)
+        cell(if shut { "no access" } else { bytes(size_of(t, what)) }, c.text, if rest || shut { c.dim } else { c.ink }, right, FLAT, mut v)
+        if k.count > 0.0 { right += k.count; if !(what is .File { .. }) { cell(number(count_of(t, what)), c.small, c.dim, right, FLAT, mut v) } }
+        if k.changed > 0.0 {
+            right += k.changed
+            let at = changed_at(t, what)
+            if at != 0u32 { cell(ago(fleam.days_since(t, at)), c.small, c.dim, right, FLAT, mut v) }
+        }
+        if hit is .Some(hit) && s.box_of(t, hit) is .Some(box) {
+            v.row("mark", ui.Box { w: px(k.tick), h: px(FLAT), align: .Center, justify: .Center }) { mut v =>
+                v.on_click(Msg.Mark1 { hit })
+                tick_box(mut v, c, box)
+            }
+        } else if hit is .Some(hit) && hit != (fleam.Hit.Dir { dir: 0u32 }) {
+            lock(s, c, t, ix, hit, k.tick, FLAT, mut v)
+        } else {
+            v.spacer("mark", px(k.tick), px(1.0))
+        }
+        v.spacer("in", px(in_), px(1.0))
+        if tree && what is .Dir { dir } && t.entries(dir) > 1u32 {
+            v.row("fold", ui.Box { w: px(18.0), h: px(FLAT), align: .Center, justify: .Center }) { mut v =>
+                v.on_click(Msg.Toggle { dir })
+                icon(mut v, "way", if s.rows.opened.contains(dir) { .Down } else { .Right }, 10.0, c.faint)
+            }
+        } else if tree {
+            v.spacer("fold", px(18.0), px(1.0))
+        }
+        if c.print && !rest { v.spacer("gap", px(if tree { 2.0 } else { 4.0 }), px(1.0)); swatch(mut v, c, s.paint(c, t, what)) }
+    }
+    hears(s, ix, if hit is .Some(hit) { Shine.Only { hit } } else { Shine.Everything }, k.tick + 4.0, mut v)
+}
+
+priv fn type_line(s: State, c: Look, ix: u64, at: u64, k: Columns, mut v: ui.View<Msg>) {
+    let y = s.rows.types[at]
+    let sum: u64 = 0u64
+    for o in s.rows.types { sum += o.disk }
+    v.row_at("type", ix, ui.Box {
+        w: px(k.name + k.share + k.size + k.count + 16.0),
+        h: px(FLAT),
+        style: v.style(s.ground(c, ix, 6.0)),
+    }) { mut v =>
+        v.on_click(Msg.Press { row: ix })
+        let name = if y.ext == "" { "No type" } else { ".${y.ext}" }
+        word(name, c.text, if y.ext == "" { c.dim } else { c.ink }, 8.0, 0.0, FLAT, mut v)
+        // What such files are, or where most of them are.
+        let form = form_of(y.ext).split(" or ")[0].replace("An ", "").replace("A ", "")
+        let says = if form == "" { s.rows.sorts[at].name() } else { sentence(form) }
+        let start = 8.0 + wide(name, c.text) + 8.0
+        if start + wide(says, c.small) < k.name { word(says, c.small, c.faint, start, 0.0, FLAT, mut v) }
+        let right = 8.0 + k.name + k.share
+        share(c, if s.lens is .Kind { c.dots[s.rows.sorts[at].index()] } else { c.faint }, y.disk, sum, right, k.share, FLAT, mut v)
+        cell(bytes(y.disk), c.text, c.ink, right + k.size, FLAT, mut v)
+        cell(number(y.files), c.small, c.dim, right + k.size + k.count, FLAT, mut v)
+    }
+    hears(s, ix, Shine.Type { ext: y.ext.clone() }, 0.0, mut v)
+}
+
+/// Where the list is, `at` of `end`; it can be dragged.
+priv fn scrollbar(s: State, c: Look, at: f32, end: f32, room: f32, mut v: ui.View<Msg>) {
+    let long = std.num.max(room * room / (end + room), 28.0)
+    let top = (room - long) * at / end
+    v.stack("bar", ui.Box { w: px(BAR), h: px(room), style: v.style(ui.Style { hover_bg: .Some(mix(c.panel, c.raised, 0.5)), radius: c.corner(5.0) }) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(3.0, top, BAR - 5.0, long),
+            fill: if s.rows.held is .Some(_) { c.dim } else { mix(c.panel, c.dim, 0.45) },
+            radius: c.corner(2.5),
+        })
+    }
+    if s.still { return }
+    // Where the pointer has hold of the bar, from its top.
+    v.on_input(|move ev| match ev.kind {
+        .Down { button: .Left, .. } => {
+            let by = if ev.y >= top && ev.y <= top + long { ev.y - top } else { long / 2.0 }
+            .Send(Msg.Hold { by: .Some(by), to: (ev.y - by) * end / (room - long) })
+        },
+        .Move => if s.rows.held is .Some(by) { .Send(Msg.Hold { by: .Some(by), to: (ev.y - by) * end / (room - long) }) } else { .Pass },
+        .Up { .. } | .Cancel => .Send(Msg.Hold { by: .None, to: s.rows.scroll }),
+        _ => roll(s, ev),
+    })
+}
+
+/// One thing that can be done from the menu of the right button.
+pub struct Choice { what: Icon, label: str, cap: str, does: Msg }
+
+/// What can be done with `h`.
+fn choices(s: State, t: fleam.Tree, h: fleam.Hit) -> Vec<Choice> {
+    let rows: Vec<Choice> = []
+    if s.stage is .Choose {
+        if h != (fleam.Hit.Dir { dir: s.dir }) {
+            rows.push(Choice { what: .Folder, label: if h is .Dir { .. } { "Look inside" } else { "Go to its folder" }, cap: "Enter", does: Msg.Open })
+        }
+        if h is .File { file } {
+            let ext = fleam.ext_of(t.file_name(file))
+            if ext != "" { rows.push(Choice { what: .Search, label: "All .$ext files", cap: "", does: Msg.Type { ext: .Some(ext) } }) }
+        }
+    }
+    if photo_of(t, h) is .Some(_) { rows.push(Choice { what: .Play, label: "Open", cap: "O", does: Msg.View }) }
+    rows.push(Choice { what: .Out, label: if std.os.target() is .Windows { "Show in Explorer" } else { "Show in files" }, cap: "E", does: Msg.Show })
+    rows.push(Choice { what: .Copy, label: "Copy path", cap: "C", does: Msg.Copy })
+    if h is .Dir { dir } && s.trees.told.get_view(dir) is .Some(w) && w.remove() is .Some(command) {
+        rows.push(Choice { what: .Branch, label: "Copy the remove command", cap: "", does: Msg.Text { text: command } })
+    }
+    if s.thrown_of(t, h) is .Some(i) {
+        rows.push(Choice { what: .Undo, label: "Put ${std.path.file_name(s.known.thrown[i].was) ?? "it"} back", cap: "", does: Msg.Restore { hit: h } })
+    }
+    if s.stage is .Left { return rows }
+    if s.app_of(t, h) is .Some(i) {
+        rows.push(Choice { what: .Cross, label: "Uninstall ${s.known.apps[i].name}…", cap: "", does: Msg.Dialog { dialog: .Uninstall { app: i } } })
+        if s.is_app(i, h) { return rows }
+    }
+    if s.is_trash(t, h) { rows.push(Choice { what: .Bin, label: "Empty the ${bin_name()}…", cap: "", does: Msg.Dialog { dialog: .Empty } }) }
+    if s.stays(t, h) is .Some(_) { return rows }
+    let goes = s.goes(t, what_of(h))
+    if !goes && !s.can_go(t, h) {
+        if s.stage is .Choose && s.holds_app(t, h) {
+            let (what, label) = see_apps(t, h)
+            rows.push(Choice { what, label, cap: "", does: .Tab { tab: .Apps } })
+        }
+        return rows
+    }
+    // The review can only keep what it lists.
+    if s.stage is .Choose || s.items.any(|l: Leaving| -> bool { l.hit == h }) {
+        rows.push(Choice { what: .Check, label: if goes { "Keep it" } else { "Select" }, cap: "Space", does: Msg.Mark })
+    }
+    if s.stage is .Choose {
+        rows.push(Choice {
+            what: .Bin,
+            // What tools make again is deleted when it goes by way of the review.
+            label: if s.risk(t, h) is .None {
+                "Move to the ${bin_name()} now"
+            } else if h is .Dir { dir } && s.junk_of(dir) is .Some(_) {
+                "Delete…"
+            } else {
+                "Move to the ${bin_name()}…"
+            },
+            cap: if s.any() { "" } else { "Delete" },
+            does: Msg.Toss,
+        })
+    }
+    rows
+}
+
+/// What the menu `on` offers.
+fn State.offers(s: State, t: Option<fleam.Tree>, on: Context) -> Vec<Choice> {
+    if on.hit is .Some(h) { return if t is .Some(t) { choices(s, t, h) } else { [] } }
+    let out: Vec<Choice> = []
+    for k in COLORS { out.push(Choice { what: k.deed().1, label: k.deed().0, cap: if k == s.colors { "now" } else { "" }, does: Msg.Paint { colors: k } }) }
+    for z in ZOOMS { out.push(Choice { what: z.0, label: z.1.clone(), cap: z.2.clone(), does: Msg.Zoom { by: z.3 } }) }
+    out
+}
+
+/// The menu of the right button, beside the pointer, or that of a button.
+fn context(s: State, c: Look, t: fleam.Tree, on: Context, vp: ui.Size, mut v: ui.View<Msg>) {
+    let rows = s.offers(.Some(t), on)
+    let why = match on.hit {
+        .Some(h) => if (s.app_of(t, h) is .Some(i) && s.is_app(i, h)) || s.in_trash(t, place(t, h)) {
+            Option<str>.None
+        } else if s.stays(t, h) is .Some(why) {
+            Option<str>.Some(why)
+        } else if s.goes(t, what_of(h)) || s.can_go(t, h) {
+            Option<str>.None
+        } else {
+            s.theirs(t, h)
+        },
+        .None => Option<str>.None,
+    }
+    let w: f32 = if on.hit is .Some(_) { 268.0 } else { 176.0 }
+    let h = 12.0 + 30.0 * rows.len().to_f32() + if on.hit is .Some(_) { 34.0 } else { 0.0 } + if why is .Some(_) { 64.0 } else { 0.0 }
+    // Beside the pointer, never under it, where a second click would choose something; and above it where there is no room below.
+    let x = if on.x + 6.0 + w > vp.w - 4.0 { std.num.max(std.num.min(on.x - 6.0, vp.w - 4.0) - w, 4.0) } else { on.x + 6.0 }
+    let y = if on.y + h > vp.h - 4.0 { std.num.max(std.num.min(on.y, vp.h - 4.0) - h, 4.0) } else { on.y }
+    v.stack("context", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: true }), w: px(vp.w), h: px(vp.h) }) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Shut)
+        v.key(ui.KeyIn.Up, ui.Mods {}, Msg.Choice { by: -1i64 })
+        v.key(ui.KeyIn.Down, ui.Mods {}, Msg.Choice { by: 1i64 })
+        v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Do)
+        for r in rows {
+            let key: Option<ui.KeyIn> = match r.cap {
+                "E" => .Some(.Char { ch: 'e' }),
+                "O" => .Some(.Char { ch: 'o' }),
+                "C" => .Some(.Char { ch: 'c' }),
+                "Space" => .Some(.Space),
+                "Delete" => .Some(.Delete),
+                _ => .None,
+            }
+            if key is .Some(k) { v.key(k, ui.Mods {}, r.does.clone()) }
+        }
+        v.rect("away", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: px(vp.w), h: px(vp.h) })
+        v.on_input(|move ev| if ev.kind is .Down { .. } { .Send(Msg.Shut) } else { .Pass })
+        let away = v.scope_id().child("away")
+        v.col("hold", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
+            v.col("list", ui.Box { style: floating(c, 6.0, away, mut v), w: px(w) }) { mut v =>
+                if on.hit is .Some(hit) { v.row("what", ui.Box {
+                    w: px(w - 12.0),
+                    h: px(34.0),
+                    align: .Center,
+                    justify: .SpaceBetween,
+                    pad: ui.Insets { left: 10.0, right: 10.0, bottom: 4.0 },
+                }) { mut v =>
+                    let size = bytes(t.hit_disk(hit))
+                    v.text("name", fit_name(full_name(s, t, hit), c.title, w - 44.0 - wide(size, c.text), 0u64), v.style(ink(c.title, c.ink)))
+                    v.text("size", size, v.style(ink(c.text, c.dim)))
+                } }
+                for i in 0..rows.len() { choice(c, i, rows[i], i == s.choice, w - 12.0, mut v) }
+                if why is .Some(text) {
+                    v.col("why", ui.Box { w: px(w - 12.0), pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
+                        v.text_box("text", "${sentence(text)}.", px(w - 32.0), .Hug, v.style(ink(c.small, c.faint)))
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn choice(c: Look, ix: u64, r: Choice, on: bool, w: f32, mut v: ui.View<Msg>) {
+    let leaves = r.what is .Bin | .Cross
+    v.row_at("choice", ix, ui.Box {
+        style: v.style(ui.Style {
+            bg: if on { .Some(c.raised) } else { .None },
+            hover_bg: .Some(c.raised),
+            radius: c.corner(7.0),
+            pad: ui.Insets.xy(10.0, 0.0),
+            focus_for: v.id_at("choice", ix),
+        }),
+        w: px(w),
+        h: px(30.0),
+        align: .Center,
+        justify: .SpaceBetween,
+    }) { mut v =>
+        v.on_click(r.does.clone())
+        v.row("does", ui.Box { w: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+            icon(mut v, "icon", r.what, 14.0, if leaves { c.blood } else { c.dim })
+            v.text("label", fit(r.label, c.text, w - 54.0 - wide(r.cap, c.small), false), v.style(ink(c.text, if leaves { c.blood } else { c.ink })))
+        }
+        if r.cap == "now" { icon(mut v, "now", .Check, 13.0, c.ink) } else if r.cap != "" { v.text("cap", r.cap, v.style(ink(c.small, c.faint))) }
+    }
+}

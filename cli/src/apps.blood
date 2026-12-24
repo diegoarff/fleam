@@ -1,0 +1,374 @@
+/// Programs and games that have their own way of being removed: what Windows lists as installed, and the
+/// games of Steam and Epic.
+namespace fleam
+
+pub struct App {
+    name: str
+    /// Its folder.
+    dir: u32
+    /// The bytes in it, without those of other apps inside it.
+    disk: u64
+    game: bool
+    /// The store that removes it; empty when it brings its own uninstaller.
+    by: str
+    /// What removes it: a command, or an address that a store answers to.
+    remove: str
+    /// When it was last opened, in seconds since 1970, or 0 when nobody wrote it down.
+    opened: u64
+}
+
+/// What Windows lists: a name, the places it gives, and the command that removes it.
+struct Listed { name: str, at: str, icon: str, remove: str }
+
+/// Something opened from the desktop, and when: a program's path, or else the name of a shortcut or program.
+struct Opened { what: str, at: u64 }
+
+/// Steam's own number for the libraries its games share.
+const SHARED: str = "228980"
+/// Epic has no address that removes a game, so this one opens the list to remove it from.
+const EPIC: str = "com.epicgames.launcher://store/library"
+
+/// The apps with a folder in `t`, largest first.
+pub fn apps(t: Tree, home: [u8], s: Sorted) -> Vec<App> needs { std.sys.Fs, DiskSys } {
+    let out: Vec<App> = []
+    for d in 0..t.dirs {
+        let name = if d == 0u64 { leaf_of(t.root()) } else { t.name(d.to_u32()) }
+        if alike(name, b"steamapps") { steam(t, d.to_u32(), mut out) }
+    }
+    if std.os.target() is .Windows {
+        epic(t, mut out)
+        for l in listed() {
+            if home_of(t, home, s, l) is .Some(dir) {
+                out.push(App { name: l.name.clone(), dir, disk: 0u64, game: s.sort(dir) is .Games, by: "", remove: l.remove.clone(), opened: 0u64 })
+            }
+        }
+        let seen = opened()
+        for i in 0..out.len() { if out[i].opened == 0u64 { out[i].opened = last_opened(t, out[i], seen) } }
+    }
+    apart(t, move out)
+}
+
+/// How long ago it was last opened, when that is known.
+pub fn App.idle_days(a: App, now: u64) -> Option<u64> { if a.opened == 0u64 { .None } else { .Some((now / NS).saturating_sub(a.opened) / DAY) } }
+
+/// Keeps one app for each folder, and gives each byte to the innermost.
+fn apart(t: Tree, move found: Vec<App>) -> Vec<App> {
+    found.sort_by(|a: App, b: App| -> std.Ordering { a.dir.cmp(b.dir) })
+    let out: Vec<App> = []
+    // The apps around the current one, innermost last.
+    let around: Vec<u64> = []
+    for a in found {
+        if out.len() > 0u64 && out[out.len() - 1u64].dir == a.dir { continue }
+        while around.len() > 0u64 && !t.within(a.dir, out[around[around.len() - 1u64]].dir) { around.truncate(around.len() - 1u64) }
+        if around.len() > 0u64 { let up = around[around.len() - 1u64]; out[up].disk = out[up].disk.saturating_sub(t.disk(a.dir)) }
+        around.push(out.len())
+        out.push(App { disk: t.disk(a.dir), name: a.name.clone(), dir: a.dir, game: a.game, by: a.by.clone(), remove: a.remove.clone(), opened: a.opened })
+    }
+    out.sort_by(|a: App, b: App| -> std.Ordering { b.disk.cmp(a.disk) })
+    out
+}
+
+/// The games in the Steam library `lib`.
+priv fn steam(t: Tree, lib: u32, mut out: Vec<App>) needs { std.sys.Fs } {
+    let .Some(all) = t.child(lib, b"common") else { return }
+    let at = path_text(t, lib)
+    for e in try { std.sys.Fs.list(at)? } catch { _ => return } {
+        if !e.name.starts_with("appmanifest_") || !e.name.ends_with(".acf") { continue }
+        let text = text_at("$at/${e.name}")
+        let id = said(text, "appid")
+        let .Some(dir) = child_like(t, all, said(text, "installdir")) else { continue }
+        if id == SHARED || id == "" { continue }
+        out.push(App {
+            name: said(text, "name"),
+            dir,
+            disk: 0u64,
+            game: true,
+            by: "Steam",
+            remove: "steam://uninstall/$id",
+            opened: try { std.num.parse_u64(said(text, "LastPlayed"))? } catch { _ => 0u64 },
+        })
+    }
+}
+
+priv fn epic(t: Tree, mut out: Vec<App>) needs { std.sys.Fs } {
+    let at = "C:/ProgramData/Epic/EpicGamesLauncher/Data/Manifests"
+    for e in try { std.sys.Fs.list(at)? } catch { _ => return } {
+        if !e.name.ends_with(".item") { continue }
+        let text = text_at("$at/${e.name}")
+        if locate(t, said(text, "InstallLocation")) is .Some(dir) {
+            out.push(App { name: said(text, "DisplayName"), dir, disk: 0u64, game: true, by: "Epic Games", remove: EPIC, opened: 0u64 })
+        }
+    }
+}
+
+/// The text after the quoted `key`, in the files of Steam and in JSON.
+fn said(text: str, key: str) -> str {
+    let b: [u8] = text
+    let find: [u8] = "\"$key\""
+    let i = std.bytes.find(b, 0u64, b.len, find) + find.len
+    while i < b.len && b[i] != '"' { if b[i] == '\n' || b[i] == ',' { return "" }; i += 1u64 }
+    let out = std.bytes.Bytes.new()
+    i += 1u64
+    while i < b.len && b[i] != '"' {
+        if b[i] == '\\' && i + 1u64 < b.len { i += 1u64 }
+        out.push_byte(b[i])
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The folder `name` in row `d`, in any case.
+priv fn child_like(t: Tree, d: u32, name: [u8]) -> Option<u32> {
+    let c = d + 1u32
+    while c < t.end(d) { if alike(t.name(c), name) { return .Some(c) }; c = t.end(c) }
+    .None
+}
+
+/// The folder in `t` at a path as Windows writes it: with either slash, in quotes or not, in any case.
+fn locate(t: Tree, path: str) -> Option<u32> {
+    let clean = path.replace("\"", "").replace("\\", "/")
+    let b: [u8] = clean
+    let root = t.root()
+    if b.len <= root.len || !alike(b[..root.len], root) || b[root.len] != '/' { return .None }
+    let d = 0u32
+    let from = root.len + 1u64
+    while from < b.len {
+        let to = std.bytes.find_byte(b, from, b.len, '/')
+        if to > from {
+            d = child_like(t, d, b[from..to])?
+        }
+        from = to + 1u64
+    }
+    .Some(d)
+}
+
+/// The program that `command` starts, and what it passes to it.
+pub fn program(command: str) -> (str, str) {
+    let b: [u8] = command
+    let (from, end, rest) = (0u64, b.len, b.len)
+    if b.len > 0u64 && b[0u64] == '"' {
+        from = 1u64
+        end = std.bytes.find_byte(b, 1u64, b.len, '"')
+        rest = std.num.min(end + 1u64, b.len)
+    } else {
+        // Without quotes, the program ends where its name does, and one that names no drive after the first word. A comma comes before the number of an icon.
+        let word = std.bytes.find_byte(b, 0u64, b.len, ' ')
+        if std.bytes.find_byte(b, 0u64, word, ':') == word { end = word; rest = word }
+        for i in 0..b.len {
+            let to = i + 4u64
+            if to <= b.len && alike(b[i..to], b".exe") && (to == b.len || b[to] == ' ' || b[to] == ',') { end = to; rest = to; break }
+        }
+    }
+    (std.text.from_utf8_lossy(b[from..end]), std.text.from_utf8_lossy(b[rest..]).trim().clone())
+}
+
+priv fn parent_of(path: str) -> str {
+    let b: [u8] = path
+    let end = b.len
+    while end > 0u64 && b[end - 1u64] != '\\' && b[end - 1u64] != '/' { end -= 1u64 }
+    std.text.from_utf8_lossy(b[..end])
+}
+
+/// The folder that belongs to `l` alone: the one it names, or that of its uninstaller, or that of its program.
+fn home_of(t: Tree, home: [u8], s: Sorted, l: Listed) -> Option<u32> {
+    let icon = program(l.icon).0
+    let tries = [l.at.clone(), parent_of(program(l.remove).0), if ext_of(icon) == "exe" { parent_of(icon) } else { "" }]
+    for at in tries {
+        let .Some(dir) = locate(t, at) else { continue }
+        // Some name a folder that they share, with their own inside it.
+        if t.child(dir, l.name) is .Some(own) { return .Some(own) }
+        let kept = known_dir(t, home, dir) is .Some(i) && !KNOWN[i].at.ends_with("*")
+        if dir != 0u32 && !kept && !(s.sort(dir) is .System) && !in_cache(t, dir) { return .Some(dir) }
+    }
+    .None
+}
+
+/// Whether `d` is where Windows keeps installers, not what they installed.
+priv fn in_cache(t: Tree, d: u32) -> bool {
+    let at = d
+    while at != 0u32 { if alike(t.name(at), b"Package Cache") { return true }; at = t.parent(at) }
+    false
+}
+
+/// When `a` was last opened: a program in its folder, or something that goes by its name.
+fn last_opened(t: Tree, a: App, seen: Vec<Opened>) -> u64 {
+    let folder = "${path_text(t, a.dir)}/"
+    let names: Vec<str> = [tight(a.name)]
+    let (from, to) = t.files_under(a.dir)
+    for f in from..to {
+        if ext_of(t.file_name(f)) == "exe" { let name = tight(std.text.from_utf8_lossy(t.file_name(f))); names.push(name.replace(".exe", "")) }
+    }
+    let last: u64 = 0u64
+    for o in seen {
+        if o.at <= last { continue }
+        let ours = false
+        if o.what.contains("/") {
+            let what: [u8] = o.what
+            let at: [u8] = folder
+            ours = what.len > at.len && alike(what[..at.len], at)
+        } else {
+            // `Zen` opens `Zen Browser`, and `Vendor.Program` opens the folder that holds `program.exe`.
+            let what = tight(o.what)
+            for i in 0..names.len() { if names[i] == what || (i == 0u64 && what.len() >= 3u64 && tight_start(a.name, o.what)) { ours = true } }
+        }
+        if ours { last = o.at }
+    }
+    last
+}
+
+/// `name` in small letters, without spaces.
+priv fn tight(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let b: [u8] = name
+    for c in b { if c != ' ' { out.push_byte(lower(c)) } }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Whether the first words of `name` are `what`.
+priv fn tight_start(name: str, what: str) -> bool {
+    let a: [u8] = name
+    let b: [u8] = what
+    a.len > b.len && a[b.len] == ' ' && alike(a[..b.len], b)
+}
+
+const MACHINE: u64 = 0xFFFF_FFFF_8000_0002u64
+const USER: u64 = 0xFFFF_FFFF_8000_0001u64
+
+/// The programs that Windows lists as installed.
+priv fn listed() -> Vec<Listed> needs { DiskSys } {
+    let out: Vec<Listed> = []
+    for place in [(MACHINE, "SOFTWARE"), (MACHINE, "SOFTWARE\\WOW6432Node"), (USER, "Software")] {
+        let all = "${place.1}\\Microsoft\\Windows\\CurrentVersion\\Uninstall"
+        for key in subkeys(place.0, all) {
+            let at = "$all\\$key"
+            let name = setting(place.0, at, "DisplayName")
+            let remove = removing(setting(place.0, at, "UninstallString"))
+            // Steam's games are listed again by Steam; a component goes with what it is part of.
+            if name == "" || remove == "" || key.starts_with("Steam App ") || setting(place.0, at, "SystemComponent") == "1" { continue }
+            out.push(Listed { name, at: setting(place.0, at, "InstallLocation"), icon: setting(place.0, at, "DisplayIcon"), remove })
+        }
+    }
+    out
+}
+
+/// What Explorer wrote down about programs and shortcuts that the user opened.
+priv fn opened() -> Vec<Opened> needs { DiskSys } {
+    let out: Vec<Opened> = []
+    let all = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\UserAssist"
+    for key in subkeys(USER, all) { for v in values(USER, "$all\\$key\\Count") {
+        let data = v.1.view_of()
+        if data.len < 68u64 { continue }
+        let at = from_ticks(std.bytes.load_u64_le(data, 60u64)) / NS
+        if at > 0u64 { out.push(Opened { what: plain(v.0), at }) }
+    } }
+    out
+}
+
+/// A name from that list, which turns every letter by 13: a path, or the last part of any other name.
+fn plain(name: str) -> str {
+    let turned = std.bytes.Bytes.new()
+    let given: [u8] = name
+    for c in given {
+        let l = lower(c)
+        turned.push_byte(if l >= 'a' && l <= 'z' { if l < 'n' { c + 13u8 } else { c - 13u8 } } else if c == '\\' { '/' } else { c })
+    }
+    let text = std.text.from_utf8_lossy(turned.view_of())
+        .replace("{6D809377-6AF0-444B-8957-A3773F02200E}", "C:/Program Files")
+        .replace("{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}", "C:/Program Files (x86)")
+    let b: [u8] = text
+    if b.len > 4u64 && alike(b[b.len - 4u64..], b".lnk") { return std.text.from_utf8_lossy(leaf(b[..b.len - 4u64])) }
+    if text.contains("/") { return text }
+    // Such as `Vendor.Program`, or `Vendor.Program_key!App` for one from the store.
+    let end = std.bytes.find_byte2(b, 0u64, b.len, '_', '!')
+    let from = end
+    while from > 0u64 && b[from - 1u64] != '.' { from -= 1u64 }
+    std.text.from_utf8_lossy(b[from..end])
+}
+
+/// The keys in the registry key `at`.
+priv fn subkeys(root: u64, at: str) -> Vec<str> needs { DiskSys } {
+    let out: Vec<str> = []
+    if !(std.os.target() is .Windows) { return out }
+    let h: u64 = 0u64
+    if DiskSys.open_key(root, z(at).view_of(), 0u32, KEY_READ, mut h) != 0i32 { return out }
+    let name = std.bytes.Bytes.zeroed(NAME)
+    loop {
+        let into = name.slice_mut(0u64, NAME)
+        if DiskSys.next_key(h, out.len().to_u32(), mut into, (NAME / 2u64).to_u32()) != 0i32 { break }
+        out.push(until_nul(name.view_of()))
+    }
+    let _ = DiskSys.close_key(h)
+    out
+}
+
+/// The values in the registry key `at`, with their data.
+priv fn values(root: u64, at: str) -> Vec<(str, std.bytes.Bytes)> needs { DiskSys } {
+    let out: Vec<(str, std.bytes.Bytes)> = []
+    if !(std.os.target() is .Windows) { return out }
+    let h: u64 = 0u64
+    if DiskSys.open_key(root, z(at).view_of(), 0u32, KEY_READ, mut h) != 0i32 { return out }
+    let name = std.bytes.Bytes.zeroed(NAME)
+    let i: u32 = 0u32
+    loop {
+        let data = std.bytes.Bytes.zeroed(NAME)
+        let (name_len, len) = ((NAME / 2u64).to_u32(), NAME.to_u32())
+        let into = name.slice_mut(0u64, NAME)
+        let data_into = data.slice_mut(0u64, NAME)
+        let code = DiskSys.next_value(h, i, mut into, mut name_len, 0u64, 0u64, mut data_into, mut len)
+        i += 1u32
+        // 234 is a value that is too long to be one of ours.
+        if code == 234i32 { continue }
+        if code != 0i32 { break }
+        data.truncate(len.to_u64())
+        out.push((until_nul(name.view_of()), data))
+    }
+    let _ = DiskSys.close_key(h)
+    out
+}
+
+/// The text of a registry value, or its number; empty when there is none.
+fn setting(root: u64, at: str, name: str) -> str needs { DiskSys } {
+    if !(std.os.target() is .Windows) { return "" }
+    let data = std.bytes.Bytes.zeroed(NAME)
+    let len = NAME.to_u32()
+    let into = data.slice_mut(0u64, NAME)
+    if DiskSys.value(root, z(at).view_of(), z(name).view_of(), TEXT_OR_NUMBER, 0u64, mut into, mut len) != 0i32 { return "" }
+    if len == 4u32 && data.byte(1u64) == 0u8 && data.byte(2u64) == 0u8 {
+        return if data.byte(0u64) < 32u8 { "${data.byte(0u64)}" } else { until_nul(data.view_of()) }
+    }
+    until_nul(data.view_of())
+}
+
+/// Bytes that a name or a value here may take.
+priv const NAME: u64 = 4096u64
+/// `KEY_READ`.
+priv const KEY_READ: u32 = 0x2_0019u32
+/// `RRF_RT_REG_SZ | RRF_RT_REG_DWORD`. Text with variables counts as the first, and comes with them filled in.
+priv const TEXT_OR_NUMBER: u32 = 0x12u32
+
+priv fn z(s: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    utf16(s, mut out)
+    out.push(0u16)
+    out
+}
+
+priv fn until_nul(units: [u8]) -> str {
+    let end: u64 = 0u64
+    while end + 2u64 <= units.len && std.bytes.load_u16_le(units, end) != 0u16 { end += 2u64 }
+    let out = std.bytes.Bytes.new()
+    narrow(units[..end], mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Windows Installer packages often list the command that changes them; this makes it the one that removes them.
+priv fn removing(command: str) -> str {
+    let file = program(command).0
+    let b: [u8] = file
+    let name = b"msiexec.exe"
+    if b.len >= name.len && alike(b[b.len - name.len..], name) {
+        command.replace("/I{", "/X{").replace("/i{", "/X{")
+    } else {
+        command.clone()
+    }
+}

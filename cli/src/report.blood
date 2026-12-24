@@ -1,0 +1,454 @@
+/// The answers `fleam` gives, as plain data: `--json` encodes them and `text.blood` prints them.
+/// Sizes are bytes, ages are whole days unless a field name says otherwise.
+namespace fleam
+
+/// Where the numbers came from.
+@derive(std.Json)
+pub struct Origin {
+    root: str
+    /// `saved`, `refreshed` or `measured`; see [[Source]].
+    source: str
+    age_seconds: u64
+    /// Bytes the filesystem gained since the scan, or lost when negative. After a deletion, those that it freed are not in here.
+    drift: i64
+    /// Bytes that came into use since every file was measured, and that no change in the scanned folder explains: something elsewhere on the
+    /// disk, or a file that grew without a trace in its folder. A scan that measures every file finds only the second.
+    unexplained: u64
+    volume: Volume
+    /// How many folders and files under the directory asked about could not be read.
+    unreadable: u64
+    /// What was not measured in that directory: other filesystems, folders that are mounted there from elsewhere, and subvolumes of btrfs that are not
+    /// mounted, such as snapshots.
+    skipped_mounts: Vec<str>
+}
+
+@derive(std.Json)
+pub struct DirRow {
+    path: str, disk: u64, frees: u64, entries: u64, changed_days: Option<u64>, unreadable: bool
+    /// What a well-known folder is, and how to make it smaller; see [[KNOWN]].
+    about: Option<str>
+    fix: Option<str>
+}
+
+@derive(std.Json)
+pub struct FileRow { path: str, disk: u64, size: u64, links: u64, changed_days: u64, about: Option<str>, fix: Option<str> }
+
+@derive(std.Json)
+pub struct JunkRow { path: str, kind: str, disk: u64, frees: u64, idle_days: Option<u64>, safe: bool, back: str }
+
+@derive(std.Json)
+pub struct SortRow { sort: str, disk: u64 }
+
+/// `back` says what brings the folders back. Rules of one kind can differ in that, and then it has each text once.
+@derive(std.Json)
+pub struct KindRow { kind: str, dirs: u64, disk: u64, frees: u64, safe: bool, back: str }
+
+/// `frees` is what comes back when it is deleted. When files in it have names elsewhere that is less than `now`, and it may have taken no new room.
+@derive(std.Json)
+pub struct GrewRow { path: str, before: u64, now: u64, frees: u64 }
+
+/// A linked git worktree. `state` is [[Fate.word]], `verdict` the same in a few words, and `remove` the command that removes it, unless
+/// something would be lost. `only_here` counts the commits that are nowhere else. What git did not say is `None`.
+@derive(std.Json)
+pub struct WorktreeRow {
+    path: str, repository: str, branch: Option<str>, state: str, verdict: str
+    uncommitted: Option<u64>, only_here: Option<u64>, ignored: Vec<str>, locked: Option<str>
+    idle_days: u64, disk: u64, frees: u64, remove: Option<str>
+}
+
+/// `safe_frees` is what comes back without those that hold work.
+@derive(std.Json)
+pub struct Worktrees { origin: Origin, frees: u64, safe_frees: u64, worktrees: Vec<WorktreeRow>, stale: Vec<Stale> }
+
+@derive(std.Json)
+pub struct Overview {
+    origin: Origin
+    /// The directory that the answer is about. `origin.root` is the one that was scanned.
+    path: str
+    disk: u64
+    entries: u64
+    dirs: u64
+    spots: Vec<DirRow>
+    /// Bytes under the root that no row of `spots` covers.
+    elsewhere: u64
+    /// Bytes in use on the filesystem that no file accounts for; 0 unless the root is all of it.
+    unseen: u64
+    /// The same bytes as `disk` by what the folders are for.
+    sorts: Vec<SortRow>
+    junk: Vec<KindRow>
+    /// What `fleam clean` frees with no other options, and for how many days a project has to be idle for that.
+    clean_frees: u64
+    clean_idle_days: u64
+    worktrees: u64
+    worktree_frees: u64
+    files: Vec<FileRow>
+}
+
+@derive(std.Json)
+pub struct Listing {
+    origin: Origin, dir: DirRow, here: u64, dirs: Vec<DirRow>, files: Vec<FileRow>
+    /// How many more there are of each than the answer has room for.
+    more_dirs: u64, more_files: u64
+    /// How many files under [[BIG]] are here. No answer names one of them.
+    small_files: u64
+}
+
+/// `more` is how many there are besides, here and in the answers below.
+@derive(std.Json)
+pub struct Files { origin: Origin, more: u64, files: Vec<FileRow> }
+
+@derive(std.Json)
+pub struct Types { origin: Origin, min_file: u64, more: u64, types: Vec<Type> }
+
+/// An installed program or game; `by` is the store that removes it, and `remove` the command or address that does.
+@derive(std.Json)
+pub struct AppRow { name: str, path: str, disk: u64, game: bool, opened_days: Option<u64>, by: Option<str>, remove: str }
+
+/// `unknown` counts those that are left out because nobody wrote down when they were last opened.
+@derive(std.Json)
+pub struct Apps { origin: Origin, more: u64, unknown: u64, apps: Vec<AppRow> }
+
+/// Files with the same contents, the oldest first; `wasted` is what all but one of them take.
+@derive(std.Json)
+pub struct CopyGroup { wasted: u64, files: Vec<FileRow> }
+
+@derive(std.Json)
+pub struct Copies { origin: Origin, min_file: u64, wasted: u64, more: u64, groups: Vec<CopyGroup> }
+
+/// `frees` is for all of them, also the `more` that have no row.
+@derive(std.Json)
+pub struct JunkList { origin: Origin, frees: u64, more: u64, junk: Vec<JunkRow> }
+
+@derive(std.Json)
+pub struct Grown { origin: Origin, since_seconds: u64, before: u64, now: u64, more: u64, grew: Vec<GrewRow> }
+
+/// How long a project must have been quiet before `clean` takes its build output and packages.
+pub const IDLE_DAYS: u64 = 14u64
+/// Rebuildable directories smaller than this are not worth a row.
+pub const JUNK_MIN: u64 = 1_048_576u64
+
+pub fn days_since(t: Tree, at: u32) -> u64 { (t.scanned() / NS).saturating_sub(at.to_u64()) / DAY }
+
+pub fn path_text(t: Tree, d: u32) -> str { let p = t.path(d); std.text.from_utf8_lossy(p.view_of()) }
+
+pub fn file_text(t: Tree, f: u64) -> str { let p = file_path(t, f); std.text.from_utf8_lossy(p.view_of()) }
+
+/// The path of the file `f`, which is not always text.
+fn file_path(t: Tree, f: u64) -> std.bytes.Bytes {
+    let p = t.path(t.file_dir(f))
+    // The root of a disk already ends with one.
+    if p.byte(p.len() - 1u64) != '/' { p.push_byte('/') }
+    p.push_bytes(t.file_name(f))
+    p
+}
+
+pub fn origin(t: Tree, top: u32, source: Source, now: u64, volume: Volume) -> Origin {
+    let mounts: Vec<str> = []
+    let inside = t.path(top)
+    if inside.byte(inside.len() - 1u64) != '/' { inside.push_byte('/') }
+    // Not every error belongs to a folder, so the count for the whole tree is its own.
+    let closed = t.errors()
+    if top != 0u32 { closed = 0u64; for d in top..t.end(top) { if (t.flags(d) & UNREADABLE) != 0u16 { closed += 1u64 } } }
+    let skips = t.skips()
+    let from: u64 = 0u64
+    while from < skips.len {
+        let to = std.bytes.find_byte(skips, from, skips.len, 0u8)
+        let path = t.path(0u32)
+        if path.byte(path.len() - 1u64) != '/' { path.push_byte('/') }
+        path.push_bytes(skips[from..to])
+        if path.view_of().starts_with(inside.view_of()) { mounts.push(std.text.from_utf8_lossy(path.view_of())) }
+        from = to + 1u64
+    }
+    Origin {
+        root: path_text(t, 0u32),
+        source: match source { .Saved => "saved", .Refreshed => "refreshed", .Measured => "measured" },
+        age_seconds: now.saturating_sub(t.scanned()) / NS,
+        drift: volume.used.to_i64().wrapping_sub(t.in_use().to_i64()),
+        unexplained: t.in_use().saturating_sub(t.used()),
+        volume, unreadable: closed, skipped_mounts: mounts,
+    }
+}
+
+/// Bytes in use on the filesystem that no file under `d` accounts for; 0 unless `d` is all of it.
+pub fn unseen(t: Tree, d: u32) -> u64 { if (t.flags(d) & WHOLE) != 0u16 { t.in_use().saturating_sub(t.disk(d)) } else { 0u64 } }
+
+priv fn known_text(at: Option<u64>, fix: bool) -> Option<str> {
+    let i = at?
+    let text = if fix { KNOWN[i].fix } else { KNOWN[i].what }
+    if text == "" { .None } else { .Some(text.clone()) }
+}
+
+pub fn dir_row(t: Tree, home: [u8], d: u32) -> DirRow {
+    DirRow {
+        path: path_text(t, d),
+        disk: t.disk(d),
+        frees: t.frees(d),
+        entries: t.entries(d).to_u64(),
+        changed_days: if t.newest(d) == 0u32 { .None } else { .Some(days_since(t, t.newest(d))) },
+        unreadable: (t.flags(d) & UNREADABLE) != 0u16,
+        about: known_text(known_dir(t, home, d), false),
+        fix: known_text(known_dir(t, home, d), true),
+    }
+}
+
+/// `named` is what [[models]] answers.
+fn file_row(t: Tree, home: [u8], f: u64, named: Map<u64, str>) -> FileRow {
+    let model: Option<str> = if named.contains(f) { .Some(named.get(f) ?? "") } else { .None }
+    FileRow {
+        path: file_text(t, f),
+        disk: t.file_disk(f),
+        size: t.file_size(f),
+        links: t.file_nlink(f).to_u64(),
+        changed_days: days_since(t, t.file_mtime(f)),
+        about: if model is .Some(name) { model_text(name, false) } else { known_text(known_file(t, home, f), false) },
+        fix: if model is .Some(name) { model_text(name, true) } else { known_text(known_file(t, home, f), true) },
+    }
+}
+
+pub fn junk_row(t: Tree, j: Junk) -> JunkRow {
+    let r = RULES[j.rule.to_u64()]
+    JunkRow {
+        path: path_text(t, j.dir),
+        kind: r.kind.clone(),
+        disk: t.disk(j.dir),
+        frees: t.frees(j.dir),
+        idle_days: j.idle_days(t.scanned()),
+        safe: r.safe,
+        back: r.back.clone(),
+    }
+}
+
+/// How many days nobody has worked in the worktree `w`, which is row `d`.
+pub fn Worktree.idle_days(w: Worktree, t: Tree, d: u32) -> u64 { days_since(t, std.num.max(last_active(t, d), w.worked)) }
+
+pub fn worktree_row(t: Tree, d: u32, w: Worktree) -> WorktreeRow {
+    WorktreeRow {
+        path: w.path.clone(),
+        repository: w.repository.clone(),
+        branch: if w.branch == "" { .None } else { .Some(w.branch.clone()) },
+        state: w.fate.word(),
+        verdict: w.verdict.clone(),
+        uncommitted: w.uncommitted,
+        only_here: w.only_here,
+        ignored: w.ignored.clone(),
+        locked: w.locked.clone(),
+        idle_days: w.idle_days(t, d),
+        disk: t.disk(d),
+        frees: t.frees(d),
+        remove: w.remove(),
+    }
+}
+
+pub fn app_row(t: Tree, a: App) -> AppRow {
+    AppRow {
+        name: a.name.clone(),
+        path: path_text(t, a.dir),
+        disk: a.disk,
+        game: a.game,
+        opened_days: a.idle_days(t.scanned()),
+        by: if a.by == "" { .None } else { .Some(a.by.clone()) },
+        remove: a.remove.clone(),
+    }
+}
+
+/// Whether `clean` takes `j`: one of `kinds` when given, else any safe kind; and quiet for `idle` days.
+pub fn chosen(j: Junk, kinds: Vec<str>, idle: u64, now: u64) -> bool {
+    let r = RULES[j.rule.to_u64()]
+    let named = false
+    for k in kinds { if k == r.kind { named = true } }
+    (named || (kinds.len() == 0u64 && r.safe)) && (j.idle_days(now) ?? idle) >= idle
+}
+
+pub fn by_kind(t: Tree, all: Vec<Junk>) -> Vec<KindRow> {
+    let out: Vec<KindRow> = []
+    for j in all {
+        let r = RULES[j.rule.to_u64()]
+        let known = false
+        for k in out { if k.kind == r.kind { known = true } }
+        if known { continue }
+        let (dirs, back): (Vec<u32>, str) = ([], "")
+        for i in all {
+            let own = RULES[i.rule.to_u64()]
+            if own.kind != r.kind { continue }
+            dirs.push(i.dir)
+            if !back.split("; ").contains(own.back) { back = if back == "" { own.back.clone() } else { "$back; ${own.back}" } }
+        }
+        out.push(KindRow { kind: r.kind.clone(), dirs: dirs.len(), disk: together(t, dirs), frees: freed(t, dirs, []), safe: r.safe, back })
+    }
+    out.sort_by(|a: KindRow, b: KindRow| -> std.Ordering { b.frees.cmp(a.frees) })
+    out
+}
+
+pub fn overview(t: Tree, home: [u8], top: u32, move from: Origin, want: u64) -> Overview needs { std.os.Libc, std.sys.Fs, DiskSys } fails { std.os.Errno } {
+    let rows: Vec<DirRow> = []
+    let s = sorted(t, home)
+    let units: Vec<u32> = []
+    for a in apps(t, home, s) { units.push(a.dir) }
+    // What says how to make it smaller, unless it only holds the games.
+    for p in s.places {
+        let .Dir { dir } = p.0 else { continue }
+        let holds = false
+        for u in units { holds = holds || t.within(u, dir) }
+        if !holds { units.push(dir) }
+    }
+    let most = spots(t, top, units, want)
+    for d in most { rows.push(dir_row(t, home, d)) }
+    let all: Vec<Junk> = []
+    for j in junk(t, top, home, JUNK_MIN)? { if t.disk(j.dir) >= JUNK_MIN || j.is_safe() { all.push(j) } }
+    let take: Vec<u32> = []
+    for j in all { if chosen(j, [], IDLE_DAYS, t.scanned()) { take.push(j.dir) } }
+    let (files, named): (Vec<FileRow>, Map<u64, str>) = ([], models(t))
+    for f in large_files(t, top, want / 2u64, 0u64, 0xFFFF_FFFFu32) { files.push(file_row(t, home, f, named)) }
+    let trees = worktrees(t, top)
+    let sorts: Vec<SortRow> = []
+    let split = if top == 0u32 { s.disk.clone() } else { s.within(t, top) }
+    for i in 0..SORTS { if split[i] > 0u64 { sorts.push(SortRow { sort: Sort.at(i).name(), disk: split[i] }) } }
+    sorts.sort_by(|a: SortRow, b: SortRow| -> std.Ordering { b.disk.cmp(a.disk) })
+    Overview {
+        origin: from,
+        path: path_text(t, top),
+        disk: t.disk(top),
+        entries: t.entries(top).to_u64(),
+        dirs: (t.end(top) - top).to_u64(),
+        sorts,
+        spots: rows,
+        elsewhere: t.disk(top) - together(t, most),
+        unseen: unseen(t, top),
+        junk: by_kind(t, all),
+        clean_frees: freed(t, take, []),
+        clean_idle_days: IDLE_DAYS,
+        worktrees: trees.len(),
+        worktree_frees: freed(t, trees, []),
+        files,
+    }
+}
+
+pub fn listing(t: Tree, home: [u8], top: u32, move from: Origin, want: u64) -> Listing needs { std.sys.Fs } {
+    let kids: Vec<u32> = []
+    let c = top + 1u32
+    while c < t.end(top) { kids.push(c); c = t.end(c) }
+    kids.sort_unstable_by(|a: u32, b: u32| -> std.Ordering { t.disk(b).cmp(t.disk(a)).then(a.cmp(b)) })
+    let more_dirs = kids.len().saturating_sub(want)
+    kids.truncate(want)
+    let dirs: Vec<DirRow> = []
+    for d in kids { dirs.push(dir_row(t, home, d)) }
+    let (at, to) = t.files_in(top)
+    let big: Vec<u64> = []
+    for f in at..to { big.push(f) }
+    big.sort_unstable_by(|a: u64, b: u64| -> std.Ordering { t.file_disk(b).cmp(t.file_disk(a)).then(a.cmp(b)) })
+    let more_files = big.len().saturating_sub(want)
+    big.truncate(want)
+    let (files, named): (Vec<FileRow>, Map<u64, str>) = ([], models(t))
+    for f in big { files.push(file_row(t, home, f, named)) }
+    let small_files = t.direct(top).to_u64().saturating_sub(to - at)
+    Listing { origin: from, dir: dir_row(t, home, top), here: here(t, top), dirs, files, more_dirs, more_files, small_files }
+}
+
+/// The largest `want` files under `top` that nobody changed for `older` days.
+pub fn file_list(t: Tree, home: [u8], top: u32, move from: Origin, older: u64, want: u64) -> Files needs { std.sys.Fs } {
+    // The time of a file can be in the future.
+    let before = if older == 0u64 { 0xFFFF_FFFFu64 } else { (t.scanned() / NS).saturating_sub(older.saturating_mul(DAY)) }
+    let all = large_files(t, top, 0xFFFF_FFFF_FFFF_FFFFu64, 0u64, before.to_u32())
+    let more = all.len().saturating_sub(want)
+    all.truncate(want)
+    let (files, named): (Vec<FileRow>, Map<u64, str>) = ([], models(t))
+    for f in all { files.push(file_row(t, home, f, named)) }
+    Files { origin: from, more, files }
+}
+
+pub fn type_list(t: Tree, top: u32, move from: Origin, want: u64) -> Types {
+    let all = types(t, top)
+    let more = all.len().saturating_sub(want)
+    all.truncate(want)
+    Types { origin: from, min_file: BIG, more, types: all }
+}
+
+/// The largest `want` folders under `top` that a tool can rebuild: only of `kinds` when given, and in projects quiet for `idle` days.
+pub fn junk_list(t: Tree, home: [u8], top: u32, move from: Origin, kinds: Vec<str>, idle: u64, want: u64) -> JunkList
+    needs { std.sys.Fs, std.os.Libc, DiskSys } fails { std.os.Errno }
+{
+    let (rows, dirs): (Vec<JunkRow>, Vec<u32>) = ([], [])
+    for j in junk(t, top, home, JUNK_MIN)? {
+        let r = junk_row(t, j)
+        let wanted = if kinds.len() == 0u64 { t.disk(j.dir) >= JUNK_MIN || r.safe } else { kinds.contains(r.kind) }
+        if !wanted || (r.idle_days ?? idle) < idle { continue }
+        dirs.push(j.dir)
+        rows.push(move r)
+    }
+    let more = rows.len().saturating_sub(want)
+    rows.truncate(want)
+    JunkList { origin: from, frees: freed(t, dirs, []), more, junk: rows }
+}
+
+/// The largest `want` programs and games under `top` that are known to be unopened for `idle` days.
+pub fn app_list(t: Tree, home: [u8], top: u32, move from: Origin, idle: u64, want: u64) -> Apps needs { std.sys.Fs, DiskSys } {
+    let (rows, unknown): (Vec<AppRow>, u64) = ([], 0u64)
+    for a in apps(t, home, sorted(t, home)) {
+        if !t.within(a.dir, top) { continue }
+        let days = a.idle_days(t.scanned())
+        if idle > 0u64 && days is .None { unknown += 1u64 } else if (days ?? 0u64) >= idle { rows.push(app_row(t, a)) }
+    }
+    let more = rows.len().saturating_sub(want)
+    rows.truncate(want)
+    Apps { origin: from, more, unknown, apps: rows }
+}
+
+pub fn copy_list(t: Tree, home: [u8], top: u32, move from: Origin, want: u64) -> Copies needs { std.sys.Fs, std.os.Libc, DiskSys } fails { std.os.Errno } {
+    let taken: Vec<u32> = []
+    for j in junk(t, top, home, JUNK_MIN)? { taken.push(j.dir) }
+    let all = copies(t, sorted(t, home), top, taken, true)
+    let l = Copies { origin: from, min_file: COPY_MIN, wasted: 0u64, more: all.len().saturating_sub(want), groups: [] }
+    let named = models(t)
+    for g in all {
+        l.wasted += wasted(t, g)
+        if l.groups.len() == want { continue }
+        let files: Vec<FileRow> = []
+        for f in g { files.push(file_row(t, home, f, named)) }
+        l.groups.push(CopyGroup { wasted: wasted(t, g), files })
+    }
+    l
+}
+
+/// The git worktrees under `top`, the ones that can go first.
+pub fn worktree_list(t: Tree, top: u32, move from: Origin) -> Worktrees
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.os.Libc, std.tasks.Tasks }
+{
+    let trees = worktrees(t, top)
+    let paths: Vec<str> = []
+    for d in trees { paths.push(path_text(t, d)) }
+    let out = std.sync.Channel.new<Worktree>(0u64)
+    let git = find_git()
+    judge_all(git, paths, out)
+    let all: Vec<(u32, Worktree)> = []
+    for _ in trees { if out.try_recv() is .Ok(w) && worktree_at(t, trees, w.path) is .Some(d) { all.push((d, w)) } }
+    std.sync.Channel.release(move out)
+    all.sort_by(|a: (u32, Worktree), b: (u32, Worktree)| -> std.Ordering { a.1.fate.cmp(b.1.fate).then(t.frees(b.0).cmp(t.frees(a.0))) })
+    let (rows, known, safe): (Vec<WorktreeRow>, Vec<str>, Vec<u32>) = ([], repositories(t, top), [])
+    for (d, w) in all {
+        rows.push(worktree_row(t, d, w))
+        known.push(w.repository.clone())
+        if w.fate.is_safe() { safe.push(d) }
+    }
+    Worktrees { origin: from, frees: freed(t, trees, []), safe_frees: freed(t, safe, []), worktrees: rows, stale: stale(git, known) }
+}
+
+/// What grew most in `top`, which is at `path`, since the older tree `was`.
+pub fn grown(t: Tree, top: u32, move from: Origin, was: Tree, path: str, want: u64) -> Grown {
+    let was_top = at_path(was, path) ?? NO_DIR
+    let all = grew(t, top, was, was_top, JUNK_MIN)
+    let more = all.len().saturating_sub(want)
+    all.truncate(want)
+    let rows: Vec<GrewRow> = []
+    for g in all {
+        let frees = match g.hit { .Dir { dir } => t.frees(dir), .File { file } => if t.file_nlink(file) > 1u16 { 0u64 } else { t.file_disk(file) } }
+        rows.push(GrewRow { path: hit_path(t, g.hit), before: g.old, now: t.hit_disk(g.hit), frees })
+    }
+    Grown {
+        origin: from,
+        since_seconds: t.scanned().saturating_sub(was.scanned()) / NS,
+        before: if was_top == NO_DIR { 0u64 } else { was.disk(was_top) },
+        now: t.disk(top),
+        more,
+        grew: rows,
+    }
+}

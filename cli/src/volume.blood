@@ -1,0 +1,194 @@
+/// The filesystem a scan ran on: how large it is and how full.
+namespace fleam
+
+/// `struct statvfs` on 64-bit Linux.
+@repr(C)
+priv struct StatVfs {
+    bsize: u64, frsize: u64, blocks: u64, bfree: u64, bavail: u64,
+    files: u64, ffree: u64, favail: u64, fsid: u64, flag: u64, namemax: u64, spare: [u64; 4],
+}
+
+/// The system calls the standard library does not offer.
+pub shareable extern service DiskSys {
+    @target(os: "linux")
+    fn fstatvfs(fd: i32, mut out: StatVfs) -> i32 fails { std.os.Errno } = "fstatvfs";
+    @target(os: "windows")
+    fn create_file(@ptr path: [u16], access: u32, share: u32, security: u64, create: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
+    @target(os: "windows")
+    fn close(h: u64) -> i32 = "CloseHandle";
+    @target(os: "windows")
+    fn last_error() -> u32 = "GetLastError";
+    @target(os: "windows")
+    fn by_handle(h: u64, class: u32, @ptr mut buf: [u8], len: u32) -> i32 = "GetFileInformationByHandleEx";
+    @target(os: "windows")
+    fn identity(h: u64, @ptr mut info: [u8]) -> i32 = "GetFileInformationByHandle";
+    @target(os: "windows")
+    fn final_path(h: u64, @ptr mut path: [u8], units: u32, how: u32) -> u32 = "GetFinalPathNameByHandleW";
+    @target(os: "windows")
+    fn space(@ptr path: [u16], mut avail: u64, mut total: u64, mut free: u64) -> i32 = "GetDiskFreeSpaceExW";
+    @target(os: "windows")
+    fn control(h: u64, code: u32, @ptr input: [u8], in_len: u32, @ptr mut out: [u8], out_len: u32, mut got: u32, overlapped: u64) -> i32 = "DeviceIoControl";
+    @target(os: "windows")
+    fn attributes(@ptr path: [u16]) -> u32 = "GetFileAttributesW";
+    @target(os: "windows")
+    fn allocated(@ptr path: [u16], mut high: u32) -> u32 = "GetCompressedFileSizeW";
+    /// Starts a read where the `OVERLAPPED` in `place` says.
+    @target(os: "windows")
+    fn read(h: u64, @ptr mut buf: [u8], len: u32, mut got: u32, @ptr mut place: [u8]) -> i32 = "ReadFile";
+    @target(os: "windows")
+    fn finish(h: u64, @ptr mut place: [u8], mut got: u32, wait: i32) -> i32 = "GetOverlappedResult";
+    @target(os: "windows")
+    fn event(security: u64, manual: i32, on: i32, name: u64) -> u64 = "CreateEventW";
+    /// The address of the first `byte` in `buf`, so that of `buf` itself when it starts with one.
+    @target(os: "windows")
+    fn address(@ptr buf: [u8], byte: i32, len: u64) -> u64 = "memchr";
+    @target(os: "windows")
+    fn shell_execute(@ptr mut info: [u8]) -> i32 = "ShellExecuteExW";
+    @target(os: "windows")
+    fn file_operation(@ptr mut what: [u8]) -> i32 = "SHFileOperationW";
+    @target(os: "windows")
+    fn empty_bin(window: u64, @ptr drive: [u16], how: u32) -> i32 = "SHEmptyRecycleBinW";
+    @target(os: "windows")
+    fn drives() -> u32 = "GetLogicalDrives";
+    @target(os: "windows")
+    fn drive_type(@ptr path: [u16]) -> u32 = "GetDriveTypeW";
+    @target(os: "windows")
+    fn wait(h: u64, millis: u32) -> u32 = "WaitForSingleObject";
+    @target(os: "windows")
+    fn exit_code(process: u64, mut code: u32) -> i32 = "GetExitCodeProcess";
+    @target(os: "windows")
+    fn open_key(root: u64, @ptr at: [u16], options: u32, access: u32, mut out: u64) -> i32 = "RegOpenKeyExW";
+    @target(os: "windows")
+    fn next_key(key: u64, index: u32, @ptr mut name: [u8], units: u32) -> i32 = "RegEnumKeyW";
+    @target(os: "windows")
+    fn next_value(
+        key: u64, index: u32, @ptr mut name: [u8], mut units: u32, reserved: u64, kind: u64, @ptr mut data: [u8],
+        mut len: u32,
+    ) -> i32 = "RegEnumValueW";
+    @target(os: "windows")
+    fn value(root: u64, @ptr at: [u16], @ptr name: [u16], kinds: u32, kind: u64, @ptr mut data: [u8], mut len: u32) -> i32 = "RegGetValueW";
+    @target(os: "windows")
+    fn close_key(key: u64) -> i32 = "RegCloseKey";
+}
+
+/// Bytes, as `df` counts them.
+@derive(Copy, std.Json)
+pub struct Volume { total: u64, used: u64, avail: u64 }
+
+/// The device that holds the directory at `path`, and how full it is. A folder that Windows closes to
+/// this user counts as part of its drive.
+pub fn place_of(path: [u8]) -> (u64, Volume) needs { std.os.Libc, DiskSys } fails { std.os.Errno } {
+    if std.os.target() is .Windows {
+        return match identity(path) {
+            .Ok(at) => (at.0, space(path)),
+            .Err(code) => if code == std.os.EACCES && path.len > 2u64 { place_of(path[..2u64])? } else { fail std.os.Errno { code } },
+        }
+    }
+    let dir = std.os.DirFd.open_path_bytes(path, true)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let stx = std.os.zero_statx()
+    dir.statx_self(0x7FFu32, mut stx)?
+    (stx.dev(), volume_of(dir.raw_fd()))
+}
+
+/// The filesystem that holds the open file `fd`; all zeros when the system will not say.
+priv fn volume_of(fd: i32) -> Volume needs { DiskSys } {
+    let v = StatVfs {
+        bsize: 0u64, frsize: 0u64, blocks: 0u64, bfree: 0u64, bavail: 0u64,
+        files: 0u64, ffree: 0u64, favail: 0u64, fsid: 0u64, flag: 0u64, namemax: 0u64, spare: [0u64; 4],
+    }
+    if std.os.linux() {
+        let _ = try { DiskSys.fstatvfs(fd, mut v)? } catch { std.os.Errno { .. } => 0i32 }
+    }
+    Volume { total: v.blocks * v.frsize, used: v.blocks.saturating_sub(v.bfree) * v.frsize, avail: v.bavail * v.frsize }
+}
+
+/// The types of filesystems that are images, which nobody can change.
+const IMAGES: [str; 3] = ["squashfs", "iso9660", "erofs"]
+/// What is mounted here belongs to the system, and is small.
+const OF_SYSTEM: [str; 3] = ["/boot", "/efi", "/snap"]
+
+/// The ones of `mounted` that a person would call disks: whatever is at `/`, and each other filesystem on a device of this computer, at its shortest path.
+fn drives(mounted: Vec<Mount>) -> Vec<Mount> {
+    let out: Vec<Mount> = []
+    for m in mounted {
+        let is_disk = m.whole && m.on.starts_with("/dev/") && !m.on.starts_with("/dev/loop") && !IMAGES.any(|kind: str| -> bool { kind == m.kind })
+            && !OF_SYSTEM.any(|at: str| -> bool { under(m.at, at) })
+        if (is_disk || m.at == "/") && !out.any(|d: Mount| -> bool { d.dev == m.dev }) { out.push(m.clone()) }
+    }
+    out
+}
+
+/// The filesystem in `mounted` that holds `path`; empty when none does.
+fn disk_under(path: str, mounted: Vec<Mount>) -> str {
+    let dev = ""
+    for m in mounted { if under(path, m.at) { dev = m.dev.clone() } }
+    dev
+}
+
+/// The disks of this computer, each with whether `path` is on it: the drives of Windows that are not on a network, or `/` and the other [[drives]].
+pub fn disks(path: str) -> Vec<(str, Volume, bool)> needs { std.sys.Fs, std.os.Libc, DiskSys } {
+    let out: Vec<(str, Volume, bool)> = []
+    if std.os.target() is .Windows {
+        let mask = DiskSys.drives()
+        for i in 0..26u32 {
+            if (mask >> i & 1u32) == 0u32 { continue }
+            let drive = std.bytes.Bytes.new()
+            drive.push_byte('A' + i.to_u8())
+            drive.push_byte(':')
+            let name: Vec<u16> = [('A' + i.to_u8()).to_u16(), 0x3Au16, 0x5Cu16, 0u16]
+            // 2 is removable and 3 is fixed.
+            let kind = DiskSys.drive_type(name.view_of())
+            if kind != 2u32 && kind != 3u32 { continue }
+            let (at, volume) = (std.text.from_utf8_lossy(drive.view_of()), space(drive.view_of()))
+            if volume.total > 0u64 { out.push((at.clone(), volume, path.starts_with(at))) }
+        }
+        return out
+    }
+    let mounted = mounts("self")
+    let own = disk_under(path, mounted)
+    let all: Vec<(str, bool)> = [("/", disk_under("/", mounted) == own)]
+    for m in drives(mounted) { if m.at != "/" { all.push((m.at.clone(), m.dev == own)) } }
+    for (at, here) in all { let _ = try { out.push((at.clone(), place_of(at)?.1, here)) } catch { std.os.Errno { .. } => {} } }
+    out
+}
+
+/// The folder `root` of the filesystem `dev`, seen at `at`. `kind` is the type of the filesystem, and `on` what it is on, such as `/dev/sda1`.
+struct Mount {
+    /// Its number, and that of the mount it is in.
+    id: str, up: str
+    dev: str, root: str, at: str, kind: str, on: str
+    /// Whether that is all of the filesystem, or all of a subvolume of btrfs.
+    whole: bool
+}
+
+/// What the process `pid` sees mounted, the shortest path first; none where there is no `/proc`.
+fn mounts(pid: str) -> Vec<Mount> needs { std.sys.Fs } {
+    let seen: Map<str, Mount> = Map.new()
+    // The last mount at a path hides the ones before it.
+    for m in mounts_in(contents("/proc/$pid/mountinfo").view_of()) { seen.insert(m.at.clone(), m.clone()) }
+    let out = seen.values()
+    out.sort_by(|a: Mount, b: Mount| -> std.Ordering { a.at.len().cmp(b.at.len()).then(a.at.cmp(b.at)) })
+    out
+}
+
+priv fn mounts_in(info: [u8]) -> Vec<Mount> {
+    let out: Vec<Mount> = []
+    let text = std.text.from_utf8_lossy(info)
+    for line in text.lines() {
+        let cols = line.split(" ")
+        // A line can have any number of fields before this mark.
+        let mark: u64 = 6u64
+        while mark < cols.len() && cols[mark] != "-" { mark += 1u64 }
+        if mark + 3u64 >= cols.len() { continue }
+        out.push(Mount {
+            id: cols[0].clone(), up: cols[1].clone(),
+            dev: cols[2].clone(), root: mount_path(cols[3]), at: mount_path(cols[4]), kind: cols[mark + 1u64].clone(), on: cols[mark + 2u64].clone(),
+            whole: cols[3] == "/" || cols[mark + 3u64].split(",").contains("subvol=${cols[3]}"),
+        })
+    }
+    out
+}
+
+/// The kernel writes these four characters as numbers.
+priv fn mount_path(path: str) -> str { path.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\") }

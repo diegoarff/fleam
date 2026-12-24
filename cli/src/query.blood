@@ -1,0 +1,277 @@
+/// Questions about a tree: where the space is, what deleting a set of directories frees, what grew.
+namespace fleam
+
+/// Up to `want` directories under `top`, none inside another, that explain most of its space.
+///
+/// Starts from `top` and keeps replacing the largest directory with its large children, for as
+/// long as those children account for most of it. Any other folder in `units` stays one. Of the
+/// children of `top` itself the largest count, however many there are and whatever they leave.
+fn spots(t: Tree, top: u32, units: Vec<u32>, want: u64) -> Vec<u32> {
+    if want == 0u64 { return [] }
+    let floor = t.disk(top) / want.saturating_mul(4u64)
+    let open: Vec<u32> = [top]
+    let done: Vec<u32> = []
+    while open.len() > 0u64 && open.len() + done.len() < want {
+        let big: u64 = 0u64
+        for i in 0..open.len() { if t.disk(open[i]) > t.disk(open[big]) { big = i } }
+        let d = open[big]
+        open[big] = open[open.len() - 1u64]
+        open.truncate(open.len() - 1u64)
+        let kids: Vec<u32> = []
+        let sum: u64 = 0u64
+        if d == top || !(opaque(t.name(d)) || units.contains(d)) {
+            let c = d + 1u32
+            while c < t.end(d) {
+                if t.disk(c) >= floor { kids.push(c); sum += t.disk(c) }
+                c = t.end(c)
+            }
+        }
+        if d == top {
+            kids.sort_unstable_by(|a: u32, b: u32| -> std.Ordering { t.disk(b).cmp(t.disk(a)).then(a.cmp(b)) })
+            kids.truncate(want)
+            sum = t.disk(d)
+        }
+        if kids.len() == 0u64 || sum < t.disk(d) / 2u64 || open.len() + done.len() + kids.len() > want { done.push(d) } else {
+            for k in kids { open.push(k) }
+        }
+    }
+    for d in open { done.push(d) }
+    done.sort_unstable_by(|a: u32, b: u32| -> std.Ordering { t.disk(b).cmp(t.disk(a)).then(a.cmp(b)) })
+    done
+}
+
+/// Those of `dirs` that lie in no other one of them, in the order of the tree.
+priv fn outermost(t: Tree, dirs: Vec<u32>) -> Vec<u32> {
+    let sorted = dirs.clone()
+    sorted.sort_unstable()
+    let (out, end): (Vec<u32>, u32) = ([], 0u32)
+    for d in sorted { if d >= end { out.push(d); end = t.end(d) } }
+    out
+}
+
+/// Bytes the disk gets back when every directory in `dirs` and every large file in `files` is deleted
+/// together; no file may lie in one of the directories. A file with several names frees its bytes with the last one.
+pub fn freed(t: Tree, dirs: Vec<u32>, files: Vec<u64>) -> u64 {
+    let total: u64 = 0u64
+    let named: Vec<u64> = []
+    for f in files { if t.file_nlink(f) > 1u16 { named.push(f) } else { total += t.file_disk(f) } }
+    // Only directories that free less than they hold can share files.
+    let shared: Vec<u32> = []
+    for d in outermost(t, dirs) { total += t.frees(d); if t.disk(d) != t.frees(d) { shared.push(d) } }
+    if shared.len() + named.len() < 2u64 { return total }
+
+    // For each inode, how many of its names were met, and one past the pick that held the first.
+    let seen: Vec<u16> = std.Vec.filled(t.inodes(), 0u16)
+    let first: Vec<u32> = std.Vec.filled(t.inodes(), 0u32)
+    for n in 0..shared.len() + named.len() {
+        // The rows of its links, and for a file the inode that counts among them.
+        let (from, to, only) = if n < shared.len() { (t.links_in(shared[n]).0, t.links_in(t.end(shared[n]) - 1u32).1, 0u64) } else {
+            let f = named[n - shared.len()]
+            let (from, to) = t.links_in(t.file_dir(f))
+            (from, to, t.file_ino(f))
+        }
+        for l in from..to {
+            let i = t.link(l)
+            let at = i.to_u64()
+            if only != 0u64 && t.inode_ino(i) != only { continue }
+            seen[at] = seen[at].wrapping_add(1u16)
+            if first[at] == 0u32 { first[at] = n.to_u32() + 1u32 } else if first[at] != n.to_u32() + 1u32 && seen[at] == t.inode_nlink(i) {
+                // The last name, and the others were not all in this pick: none frees it alone.
+                total += t.inode_disk(i)
+            }
+            if only != 0u64 { break }
+        }
+    }
+    total
+}
+
+/// What folders hold together: bytes that the disk gets back only when every folder of a group is deleted.
+///
+/// Row `g` is the group of row `up[g]` and the folder `last[g]`. A group comes after the one that it extends, and row 0 is the empty one.
+pub struct Joint { up: Vec<u32>, last: Vec<u32>, disk: Vec<u64> }
+
+/// Finds what the folders `dirs` hold together, except those that lie in another one. [[Joint.freed]] then answers for any of them
+/// without a look at their links.
+pub fn joint(t: Tree, dirs: Vec<u32>) -> Joint {
+    let out = Joint { up: [0u32], last: [NO_DIR], disk: [0u64] }
+    // For each inode, how many of its names were met, and the group of the folders that hold them.
+    let seen: Vec<u16> = Vec.filled(t.inodes(), 0u16)
+    let group: Vec<u32> = Vec.filled(t.inodes(), 0u32)
+    // The last group that extends each group.
+    let next: Vec<u32> = [0u32]
+    for d in outermost(t, dirs) {
+        if t.disk(d) == t.frees(d) { continue }
+        for l in t.links_in(d).0..t.links_in(t.end(d) - 1u32).1 {
+            let i = t.link(l).to_u64()
+            seen[i] = seen[i].wrapping_add(1u16)
+            let g = group[i].to_u64()
+            if out.last[g] != d {
+                if next[g] == 0u32 || out.last[next[g].to_u64()] != d {
+                    next[g] = out.up.len().to_u32()
+                    out.up.push(g.to_u32())
+                    out.last.push(d)
+                    out.disk.push(0u64)
+                    next.push(0u32)
+                }
+                group[i] = next[g]
+                g = next[g].to_u64()
+            }
+            // What one folder holds by itself counts in its [[Tree.frees]].
+            if out.up[g] != 0u32 && seen[i] == t.inode_nlink(i.to_u32()) { out.disk[g] += t.inode_disk(i.to_u32()) }
+        }
+    }
+    out
+}
+
+/// What [[freed]] answers for `dirs`, which are among those that `s` was made for.
+pub fn Joint.freed(s: Joint, t: Tree, dirs: Vec<u32>) -> u64 {
+    let total: u64 = 0u64
+    let sorted = outermost(t, dirs)
+    for d in sorted { total += t.frees(d) }
+    let goes: Vec<bool> = [true]
+    for g in 1..s.up.len() {
+        goes.push(goes[s.up[g].to_u64()] && has<u32>(sorted.view_of(), s.last[g]))
+        if goes[g] { total += s.disk[g] }
+    }
+    total
+}
+
+/// The bytes that `dirs` take together, each file once. None of them may contain another.
+fn together(t: Tree, dirs: Vec<u32>) -> u64 {
+    let total: u64 = 0u64
+    // A folder with a file that another one holds too frees less than it takes.
+    let some: Vec<u32> = []
+    for d in dirs { total += t.disk(d); if t.disk(d) != t.frees(d) { some.push(d) } }
+    if some.len() < 2u64 { return total }
+    // One past the number of the last folder that held a name of each inode.
+    let last: Vec<u32> = Vec.filled(t.inodes(), 0u32)
+    for n in 0..some.len() {
+        let at = n.to_u32() + 1u32
+        for l in t.links_in(some[n]).0..t.links_in(t.end(some[n]) - 1u32).1 {
+            let was = std.mem.replace(mut last[t.link(l).to_u64()], at)
+            if was != 0u32 && was != at { total -= t.inode_disk(t.link(l)) }
+        }
+    }
+    total
+}
+
+/// The bytes of `d` itself and of the files directly in it, each file once.
+fn here(t: Tree, d: u32) -> u64 {
+    let total = t.own(d)
+    let seen: Map<u32, bool> = Map.new()
+    for l in t.links_in(d).0..t.links_in(d).1 { if !seen.contains(t.link(l)) { seen.insert(t.link(l), true); total += t.inode_disk(t.link(l)) } }
+    total
+}
+
+/// Up to `want` large files under `top` with at least `min` bytes, unchanged since `before` seconds, largest first.
+pub fn large_files(t: Tree, top: u32, want: u64, min: u64, before: u32) -> Vec<u64> {
+    let (from, to) = t.files_under(top)
+    let out: Vec<u64> = []
+    for f in from..to { if t.file_disk(f) >= min && t.file_mtime(f) <= before { out.push(f) } }
+    out.sort_unstable_by(|a: u64, b: u64| -> std.Ordering { t.file_disk(b).cmp(t.file_disk(a)).then(a.cmp(b)) })
+    out.truncate(want)
+    out
+}
+
+/// The large files whose names end alike.
+@derive(std.Json)
+pub struct Type { ext: str, files: u64, disk: u64 }
+
+/// The type in a file's name, in lower case: `mp4`, `so` of `libc.so.6`; empty when it has none.
+pub fn ext_of(name: [u8]) -> str {
+    let end = name.len
+    loop {
+        let dot = end
+        while dot > 0u64 && name[dot - 1u64] != '.' { dot -= 1u64 }
+        // Nothing before the dot: a hidden file, not a type.
+        if dot < 2u64 || end - dot > 12u64 { return "" }
+        let letters = false
+        for c in name[dot..end] {
+            let l = lower(c)
+            if l >= 'a' && l <= 'z' { letters = true } else if !(l >= '0' && l <= '9') && l != '_' && l != '-' { return "" }
+        }
+        if letters {
+            let ext = std.bytes.Bytes.new()
+            for c in name[dot..end] { ext.push_byte(lower(c)) }
+            return std.text.from_utf8_lossy(ext.view_of())
+        }
+        end = dot - 1u64
+    }
+}
+
+/// The large files under `top` by type, the type with the most bytes first.
+pub fn types(t: Tree, top: u32) -> Vec<Type> {
+    let out: Vec<Type> = []
+    let at: Map<str, u64> = Map.new()
+    let names: Map<u64, u64> = Map.new()
+    let (from, to) = t.files_under(top)
+    for f in from..to { if t.file_nlink(f) > 1u16 { names.insert(t.file_ino(f), (names.get(t.file_ino(f)) ?? 0u64) + 1u64) } }
+    for f in from..to {
+        let ext = ext_of(t.file_name(f))
+        let i = if at.contains(ext) {
+            at.get(ext) ?? 0u64
+        } else {
+            at.insert(ext.clone(), out.len())
+            out.push(Type { ext, files: 0u64, disk: 0u64 })
+            out.len() - 1u64
+        }
+        out[i].files += 1u64
+        // Each name under `top` of a file with several has its share.
+        out[i].disk += t.file_disk(f) / (if t.file_nlink(f) > 1u16 { names.get(t.file_ino(f)) ?? 1u64 } else { 1u64 })
+    }
+    out.sort_by(|a: Type, b: Type| -> std.Ordering { b.disk.cmp(a.disk) })
+    out
+}
+
+/// A folder or file that takes more than in an earlier tree, and its bytes then: 0 for a new one.
+@derive(Copy)
+pub struct Growth { hit: Hit, old: u64 }
+
+/// What explains how `now` came to differ from `was`, largest growth first: files that are new or larger, and the
+/// deepest folders whose growth no such file explains. Folders that did not open for `was` are left out.
+pub fn grew(now: Tree, top: u32, was: Tree, was_top: u32, min: u64) -> Vec<Growth> {
+    let out: Vec<Growth> = []
+    let stack: Vec<(u32, u32)> = [(top, was_top)]
+    while stack.try_pop() is .Some(pair) {
+        let (d, o) = pair
+        // What is in a folder that did not open then may have been there all the time.
+        if o != NO_DIR && (was.flags(o) & UNREADABLE) != 0u16 { continue }
+        let old = if o == NO_DIR { 0u64 } else { was.disk(o) }
+        let delta = now.disk(d).saturating_sub(old)
+        let below: u64 = 0u64
+        let (dirs, files) = (stack.len(), out.len())
+        if o != NO_DIR && (d == top || !opaque(now.name(d))) {
+            let before = Prior.of(.Some(was), o)
+            let c = d + 1u32
+            while c < now.end(d) {
+                // What is new in there counts even when more than that is gone.
+                if now.disk(c) >= min {
+                    let oc = before.find(now.name(c))
+                    let more = now.disk(c).saturating_sub(if oc == NO_DIR { 0u64 } else { was.disk(oc) })
+                    stack.push((c, oc))
+                    if more >= min { below += more }
+                }
+                c = now.end(c)
+            }
+            let sizes: Map<u64, u64> = Map.new()
+            let (first, last) = was.files_in(o)
+            for f in first..last { sizes.insert(fnv(was.file_name(f)), was.file_disk(f)) }
+            let (from, to) = now.files_in(d)
+            for f in from..to {
+                if now.file_disk(f) < min { continue }
+                let old_f = sizes.get(fnv(now.file_name(f))) ?? 0u64
+                if now.file_disk(f) >= old_f + min { out.push(Growth { hit: .File { file: f }, old: old_f }); below += now.file_disk(f) - old_f }
+            }
+        }
+        // Name this one itself when what is in it leaves a large part of the growth unexplained.
+        if delta >= min && below < delta / 2u64 { stack.truncate(dirs); out.truncate(files); out.push(Growth { hit: .Dir { dir: d }, old }) }
+    }
+    out.sort_unstable_by(|a: Growth, b: Growth| -> std.Ordering { (now.hit_disk(b.hit) - b.old).cmp(now.hit_disk(a.hit) - a.old).then(a.hit.cmp(b.hit)) })
+    out
+}
+
+/// A folder or a large file of a tree.
+@derive(Copy, Eq, Ord)
+pub enum Hit { Dir { dir: u32 }, File { file: u64 } }
+
+pub fn Tree.hit_disk(t: Tree, h: Hit) -> u64 { match h { .Dir { dir } => t.disk(dir), .File { file } => t.file_disk(file) } }

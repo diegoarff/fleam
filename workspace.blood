@@ -1,0 +1,2 @@
+/// `fleam`, the command, and `fleam-window`, the same engine in a window.
+Workspace { members: ["cli", "window", "pkg/abi", "pkg/image", "pkg/verify", "pkg/ui", "pkg/ui/app", "pkg/ui/authority", "pkg/ui/desktop", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/tokens"] }

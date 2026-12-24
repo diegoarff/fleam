@@ -1,0 +1,505 @@
+/// The whole of an NTFS drive from its file table, for a caller that may read the drive itself.
+///
+/// NTFS keeps a record for every file in one table, `$MFT`. Reading that table once gives each name
+/// and size without opening a folder, and covers what a listing cannot show: folders only the system
+/// may open, extra streams, folder indexes and NTFS's own files.
+namespace fleam
+
+/// How much of the table one read takes.
+const PIECE: u64 = 1_048_576u64
+/// Reads that bypass the system's cache start and end on this boundary, in memory and on the drive.
+const PAGE: u64 = 4096u64
+/// `ERROR_IO_PENDING`: the read has started.
+const PENDING: u32 = 997u32
+/// Bytes of the change journal that may describe changes not yet in the table.
+const LAG: u64 = 4_194_304u64
+/// Records of the table that are always the same file.
+const ROOT_RECORD: u32 = 5u32
+const BAD_CLUSTERS: u32 = 8u32
+/// `$Extend`, the folder where NTFS keeps its newer files.
+const EXTEND: u32 = 11u32
+const FIRST_USER: u32 = 16u32
+
+/// Attribute types.
+const TIMES: u32 = 0x10u32
+const ATTRIBUTE_LIST: u32 = 0x20u32
+const FILE_NAME: u32 = 0x30u32
+const DATA: u32 = 0x80u32
+const REPARSE: u32 = 0xC0u32
+const LAST: u32 = 0xFFFF_FFFFu32
+
+/// A stretch of the drive, in bytes.
+@derive(Copy)
+priv struct Run { at: u64, len: u64 }
+
+/// Where the file table lies.
+priv struct Table { runs: Vec<Run>, record: u64, count: u64 }
+
+/// One read of the table: a place on the drive and the number of its first record.
+@derive(Copy)
+priv struct Piece { at: u64, len: u64, first: u32 }
+
+/// A record that needs others to be complete: the file it belongs to, and its bytes in `late`.
+@derive(Copy)
+priv struct Late { file: u32, at: u32, len: u32 }
+
+@derive(Copy)
+priv struct Named { parent: u32, at: u32, len: u32 }
+
+/// What the records of one file say about it.
+priv struct Item {
+    id: u64, folder: bool, split: bool, attrs: u32, tag: u32,
+    size: u64, disk: u64, mtime: u64, ctime: u64, born: u64,
+    names: Vec<Named>, text: std.bytes.Bytes,
+}
+
+/// What one worker read. Rows name a folder by its record number until [[settle_folders]].
+priv struct Part { out: Found, late: Vec<Late>, late_bytes: std.bytes.Bytes, indexes: u64, item: Item }
+
+priv fn Item.new() -> Item {
+    Item {
+        id: 0u64, folder: false, split: false, attrs: 0u32, tag: 0u32, size: 0u64, disk: 0u64,
+        mtime: 0u64, ctime: 0u64, born: 0u64, names: [], text: std.bytes.Bytes.new(),
+    }
+}
+
+priv fn Item.clear(mut i: Item, id: u64) {
+    i.id = id
+    i.folder = false
+    i.split = false
+    i.attrs = 0u32
+    i.tag = 0u32
+    i.size = 0u64
+    i.disk = 0u64
+    i.mtime = 0u64
+    i.ctime = 0u64
+    i.born = 0u64
+    i.names.clear()
+    i.text.clear()
+}
+
+/// Memory that a read may bypass the cache into, `PAGE`-aligned from `from`, and the event that tells when it has.
+priv struct Buffer { bytes: std.bytes.Bytes, from: u64, done: u64 }
+
+priv fn Buffer.new() -> Buffer needs { DiskSys } {
+    let bytes = std.bytes.Bytes.zeroed(PIECE + PAGE)
+    if !(std.os.target() is .Windows) { return Buffer { bytes, from: 0u64, done: NO_HANDLE } }
+    let at = DiskSys.address(bytes.view_of(), 0i32, 1u64)
+    Buffer { bytes, from: (PAGE - at % PAGE) % PAGE, done: DiskSys.event(0u64, 1i32, 0i32, 0u64) }
+}
+
+/// A drive open for reading; outside Windows, an image of one. All workers read through the same one,
+/// because Windows writes out everything it holds for the drive at the first read after each opening.
+priv linear struct Drive { h: u64, image: Option<std.os.Fd> }
+
+/// Opens the drive that holds `path`; `None` without administrator rights.
+priv fn Drive.open(path: [u8]) -> Option<Drive> needs { std.os.Libc, DiskSys } {
+    if std.os.target() is .Windows {
+        // `GENERIC_READ`. `FILE_FLAG_NO_BUFFERING`, for the table is read once, so caching it only costs;
+        // `FILE_FLAG_OVERLAPPED`, for reads to run side by side.
+        let h = volume_handle(path, 0x8000_0000u32, 0x6000_0000u32)?
+        return .Some(Drive { h, image: .None })
+    }
+    let fd = try { std.os.open_bytes(path, std.os.O_RDONLY, 0u32)? } catch { std.os.Errno { .. } => return .None }
+    .Some(Drive { h: NO_HANDLE, image: .Some(move fd) })
+}
+
+priv fn Drive.close(move d: Drive) needs { std.os.Libc, DiskSys } {
+    let Drive { h, image } = move d
+    if h != NO_HANDLE { shut(h) }
+    if move image is .Some(fd) { std.os.close_quiet(move fd) }
+}
+
+/// Fills `buf` with `len` bytes of the drive at `at`.
+priv fn Drive.read(d: Drive, mut buf: Buffer, at: u64, len: u64) -> bool needs { std.os.Libc, DiskSys } {
+    let into = buf.bytes.slice_mut(buf.from, buf.from + len)
+    if std.os.target() is .Windows {
+        let place = std.bytes.Bytes.zeroed(32u64)
+        place.put_u64_le(16u64, at)
+        place.put_u64_le(24u64, buf.done)
+        let got: u32 = 0u32
+        let where_to = place.slice_mut(0u64, 32u64)
+        if DiskSys.read(d.h, mut into, len.to_u32(), mut got, mut where_to) == 0i32 && DiskSys.last_error() != PENDING { return false }
+        return DiskSys.finish(d.h, mut where_to, mut got, 1i32) != 0i32 && got.to_u64() == len
+    }
+    let .Some(fd) = d.image else { return false }
+    try { fd.pread(mut into, at)? == len } catch { std.os.Errno { .. } => false }
+}
+
+/// Puts back the bytes that NTFS replaced at the end of each sector to detect a torn write.
+priv fn mend(mut b: std.bytes.Bytes, at: u64, len: u64) -> bool {
+    let v = b.view_range(at, at + len)
+    let from = std.bytes.load_u16_le(v, 4u64).to_u64()
+    let count = std.bytes.load_u16_le(v, 6u64).to_u64()
+    if count == 0u64 || (count - 1u64) * 512u64 > len || from + count * 2u64 > 512u64 { return false }
+    let mark = std.bytes.load_u16_le(v, from)
+    for k in 1..count {
+        let tail = at + k * 512u64 - 2u64
+        if std.bytes.load_u16_le(b.view_of(), tail) != mark { return false }
+        b.put_u16_le(tail, std.bytes.load_u16_le(b.view_of(), at + from + k * 2u64))
+    }
+    true
+}
+
+/// A little-endian number of `n` bytes, extended by its sign.
+priv fn signed(b: [u8], at: u64, n: u64) -> i64 {
+    let v: u64 = 0u64
+    for k in 0..n { v |= b[at + k].to_u64() << (k * 8u64) }
+    if n > 0u64 && n < 8u64 && (v >> (n * 8u64 - 1u64)) != 0u64 { v |= 0xFFFF_FFFF_FFFF_FFFFu64 << (n * 8u64) }
+    v.cast_signed()
+}
+
+/// Appends the stretches that hold a non-resident attribute.
+priv fn push_runs(attr: [u8], cluster: u64, mut out: Vec<Run>) {
+    let i = std.bytes.load_u16_le(attr, 0x20u64).to_u64()
+    let at: i64 = 0i64
+    while i < attr.len && attr[i] != 0u8 {
+        let n = (attr[i] & 0xFu8).to_u64()
+        let m = (attr[i] >> 4u8).to_u64()
+        if n > 8u64 || m > 8u64 || i + 1u64 + n + m > attr.len { return }
+        let len = signed(attr, i + 1u64, n)
+        if len < 0i64 { return }
+        at += signed(attr, i + 1u64 + n, m)
+        // Without an offset the stretch is a hole.
+        if m > 0u64 && at >= 0i64 { out.push(Run { at: at.to_u64() * cluster, len: len.to_u64() * cluster }) }
+        i += 1u64 + n + m
+    }
+}
+
+/// Calls `use` with each attribute of a mended record.
+@inline
+priv fn each_attribute(rec: [u8], use: |u32, [u8]|) {
+    let at = std.bytes.load_u16_le(rec, 0x14u64).to_u64()
+    let end = std.num.min(std.bytes.load_u32_le(rec, 0x18u64).to_u64(), rec.len)
+    while at + 24u64 <= end {
+        let kind = std.bytes.load_u32_le(rec, at)
+        let len = std.bytes.load_u32_le(rec, at + 4u64).to_u64()
+        if kind == LAST || len < 24u64 || at + len > end { return }
+        use(kind, rec[at..at + len])
+        at += len
+    }
+}
+
+/// The value of a resident attribute; empty when it lies outside the record.
+priv fn value(attr: [u8]) -> [u8] from { attr } {
+    let from = std.bytes.load_u16_le(attr, 0x14u64).to_u64()
+    let to = from + std.bytes.load_u32_le(attr, 0x10u64).to_u64()
+    if attr[8u64] != 0u8 || to > attr.len { attr[0u64..0u64] } else { attr[from..to] }
+}
+
+/// Finds the file table from the drive's first sector and the table's own record.
+priv fn find_table(d: Drive, mut buf: Buffer) -> Option<Table> needs { std.os.Libc, DiskSys } {
+    if !d.read(mut buf, 0u64, PAGE) { return .None }
+    let b = buf.bytes.view_range(buf.from, buf.from + 512u64)
+    if !b[3u64..11u64].eq(b"NTFS    ") { return .None }
+    let sector = std.bytes.load_u16_le(b, 11u64).to_u64()
+    let per = b[13u64].to_u64()
+    let cluster = sector * (if per > 128u64 { 1u64 << (256u64 - per) } else { per })
+    let size = signed(b, 0x40u64, 1u64)
+    let record = if size < 0i64 { 1u64 << (0i64 - size).to_u64() } else { size.to_u64() * cluster }
+    let start = std.bytes.load_u64_le(b, 0x30u64) * cluster
+    // Smaller clusters could split a record between two places.
+    if cluster < PAGE || record < 512u64 || record > PAGE { return .None }
+
+    let from = buf.from
+    if !d.read(mut buf, start, PAGE) || !mend(mut buf.bytes, from, record) { return .None }
+    let table = Table { runs: [], record, count: 0u64 }
+    let list: Vec<Run> = []
+    let listed = std.bytes.Bytes.new()
+    each_attribute(buf.bytes.view_range(from, from + record)) { kind, attr =>
+        if kind == DATA && attr[9u64] == 0u8 && attr[8u64] != 0u8 {
+            push_runs(attr, cluster, mut table.runs)
+            table.count = std.bytes.load_u64_le(attr, 0x38u64) / record
+        }
+        if kind == ATTRIBUTE_LIST { if attr[8u64] != 0u8 { push_runs(attr, cluster, mut list) } else { listed.push_bytes(value(attr)) } }
+    }
+    for r in list { if r.len <= PIECE && d.read(mut buf, r.at, r.len) { listed.push_bytes(buf.bytes.view_range(from, from + r.len)) } }
+    // A table in many pieces continues in records of its own, which the pieces before them hold.
+    let more: Vec<u64> = []
+    let i: u64 = 0u64
+    while i + 26u64 <= listed.len() {
+        let e = listed.view_range(i, listed.len())
+        let len = std.bytes.load_u16_le(e, 4u64).to_u64()
+        if len < 26u64 { break }
+        let n = std.bytes.load_u64_le(e, 16u64) & TABLE
+        if std.bytes.load_u32_le(e, 0u64) == DATA && n != 0u64 && !more.contains(n) { more.push(n) }
+        i += len
+    }
+    for n in more {
+        let at = place(table, n)?
+        let page = at / PAGE * PAGE
+        let inside = from + at - page
+        if !d.read(mut buf, page, PAGE) || !mend(mut buf.bytes, inside, record) { return .None }
+        each_attribute(buf.bytes.view_range(inside, inside + record)) { kind, attr =>
+            if kind == DATA && attr[9u64] == 0u8 && attr[8u64] != 0u8 { push_runs(attr, cluster, mut table.runs) }
+        }
+    }
+    let held: u64 = 0u64
+    for r in table.runs { held += r.len }
+    if table.count == 0u64 || table.count >= NO_DIR.to_u64() || held < table.count * record { return .None }
+    .Some(table)
+}
+
+/// Where record `n` lies on the drive.
+priv fn place(t: Table, n: u64) -> Option<u64> {
+    let left = n * t.record
+    for r in t.runs {
+        if left < r.len { return .Some(r.at + left) }
+        left -= r.len
+    }
+    .None
+}
+
+priv fn pieces(t: Table) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let first: u64 = 0u64
+    for r in t.runs {
+        let done: u64 = 0u64
+        while done < r.len && first < t.count {
+            let len = std.num.min(PIECE, r.len - done)
+            out.push(Piece { at: r.at + done, len, first: first.to_u32() })
+            done += len
+            first += len / t.record
+        }
+    }
+    out
+}
+
+/// Adds what one record says to `item`.
+priv fn absorb(mut item: Item, rec: [u8]) {
+    if (std.bytes.load_u16_le(rec, 0x16u64) & 2u16) != 0u16 { item.folder = true }
+    each_attribute(rec) { kind, attr =>
+        if attr[8u64] != 0u8 {
+            // Only the first part of an attribute in several records carries its sizes.
+            if attr.len >= 0x40u64 && std.bytes.load_u64_le(attr, 0x10u64) == 0u64 {
+                let packed = (std.bytes.load_u16_le(attr, 0x0Cu64) & 0x80FFu16) != 0u16 && attr.len >= 0x48u64
+                item.disk += std.bytes.load_u64_le(attr, if packed { 0x40u64 } else { 0x28u64 })
+                if kind == DATA && attr[9u64] == 0u8 { item.size = std.bytes.load_u64_le(attr, 0x30u64) }
+            }
+            if kind == ATTRIBUTE_LIST { item.split = true }
+        } else {
+            let v = value(attr)
+            if kind == TIMES && v.len >= 0x24u64 {
+                item.born = from_ticks(std.bytes.load_u64_le(v, 0u64))
+                item.mtime = from_ticks(std.bytes.load_u64_le(v, 8u64))
+                item.ctime = from_ticks(std.bytes.load_u64_le(v, 16u64))
+                item.attrs = std.bytes.load_u32_le(v, 0x20u64)
+            } else if kind == FILE_NAME && v.len >= 0x42u64 {
+                let end = 0x42u64 + v[0x40u64].to_u64() * 2u64
+                // Kind 2 is the short name kept for DOS programs beside the real one.
+                if v[0x41u64] != 2u8 && end <= v.len {
+                    let at = item.text.len()
+                    narrow(v[0x42u64..end], mut item.text)
+                    item.names.push(Named { parent: (std.bytes.load_u64_le(v, 0u64) & TABLE).to_u32(), at: at.to_u32(), len: (item.text.len() - at).to_u32() })
+                }
+            } else if kind == DATA && attr[9u64] == 0u8 { item.size = v.len } else if kind == REPARSE && v.len >= 4u64 {
+                item.tag = std.bytes.load_u32_le(v, 0u64)
+            } else if kind == ATTRIBUTE_LIST { item.split = true }
+        }
+    }
+}
+
+/// Adds the rows of the finished `item` to `p.out`.
+priv fn emit(mut p: Part, now: u64) {
+    let n = (p.item.id & TABLE).to_u32()
+    if n == BAD_CLUSTERS { return }
+    let link = (p.item.attrs & IS_REPARSE) != 0u32 && (p.item.tag & NAMES_ANOTHER) != 0u32
+    if p.item.folder { p.indexes += p.item.disk }
+    if p.item.folder && !link {
+        if p.item.names.len() == 0u64 { return }
+        let name = p.item.names[0u64]
+        let name_at = p.out.names.len().to_u32()
+        if n != ROOT_RECORD { p.out.names.push_bytes(p.item.text.view_range(name.at.to_u64(), (name.at + name.len).to_u64())) }
+        p.out.dirs.push(DirRec {
+            parent: name.parent, name_at, name_len: if n == ROOT_RECORD { 0u16 } else { name.len.to_u16() },
+            flags: if n == ROOT_RECORD { WHOLE } else if n == EXTEND { HIDDEN } else { 0u16 },
+            files: 0u32, newest: 0u32, mtime: p.item.mtime, ctime: p.item.ctime, own: 0u64, ino: p.item.id,
+        })
+        return
+    }
+    let nlink = std.num.min(p.item.names.len(), 0xFFFFu64).to_u16()
+    let seen = Seen {
+        size: if link { 0u64 } else { p.item.size }, sectors: if p.item.folder { 0u64 } else { p.item.disk / 512u64 },
+        mtime: p.item.mtime, born: p.item.born, ino: p.item.id, nlink: std.num.max(nlink, 1u16),
+    }
+    // A file deleted while a program still has it open has no name, but keeps its space.
+    if nlink == 0u16 { if seen.sectors > 0u64 { add_file(mut p.out, now, b"Deleted, still open", seen, EXTEND) }; return }
+    for k in 0..p.item.names.len() {
+        let name = p.item.names[k]
+        add_file(
+            mut p.out, now, p.item.text.view_range(name.at.to_u64(), (name.at + name.len).to_u64()), seen,
+            if n < FIRST_USER { EXTEND } else { name.parent },
+        )
+    }
+}
+
+/// Counts a file toward the folder with record number `parent`. Files of one folder tend to lie
+/// together in the table, so its last sum is usually the one to add to.
+priv fn add_file(mut out: Found, now: u64, name: [u8], seen: Seen, parent: u32) {
+    let n = out.extra.len()
+    let sum = if n > 0u64 && out.extra[n - 1u64].dir == parent { out.extra[n - 1u64] } else {
+        out.extra.push(Extra { dir: parent, files: 0u32, newest: 0u32, flags: 0u16, own: 0u64 })
+        n += 1u64
+        out.extra[n - 1u64]
+    }
+    count_file(mut out, now, name, seen, parent, mut sum)
+    out.extra[n - 1u64] = sum
+}
+
+/// Reads pieces of the table until none are left.
+priv fn read_pieces(d: Drive, t: Table, todo: Vec<Piece>, next: std.sync.Atomic<u64>, now: u64, meter: Meter) -> Part needs { std.os.Libc, DiskSys } {
+    let p = Part { out: Found.new(), late: [], late_bytes: std.bytes.Bytes.new(), indexes: 0u64, item: Item.new() }
+    let buf = Buffer.new()
+    loop {
+        let i = next.fetch_add(1u64, .Relaxed)
+        if i >= todo.len() { break }
+        let piece = todo[i]
+        if !d.read(mut buf, piece.at, piece.len) { p.out.errors += 1u64; continue }
+        for k in 0..piece.len / t.record {
+            let at = buf.from + k * t.record
+            let n = piece.first.to_u64() + k
+            if n >= t.count { break }
+            let v = buf.bytes.view_range(at, at + t.record)
+            // "FILE", in use.
+            if std.bytes.load_u32_le(v, 0u64) != 0x454C_4946u32 || (std.bytes.load_u16_le(v, 0x16u64) & 1u16) == 0u16 { continue }
+            if !mend(mut buf.bytes, at, t.record) { p.out.errors += 1u64; continue }
+            let rec = buf.bytes.view_range(at, at + t.record)
+            let whole = (std.bytes.load_u64_le(rec, 0x20u64) & TABLE).to_u32()
+            if whole == 0u32 {
+                p.item.clear(std.bytes.load_u16_le(rec, 0x10u64).to_u64() << 48u64 | n)
+                absorb(mut p.item, rec)
+                if !p.item.split { emit(mut p, now); continue }
+            }
+            let len = std.num.min(std.bytes.load_u32_le(rec, 0x18u64).to_u64(), t.record)
+            p.late.push(Late { file: if whole == 0u32 { n.to_u32() } else { whole }, at: p.late_bytes.len().to_u32(), len: len.to_u32() })
+            p.late_bytes.push_bytes(rec[..len])
+        }
+        meter.add(mut p.out)
+    }
+    shut(buf.done)
+    p
+}
+
+/// Puts together the files whose attributes take several records.
+priv fn join_late(mut parts: Vec<Part>, now: u64) {
+    let keys: Vec<u64> = []
+    let from: Vec<(u64, u64)> = []
+    for k in 0..parts.len() {
+        for i in 0..parts[k].late.len() {
+            keys.push(parts[k].late[i].file.to_u64() << 32u64 | from.len())
+            from.push((k, i))
+        }
+    }
+    keys.sort_u64()
+    let all = Part { out: Found.new(), late: [], late_bytes: std.bytes.Bytes.new(), indexes: 0u64, item: Item.new() }
+    let i: u64 = 0u64
+    while i < keys.len() {
+        let file = keys[i] >> 32u64
+        all.item.clear(file)
+        let found = false
+        while i < keys.len() && keys[i] >> 32u64 == file {
+            let (k, l) = from[keys[i] & 0xFFFF_FFFFu64]
+            let r = parts[k].late[l]
+            let rec = parts[k].late_bytes.view_range(r.at.to_u64(), (r.at + r.len).to_u64())
+            if (std.bytes.load_u64_le(rec, 0x20u64) & TABLE) == 0u64 {
+                all.item.id = std.bytes.load_u16_le(rec, 0x10u64).to_u64() << 48u64 | file
+                found = true
+            }
+            absorb(mut all.item, rec)
+            i += 1u64
+        }
+        // Without its first record the file is gone, or was made while the table was read.
+        if found { emit(mut all, now) }
+    }
+    parts.push(move all)
+}
+
+@inline
+priv fn row_at(row_of: Vec<u32>, n: u32, hold: u32) -> u32 {
+    let r = if n.to_u64() < row_of.len() { row_of[n.to_u64()] } else { NO_DIR }
+    if r == NO_DIR { hold } else { r }
+}
+
+/// Replaces the record numbers that name folders by the rows of those folders. What belongs to no
+/// known folder goes to `$Extend`.
+priv fn settle_folders(mut found: Vec<Found>, count: u64) -> bool {
+    let row_of: Vec<u32> = Vec.filled(count, NO_DIR)
+    for k in 0..found.len() { for i in 0..found[k].dirs.len() { row_of[found[k].dirs[i].ino & TABLE] = k.to_u32() << DIR_BITS | i.to_u32() } }
+    let hold = row_of[EXTEND.to_u64()]
+    if hold == NO_DIR || row_of[ROOT_RECORD.to_u64()] == NO_DIR { return false }
+
+    // A folder moved while the table was read could sit in its own subtree. Each walk upward ends at
+    // a folder that an earlier walk took to the root, or closes such a loop.
+    found[(hold >> DIR_BITS).to_u64()].dirs[(hold & ROW).to_u64()].parent = ROOT_RECORD
+    let walk: Vec<u32> = Vec.filled(count, 0u32)
+    walk[ROOT_RECORD.to_u64()] = 1u32
+    let mine: u32 = 1u32
+    for k in 0..found.len() {
+        for i in 0..found[k].dirs.len() {
+            mine += 1u32
+            let n = found[k].dirs[i].ino & TABLE
+            while walk[n] == 0u32 {
+                walk[n] = mine
+                let r = row_of[n]
+                let up = found[(r >> DIR_BITS).to_u64()].dirs[(r & ROW).to_u64()].parent.to_u64()
+                if up >= count || row_of[up] == NO_DIR || walk[up] == mine {
+                    up = EXTEND.to_u64()
+                    found[(r >> DIR_BITS).to_u64()].dirs[(r & ROW).to_u64()].parent = EXTEND
+                }
+                n = up
+            }
+        }
+    }
+    for k in 0..found.len() {
+        for i in 0..found[k].dirs.len() {
+            let d = found[k].dirs[i]
+            found[k].dirs[i].parent = if (d.ino & TABLE) == ROOT_RECORD.to_u64() { NO_DIR } else { row_of[d.parent.to_u64()] }
+        }
+        for i in 0..found[k].extra.len() { found[k].extra[i].dir = row_at(row_of, found[k].extra[i].dir, hold) }
+        for i in 0..found[k].files.len() { found[k].files[i].dir = row_at(row_of, found[k].files[i].dir, hold) }
+        for i in 0..found[k].links.len() { found[k].links[i].dir = row_at(row_of, found[k].links[i].dir, hold) }
+    }
+    true
+}
+
+/// Everything on the NTFS drive that holds `path`, or in the drive image at `path` elsewhere;
+/// `None` when the caller may not read the drive, or it holds another filesystem.
+priv fn read_table(path: [u8], workers: u64, now: u64, meter: Meter) -> Option<Vec<Found>> needs { std.os.Libc, std.tasks.Tasks, DiskSys } {
+    let d = Drive.open(path)?
+    let buf = Buffer.new()
+    let table = find_table(d, mut buf)
+    shut(buf.done)
+    let .Some(t) = move table else { Drive.close(move d); return .None }
+    let todo = pieces(t)
+    let next = std.sync.Atomic.new<u64>(0u64)
+    let parts = std.tasks.run_workers<Part>(std.num.min(workers, 16u64)) { _k => read_pieces(d, t, todo, next, now, meter) }
+    Drive.close(move d)
+    join_late(mut parts, now)
+    let found: Vec<Found> = []
+    let indexes: u64 = 0u64
+    while parts.try_pop() is .Some(p) {
+        let Part { out, indexes: some, .. } = move p
+        indexes += some
+        found.push(out)
+    }
+    add_file(
+        mut found[0u64], now, b"Folder indexes",
+        Seen { size: indexes, sectors: indexes / 512u64, mtime: 0u64, born: 0u64, ino: 0u64, nlink: 1u16 }, EXTEND,
+    )
+    if !settle_folders(mut found, t.count) { return .None }
+    .Some(found)
+}
+
+/// The tree of the whole drive that holds `path`, read from its file table.
+fn scan_drive(path: [u8], workers: u64, now: u64, meter: Meter) -> Option<std.bytes.Bytes> needs { std.os.Libc, std.tasks.Tasks, DiskSys } fails { std.os.Errno } {
+    if !(std.os.target() is .Windows) || path.len < 2u64 || path[1u64] != ':' { return .None }
+    let drive = path[..2u64]
+    // NTFS writes to the table a little after it writes to the journal, so a refresh starts further back.
+    let stood = journal(drive, LAG)
+    let .Some(found) = read_table(drive, workers, now, meter) else { return .None }
+    let (dev, volume) = place_of(drive)?
+    let plan = Plan {
+        root: drive, root_fd: -1i32, dev, now, workers, used: volume.used, was: .None, touched: .None, places: [], away: [], relinked: [], outside: [], journal: stood,
+    }
+    .Some(build(Pool.new(), move found, drive, plan, now))
+}

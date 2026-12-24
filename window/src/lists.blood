@@ -1,0 +1,709 @@
+/// What the list in the panel holds, and how the keys move through it. Every list is made of the same rows.
+namespace fleamwindow
+
+/// What a list with columns is sorted by.
+@derive(Copy, Eq)
+enum By { Size, Name, Count, Changed }
+
+/// A part of a list, under a heading.
+@derive(Copy, Eq)
+enum Group {
+    /// What can go: first what tools and apps get again, then what only the user can judge.
+    Back, Yours
+    /// What takes the space where nothing can go.
+    Largest
+    /// What leaves, the hardest to get back first.
+    Risky, Binned, Never, Download, Lately, Mostly, Built, Again
+    /// Files that are listed for their age, size or type.
+    Listed
+    Hits, Deeds, Since, Week, Apps
+    /// The worktrees while git looks at them; then those that nothing would be lost with, those with files that git ignores, and the others; and those that are gone.
+    Worktrees, Harmless, Ignored, Held, Stale
+}
+
+fn Group.rank(g: Group) -> u64 { match g { .Risky => 0u64, .Binned => 1u64, .Never => 2u64, .Download => 3u64, .Lately => 4u64, .Mostly => 5u64, .Built => 6u64, _ => 7u64 } }
+
+/// Another list.
+@derive(Copy, Eq)
+enum List { Trash, Worktrees, Old, Spare, Unused, Grew }
+
+/// What a row is about.
+@derive(Copy, Eq)
+enum Item {
+    Head { group: Group }
+    /// A sentence about that part.
+    Note { group: Group }
+    /// Why the thing above it is worth a second look.
+    Why { hit: fleam.Hit }
+    /// See [[Kind]].
+    Kind { rule: u64 }
+    At { what: What }
+    /// One of [[Rows.types]].
+    Type { at: u64 }
+    More { list: List }
+    /// One of [[Trees.stale]].
+    Stale { at: u64 }
+    /// One of [[State.left]].
+    Left { at: u64 }
+    /// One of [[State.deeds]].
+    Deed { at: u64 }
+}
+
+/// A row, and how many others it is inside.
+@derive(Copy)
+struct Line { item: Item, depth: u32 }
+
+/// The rows of the list in the panel, and where the user is in it.
+struct Rows {
+    /// The types are what some of the lines are about.
+    lines: Vec<Line> = []
+    /// Counts how often they were made.
+    no: u64 = 0u64
+    types: Vec<fleam.Type> = []
+    /// What most of each type is.
+    sorts: Vec<fleam.Sort> = []
+    /// How much of each row in the list of growth is new, by [[key_of]].
+    more: Map<u64, u64> = Map.new()
+    /// What the row that the keys are at is about, and where in the list it is or was.
+    cursor: Option<Item> = .None
+    spot: u64 = 0u64
+    /// Whether the keys are in the list, not on the map.
+    focus: bool = true
+    /// How the lists with columns are sorted, and whether the other way round.
+    by: By = .Size
+    back: bool = false
+    /// The folders open in the tree, and the kinds whose folders are listed.
+    opened: Map<u32, bool> = Map.new()
+    spread: Map<u64, bool> = Map.new()
+    /// Lists only the user's own files that nobody changed for this many days, or apps that nobody opened; only files of this type; only copies.
+    idle: u64 = 0u64
+    ext: Option<str> = .None
+    twins: bool = false
+    /// Lists only files of [[fleam.COPY_MIN]] bytes or more.
+    large: bool = false
+    /// The large files of the type that shines, in the order of the tree.
+    lit: Vec<u64> = []
+    pane: Pane = Pane { room: 400.0, w: 400.0 }
+    /// How far the list is scrolled, in points. It glides there, but for each leap.
+    scroll: f32 = 0.0
+    leap: u64 = 0u64
+    /// One for each list that the user left.
+    stays: Vec<Stay> = []
+    /// Where the pointer has hold of the scrollbar.
+    held: Option<f32> = .None
+}
+
+/// Where the user was in the list of a tab, or in what a search found, while the map showed `dir`.
+@derive(Copy)
+struct Stay { tab: Tab, found: bool, dir: u32, cursor: Option<Item>, pick: Option<fleam.Hit>, focus: bool, scroll: f32 }
+
+/// The size of the list on the screen.
+@derive(Copy)
+struct Pane { room: f32, w: f32, under: f32 = 0.0 }
+
+/// The height of a row, of one in the list of what can go, and of one in a table.
+const ROW: f32 = 42.0
+const TALL: f32 = 50.0
+const FLAT: f32 = 26.0
+/// From this width on, the files are a table.
+const WIDE: f32 = 600.0
+
+/// Whether the list can be sorted, and has headings for its columns.
+fn State.sortable(s: State) -> bool { s.stage is .Choose && !s.searching() && (s.tab is .Tree | .Types | .Apps || (s.tab is .Files && !s.rows.twins)) }
+
+/// Whether each row is one line with columns.
+fn State.is_table(s: State) -> bool { s.sortable() && (s.tab is .Tree | .Types || (s.tab is .Files && s.rows.pane.w >= WIDE)) }
+
+fn State.tall(s: State) -> f32 { if s.is_table() { FLAT } else if s.tab is .Clean && s.stage is .Choose && !s.searching() { TALL } else { ROW } }
+
+/// How much of the first row is above the top of the list: the space over a heading, which the first one does not need.
+fn State.lead(s: State) -> f32 { if s.rows.lines.len() > 0u64 && s.rows.lines[0].item is .Head { .. } { std.num.max(s.tall() - 28.0, 0.0) } else { 0.0 } }
+
+/// How tall all rows are together.
+fn State.length(s: State) -> f32 { s.rows.lines.len().to_f32() * s.tall() - s.lead() + TAIL }
+
+fn State.scroll_to(mut s: State, to: f32) { s.rows.scroll = std.num.clamp(to, 0.0, std.num.max(s.length() - s.rows.pane.room, 0.0)) }
+
+/// Scrolls so that row `i` is in sight; from far away, so that it is near the top.
+fn State.see(mut s: State, i: u64) {
+    let tall = s.tall()
+    let top = i.to_f32() * tall - s.lead()
+    let room = s.rows.pane.room
+    let far = top < s.rows.scroll - room || top > s.rows.scroll + 2.0 * room
+    let end = top + tall + TAIL
+    if far {
+        s.scroll_to(top - 3.0 * tall)
+    } else if top < s.rows.scroll {
+        s.scroll_to(if i == 1u64 { 0.0 } else { top })
+    } else if end > s.rows.scroll + room {
+        // So that the row at the top is whole.
+        s.scroll_to(std.num.min(std.f32.ceil((end - room + s.lead()) / tall) * tall - s.lead(), top))
+    }
+}
+
+/// Notes where the user is in the list, for [[State.resume]].
+fn State.remember(mut s: State) {
+    if s.stage != Stage.Choose { return }
+    let (tab, found, dir) = (s.tab, s.search.on, s.dir)
+    s.rows.stays.retain(|y: Stay| -> bool { y.tab != tab || y.found != found || y.dir != dir })
+    s.rows.stays.push(Stay { tab, found, dir, cursor: s.rows.cursor, pick: s.pick, focus: s.rows.focus, scroll: s.rows.scroll })
+}
+
+/// Goes back to where the user was in this list, and answers whether that was at anything that is still there.
+fn State.resume(mut s: State, t: fleam.Tree) -> bool {
+    for y in s.rows.stays.clone() {
+        if y.tab != s.tab || y.found != s.search.on || y.dir != s.dir { continue }
+        if y.cursor is .Some(item) {
+            // The number of a type or of a deed may stand for another one by now.
+            if item is .Type { .. } | .Deed { .. } | .Stale { .. } { return false }
+            let row: Option<u64> = .None
+            for i in 0..s.rows.lines.len() { if s.rows.lines[i].item == item { row = .Some(i) } }
+            let .Some(i) = row else { return false }
+            s.scroll_to(y.scroll)
+            s.stand_at(i)
+        } else {
+            s.scroll_to(y.scroll)
+        }
+        s.rows.leap += 1u64
+        s.pick = y.pick
+        s.rows.focus = y.focus
+        return s.pick is .Some(_) || s.rows.cursor is .Some(_)
+    }
+    false
+}
+
+/// Lists something else in the same tab, from its start.
+fn State.list_anew(mut s: State, t: fleam.Tree) {
+    s.top()
+    s.relist(t)
+    if s.pick is .Some(h) && s.row_of(h) is .None { s.pick = .None }
+}
+
+/// Whether the keys can stop at a row.
+fn stands(item: Item) -> bool { !(item is .Head { .. } | .Note { .. } | .Why { .. } | .At { what: .Rest { .. } }) }
+
+fn hit_at(item: Item) -> Option<fleam.Hit> { if item is .At { what } { hit_of(what) } else { .None } }
+
+fn State.row_of(s: State, h: fleam.Hit) -> Option<u64> {
+    let item = Item.At { what: what_of(h) }
+    for i in 0..s.rows.lines.len() { if s.rows.lines[i].item == item { return .Some(i) } }
+    .None
+}
+
+/// The first row from `i` on at which the keys can stop, in steps of `by`.
+priv fn State.stop(s: State, i: i64, by: i64) -> Option<u64> {
+    let at = i
+    while at >= 0i64 && at < s.rows.lines.len().to_i64() {
+        if stands(s.rows.lines[at.to_u64()].item) { return .Some(at.to_u64()) }
+        at += by
+    }
+    .None
+}
+
+/// Whether no row above the current one can be stopped at.
+fn State.at_top(s: State) -> bool { s.rows.cursor is .None || s.stop(s.rows.spot.to_i64() - 1i64, -1i64) is .None }
+
+/// Whether nothing is known of what the folder holds: nobody let fleam look, in this scan or an earlier one.
+fn unknown(t: fleam.Tree, dir: u32) -> bool { (t.flags(dir) & fleam.UNREADABLE) != 0u16 && items(t, dir) == 0u64 }
+
+/// How many files and folders are in `dir`, at any depth.
+fn items(t: fleam.Tree, dir: u32) -> u64 { t.entries(dir).saturating_sub(1u32).to_u64() }
+
+fn size_of(t: fleam.Tree, w: What) -> u64 { match w { .Dir { dir } => t.disk(dir), .File { file } => t.file_disk(file), .Rest { disk, .. } => disk } }
+fn count_of(t: fleam.Tree, w: What) -> u64 { match w { .Dir { dir } => items(t, dir), .File { .. } => 0u64, .Rest { count, .. } => count } }
+fn changed_at(t: fleam.Tree, w: What) -> u32 { match w { .Dir { dir } => t.newest(dir), .File { file } => t.file_mtime(file), .Rest { .. } => 0u32 } }
+fn raw_name(t: fleam.Tree, w: What) -> [u8] from { t } { match w { .Dir { dir } | .Rest { dir, .. } => t.name(dir), .File { file } => t.file_name(file) } }
+
+/// The order of two names for people: whatever the case of ASCII letters.
+fn by_name(a: [u8], b: [u8]) -> std.Ordering {
+    let i: u64 = 0u64
+    while i < a.len && i < b.len {
+        let (x, y) = (std.text.ascii_lower(a[i]), std.text.ascii_lower(b[i]))
+        if x != y { return x.cmp(y) }
+        i += 1u64
+    }
+    a.len.cmp(b.len)
+}
+
+priv fn State.order(s: State, t: fleam.Tree, a: What, b: What) -> std.Ordering {
+    // What has no name of its own stays last.
+    if a is .Rest { .. } { return .Greater }
+    if b is .Rest { .. } { return .Less }
+    let (x, y) = if s.rows.back { (b, a) } else { (a, b) }
+    match s.rows.by {
+        .Size => size_of(t, y).cmp(size_of(t, x)),
+        .Name => if a is .Dir { .. } && b is .File { .. } { .Less } else if a is .File { .. } && b is .Dir { .. } {
+            .Greater
+        } else {
+            by_name(raw_name(t, x), raw_name(t, y))
+        },
+        .Count => count_of(t, y).cmp(count_of(t, x)),
+        .Changed => changed_at(t, y).cmp(changed_at(t, x)),
+    }
+}
+
+fn State.push(mut s: State, item: Item, depth: u32) { s.rows.lines.push(Line { item, depth }) }
+
+/// Lists the rows of what the panel shows now. The keys stay with the row they are at. When it is gone they are at none, and go on from where it was.
+fn State.relist(mut s: State, t: fleam.Tree) {
+    s.rows.lines = []
+    s.rows.no += 1u64
+    let types = std.mem.replace(mut s.rows.types, [])
+    if s.stage is .Review {
+        let last: Option<Group> = .None
+        for l in s.items {
+            let group = l.group
+            if last != .Some(group) { s.push(.Head { group }, 0u32); last = .Some(group) }
+            s.push(.At { what: what_of(l.hit) }, 0u32)
+            if group is .Risky { s.push(.Why { hit: l.hit }, 0u32) }
+        }
+    } else if s.stage is .Left {
+        for at in 0..s.left.len() { s.push(.Left { at }, 0u32) }
+    } else if s.searching() {
+        let deeds = s.deeds()
+        let any = false
+        // With a size or an age, the user knows how to ask.
+        let exact = s.search.text.contains(">") || s.search.text.contains("<")
+        for at in 0..deeds.len() {
+            if exact && deeds[at].does is .Query { .. } { continue }
+            if s.search.text != "" && (deeds[at].cap == s.search.text || !is_named(deeds[at].name, s.search.text)) { continue }
+            if !any { any = true; s.push(.Head { group: .Deeds }, 0u32) }
+            s.push(.Deed { at }, 0u32)
+        }
+        if s.search.hits.len() > 0u64 { s.push(.Head { group: .Hits }, 0u32) }
+        for h in s.search.hits { s.push(.At { what: what_of(h) }, 0u32) }
+        if s.search.hits.len() > 0u64 && !s.search.text.contains(">") { s.push(.Note { group: .Hits }, 0u32) }
+    } else {
+        match s.tab {
+            .Clean => s.list_clean(t),
+            .Tree => { s.push(.At { what: .Dir { dir: 0u32 } }, 0u32); s.branch(t, 0u32, 1u32) },
+            .Files => s.list_files(t),
+            .Types => s.list_types(t, types),
+            .Apps => s.list_apps(t),
+            .Growth => s.list_growth(t),
+            .Trash => for h in s.known.thrown { if t.within(place(t, h.hit), s.dir) { s.push(.At { what: what_of(h.hit) }, 0u32) } },
+            .Worktrees => s.list_worktrees(t),
+        }
+    }
+    let .Some(item) = s.rows.cursor else { return }
+    for i in 0..s.rows.lines.len() { if s.rows.lines[i].item == item { s.rows.spot = i; return } }
+    s.rows.cursor = .None
+}
+
+/// How much there is of what `list` lists, in the folder shown.
+fn State.sum(s: State, t: fleam.Tree, list: List) -> Sum {
+    let out = Sum {}
+    match list {
+        .Trash => {
+            let dirs: Vec<u32> = []
+            for j in s.load.trash { if t.within(j.dir, s.dir) { dirs.push(j.dir) } }
+            if dirs.len() > 0u64 { out = Sum { count: s.known.thrown_count, disk: s.known.shared.freed(t, dirs) } }
+        },
+        .Worktrees => {
+            let dirs = s.trees_in(t, .Dir { dir: s.dir })
+            out = Sum { count: dirs.len(), disk: s.known.apart.freed(t, dirs) }
+        },
+        .Old => {
+            let (from, to) = t.files_under(s.dir)
+            for f in s.known.olds { if f >= from && f < to { out.count += 1u64; out.disk += t.file_disk(f) } }
+        },
+        .Spare => if s.copies is .Some(all) { for g in all { if s.shows(t, g) { out.count += g.len() - 1u64; out.disk += fleam.wasted(t, g) } } },
+        .Unused => for a in s.known.apps {
+            if t.within(a.dir, s.dir) && (a.idle_days(t.scanned()) ?? 0u64) >= HALF_YEAR { out.count += 1u64; out.disk += a.disk }
+        },
+        .Grew => for g in s.grown_here(t) { out.count += 1u64; out.disk += g.1 },
+    }
+    out
+}
+
+/// What can go from the folder shown: first what nobody misses and what is in the trash, then what comes back at a price, then what only the user can
+/// judge.
+priv fn State.list_clean(mut s: State, t: fleam.Tree) {
+    if s.known.sorted is .None { return }
+    let safe = s.kind(SAFE) is .Some(_)
+    if safe {
+        s.push(.Kind { rule: SAFE }, 0u32)
+        if s.rows.spread.contains(SAFE) {
+            for i in 0..s.load.kinds.len() { if s.load.kinds[i].is_safe() && s.load.kinds[i].rule != SAFE { s.list_kind(i, 1u32) } }
+        }
+    }
+    let thrown = s.sum(t, .Trash).disk
+    if thrown > 0u64 { s.push(.More { list: .Trash }, 0u32) }
+    let back: Vec<(u64, u64)> = []
+    let rest: Vec<(u64, Item)> = []
+    for i in 0..s.load.kinds.len() {
+        let k = s.load.kinds[i]
+        if k.is_back() { back.push((k.frees, i)) } else if !k.is_safe() { rest.push((k.frees, Item.Kind { rule: k.rule })) }
+    }
+    let lists: [List; 5] = [List.Worktrees, List.Old, List.Spare, List.Unused, List.Grew]
+    for list in lists { let sum = s.sum(t, list); if sum.count > 0u64 && sum.disk > 0u64 { rest.push((sum.disk, Item.More { list })) } }
+    for p in s.known.places {
+        if t.within(place(t, p.0), s.dir) && p.0 != (fleam.Hit.Dir { dir: s.dir }) { rest.push((t.hit_disk(p.0), Item.At { what: what_of(p.0) })) }
+    }
+    s.sum_up(t)
+    s.load.eased = 0u64
+    for j in s.easy(t) { s.load.eased += t.frees(j.dir) }
+    if rest.len() + back.len() + thrown == 0u64 && !safe {
+        let files = fleam.large_files(t, s.dir, 200u64, 0u64, 0xFFFF_FFFFu32)
+        if files.len() > 0u64 { s.push(.Head { group: .Largest }, 0u32) }
+        for file in files { s.push(.At { what: .File { file } }, 0u32) }
+        return
+    }
+    back.sort_by(|a: (u64, u64), b: (u64, u64)| -> std.Ordering { b.0.cmp(a.0) })
+    if back.len() > 0u64 { s.push(.Head { group: .Back }, 0u32) }
+    for r in back { s.list_kind(r.1, 0u32) }
+    rest.sort_by(|a: (u64, Item), b: (u64, Item)| -> std.Ordering { b.0.cmp(a.0) })
+    if rest.len() == 0u64 { return }
+    s.load.yours = s.load.could.saturating_sub(s.load.back + thrown)
+    if rest[0].0 > s.load.yours { s.load.yours = 0u64 }
+    s.push(.Head { group: .Yours }, 0u32)
+    for r in rest { if r.1 is .Kind { rule } && s.kind(rule) is .Some(i) { s.list_kind(i, 0u32) } else { s.push(r.1, 0u32) } }
+}
+
+/// Adds up what comes free when everything goes that is not safe, but for what holds work or what its own program makes smaller.
+priv fn State.sum_up(mut s: State, t: fleam.Tree) {
+    let dirs: Vec<u32> = []
+    for k in s.load.kinds { if k.is_back() { for j in k.rows { dirs.push(j.dir) } } }
+    s.load.back = s.known.shared.freed(t, dirs)
+    for k in s.load.kinds { if !k.is_back() && !k.is_safe() { for j in k.rows { dirs.push(j.dir) } } }
+    for j in s.load.trash { if t.within(j.dir, s.dir) { dirs.push(j.dir) } }
+    let total = s.known.shared.freed(t, dirs) + s.sum(t, .Unused).disk
+    let spare: Map<u64, bool> = Map.new()
+    if s.copies is .Some(all) { for g in all { if s.shows(t, g) { for i in 1..g.len() { spare.insert(g[i], true); total += t.file_disk(g[i]) } } } }
+    let (from, to) = t.files_under(s.dir)
+    // A file with another name elsewhere frees nothing by itself.
+    for f in s.known.olds { if f >= from && f < to && !spare.contains(f) && t.file_nlink(f) < 2u16 { total += t.file_disk(f) } }
+    s.load.could = total
+}
+
+/// The row of a kind, and its folders when they are listed.
+priv fn State.list_kind(mut s: State, i: u64, depth: u32) {
+    let rule = s.load.kinds[i].rule
+    s.push(.Kind { rule }, depth)
+    if s.rows.spread.contains(rule) { for j in s.load.kinds[i].rows.clone() { s.push(.At { what: .Dir { dir: j.dir } }, depth + 1u32) } }
+}
+
+priv fn State.list_files(mut s: State, t: fleam.Tree) {
+    if s.rows.twins {
+        s.compare(t)
+        if s.copies is .Some(all) {
+            for g in all { if s.shows(t, g) { for i in 0..g.len() { s.push(.At { what: .File { file: g[i] } }, if i == 0u64 { 0u32 } else { 1u32 }) } } }
+        }
+        return
+    }
+    let (from, to) = t.files_under(s.dir)
+    let rows: Vec<What> = []
+    let inside = s.in_trash(t, s.dir)
+    for f in from..to {
+        if s.rows.idle > 0u64 && !s.is_old(t, f, s.rows.idle) { continue }
+        if s.rows.large && t.file_disk(f) < fleam.COPY_MIN { continue }
+        if s.filter.legend is .Some(on) && !s.is_of(t, on, f) { continue }
+        if s.rows.ext is .Some(ext) && fleam.ext_of(t.file_name(f)) != ext { continue }
+        // What is in the trash is listed when the user looks there.
+        if !inside && s.in_trash(t, t.file_dir(f)) { continue }
+        rows.push(.File { file: f })
+    }
+    rows.sort_by(|a: What, b: What| -> std.Ordering { s.order(t, a, b) })
+    let some = s.rows.idle > 0u64 || s.rows.large || s.rows.ext is .Some(_) || s.filter.legend is .Some(_)
+    if some && rows.len() > 0u64 { s.push(.Head { group: .Listed }, 0u32) }
+    for what in rows { s.push(.At { what }, 0u32) }
+}
+
+/// The apps in the folder shown. By when they were last opened, the longest ago comes first; those that nobody knows it of are last.
+priv fn State.list_apps(mut s: State, t: fleam.Tree) {
+    let rows: Vec<u64> = []
+    for i in 0..s.known.apps.len() {
+        let a = s.known.apps[i]
+        if t.within(a.dir, s.dir) && (s.rows.idle == 0u64 || (a.idle_days(t.scanned()) ?? 0u64) >= s.rows.idle) { rows.push(i) }
+    }
+    rows.sort_by(|a: u64, b: u64| -> std.Ordering {
+        let (x, y) = if s.rows.back { (b, a) } else { (a, b) }
+        let all = s.known.apps
+        match s.rows.by {
+            .Name => by_name(all[x].name, all[y].name),
+            .Changed => if all[a].opened == 0u64 { .Greater } else if all[b].opened == 0u64 { .Less } else { all[x].opened.cmp(all[y].opened) },
+            _ => all[y].disk.cmp(all[x].disk),
+        }
+    })
+    for i in rows { s.push(.At { what: .Dir { dir: s.known.apps[i].dir } }, 0u32) }
+    if rows.len() > 0u64 && !(std.os.target() is .Windows) { s.push(.Note { group: .Apps }, 0u32) }
+}
+
+priv fn State.list_types(mut s: State, t: fleam.Tree, was: Vec<fleam.Type>) {
+    let rows = fleam.types(t, s.dir)
+    rows.sort_by(|a: fleam.Type, b: fleam.Type| -> std.Ordering {
+        match s.rows.by { .Name => by_name(a.ext, b.ext), .Count => b.files.cmp(a.files), _ => b.disk.cmp(a.disk) }
+    })
+    if s.rows.back { rows.reverse() }
+    s.rows.types = rows
+    s.rows.sorts = s.sorts_of(t)
+    for at in 0..s.rows.types.len() { s.push(.Type { at }, 0u32) }
+    if s.rows.cursor is .Some(.Type { at }) {
+        s.rows.cursor = .None
+        for i in 0..s.rows.types.len() { if s.rows.types[i].ext == was[at].ext { s.rows.cursor = .Some(.Type { at: i }) } }
+    }
+}
+
+/// What takes most of each of [[Rows.types]] in the folder shown.
+priv fn State.sorts_of(s: State, t: fleam.Tree) -> Vec<fleam.Sort> {
+    let at: Map<str, u64> = Map.new()
+    for i in 0..s.rows.types.len() { at.insert(s.rows.types[i].ext.clone(), i) }
+    let sums: Vec<u64> = Vec.filled(s.rows.types.len() * fleam.SORTS, 0u64)
+    let (from, to) = t.files_under(s.dir)
+    for f in from..to {
+        let i = at.get(fleam.ext_of(t.file_name(f))) ?? 0u64
+        sums[i * fleam.SORTS + s.sort_of(t, .File { file: f }).index()] += t.file_disk(f)
+    }
+    let out: Vec<fleam.Sort> = []
+    for i in 0..s.rows.types.len() {
+        let best: u64 = 0u64
+        for k in 1..fleam.SORTS { if sums[i * fleam.SORTS + k] > sums[i * fleam.SORTS + best] { best = k } }
+        out.push(fleam.Sort.at(best))
+    }
+    out
+}
+
+/// What grew in the folder shown since an earlier day, or else what changed in the last week, each with its new bytes.
+/// What is part of an app counts for the app, and so on for each folder that goes as a whole or has a name of its own.
+priv fn State.grown_here(s: State, t: fleam.Tree) -> Vec<(fleam.Hit, u64)> {
+    let out: Vec<(fleam.Hit, u64)> = []
+    if s.known.sorted is .None { return out }
+    if s.known.since > 0u64 {
+        for g in s.known.grew { if t.within(place(t, g.hit), s.dir) { out.push((g.hit, t.hit_disk(g.hit).saturating_sub(g.old))) } }
+    } else {
+        let (from, to) = t.files_under(s.dir)
+        for f in from..to {
+            if fleam.days_since(t, t.file_mtime(f)) < 7u64 && !(s.sort_of(t, .File { file: f }) is .System) && !s.in_trash(t, t.file_dir(f)) {
+                out.push((fleam.Hit.File { file: f }, t.file_disk(f)))
+            }
+        }
+    }
+    let at: Map<u64, u64> = Map.new()
+    let rows: Vec<(fleam.Hit, u64)> = []
+    for g in out {
+        let hit = s.whole_of(t, g.0)
+        if !at.contains(key_of(hit)) { at.insert(key_of(hit), rows.len()); rows.push((hit, 0u64)) }
+        let k = at.get(key_of(hit)) ?? 0u64
+        rows[k] = (hit, rows[k].1 + g.1)
+    }
+    rows
+}
+
+/// The outermost thing around `h` that people know as one, or `h`.
+priv fn State.whole_of(s: State, t: fleam.Tree, h: fleam.Hit) -> fleam.Hit {
+    let whole = h
+    let d = place(t, h)
+    while d != 0u32 && d != s.dir {
+        if s.known.units.contains(d) || t.name(d).eq(b".git") { whole = .Dir { dir: d } }
+        for p in s.known.places { if p.0 == (fleam.Hit.Dir { dir: d }) { whole = p.0 } }
+        d = t.parent(d)
+    }
+    whole
+}
+
+priv fn State.list_growth(mut s: State, t: fleam.Tree) {
+    if s.known.sorted is .None { return }
+    let group: Group = if s.known.since > 0u64 { .Since } else { .Week }
+    let rows = s.grown_here(t)
+    rows.sort_by(|a: (fleam.Hit, u64), b: (fleam.Hit, u64)| -> std.Ordering { b.1.cmp(a.1) })
+    s.rows.more = Map.new()
+    s.push(.Head { group }, 0u32)
+    if group is .Week || rows.len() == 0u64 { s.push(.Note { group }, 0u32) }
+    for r in rows { s.rows.more.insert(key_of(r.0), r.1); s.push(.At { what: what_of(r.0) }, 0u32) }
+}
+
+/// Adds the rows inside `dir` when it is open.
+priv fn State.branch(mut s: State, t: fleam.Tree, dir: u32, depth: u32) {
+    if !s.rows.opened.contains(dir) { return }
+    let kids = inside(t, dir, 0u64)
+    kids.sort_by(|a: (What, u64), b: (What, u64)| -> std.Ordering { s.order(t, a.0, b.0) })
+    for k in kids {
+        s.push(.At { what: k.0 }, depth)
+        if k.0 is .Dir { dir: d } { s.branch(t, d, depth + 1u32) }
+    }
+}
+
+/// Opens `dir` in the tree, and what is in it for as long as one folder holds nearly everything.
+priv fn State.unfold(mut s: State, t: fleam.Tree, dir: u32) {
+    let d = dir
+    loop {
+        s.rows.opened.insert(d, true)
+        let next = fleam.NO_DIR
+        let c = d + 1u32
+        while c < t.end(d) { if t.disk(c) >= whole(t, d) { next = c; break }; c = t.end(c) }
+        if next == fleam.NO_DIR { return }
+        d = next
+    }
+}
+
+/// Opens the folders around `h`.
+fn State.uncover(mut s: State, t: fleam.Tree, h: fleam.Hit) {
+    let d = place(t, h)
+    if h is .Dir { .. } && d != 0u32 { d = t.parent(d) }
+    loop { s.rows.opened.insert(d, true); if d == 0u32 { return }; d = t.parent(d) }
+}
+
+/// Whether the rows under a row are listed.
+fn State.is_open(s: State, item: Item) -> bool {
+    match item { .Kind { rule } => s.rows.spread.contains(rule), .At { what: .Dir { dir } } => s.tab is .Tree && s.rows.opened.contains(dir), _ => false }
+}
+
+/// Whether the list has a heading that offers to select all of it.
+fn State.is_listed(s: State) -> bool { s.rows.lines.len() > 0u64 && s.rows.lines[0].item == (Item.Head { group: .Listed }) }
+
+/// Whether the keys are for the list.
+fn State.rows_have_keys(s: State) -> bool { s.rows.focus && s.rows.lines.len() > 0u64 }
+
+/// Whether the focus ring is at a tab above the list, from where Down goes into the list.
+fn State.at_tabs(s: State) -> bool { s.tabs.contains(s.ring) }
+
+/// After a change on the disk, puts the keys at what came back, or, if they `stood` at a row that is gone, at the one that has its place.
+fn State.regain(mut s: State, t: fleam.Tree, back: Option<str>, stood: bool) {
+    if !s.rows.focus || s.stage != Stage.Choose { return }
+    let row: Option<u64> = .None
+    if back is .Some(path) && hit_by(t, path) is .Some(h) { row = s.row_of(h) }
+    if row is .None && stood && s.rows.cursor is .None {
+        row = s.stop(s.rows.spot.to_i64(), 1i64)
+        if row is .None { row = s.stop(s.rows.lines.len().to_i64() - 1i64, -1i64) }
+    }
+    if row is .Some(i) { s.stand_at(i) }
+}
+
+/// Puts the keys at row `i`, and shows it.
+fn State.stand_at(mut s: State, i: u64) { s.rows.spot = i; s.rows.cursor = .Some(s.rows.lines[i].item); s.see(i) }
+
+/// Goes to row `i`, and to what it is about.
+priv fn State.stand(mut s: State, t: fleam.Tree, i: u64) {
+    s.rows.focus = true
+    s.rows.spot = i
+    s.rows.cursor = .Some(s.rows.lines[i].item)
+    s.pick = hit_at(s.rows.lines[i].item)
+    if s.pick is .Some(h) && s.stage is .Choose { s.show_around(t, h) }
+    s.see(s.rows.spot)
+}
+
+/// Does what row `i` is for: a click on it, or Enter. Only its box marks it.
+fn State.press(mut s: State, t: fleam.Tree, i: u64) {
+    if i >= s.rows.lines.len() || !stands(s.rows.lines[i].item) { return }
+    let item = s.rows.lines[i].item
+    s.stand(t, i)
+    match item {
+        .Kind { rule } => s.on_list(t, .Spread { rule }),
+        .Type { at } => s.on_list(t, .Type { ext: .Some(s.rows.types[at].ext.clone()) }),
+        .More { list } => {
+            s.on_tree(
+                t,
+                match list {
+                    .Trash => .Tab { tab: .Trash },
+                    .Worktrees => .Tab { tab: .Worktrees },
+                    .Grew => .Tab { tab: .Growth },
+                    .Old => .List { tab: .Files, idle: YEAR },
+                    .Spare => .Twins,
+                    .Unused => .List { tab: .Apps, idle: HALF_YEAR },
+                },
+            )
+            s.page = .Some(item)
+            if s.ring == s.list { s.on_list(t, .Move { by: 0i64, mark: false }) }
+        },
+        .Deed { at } => s.perform(t, at),
+        .Stale { at } => if s.trees.stale[at].prune is .Some(does) { s.on_tree(t, .Text { text: does.clone() }) },
+        .At { .. } | .Left { .. } | .Head { .. } | .Note { .. } | .Why { .. } => {},
+    }
+}
+
+/// Whether the panel shows a list that a row of the first one leads to, and that has a title instead of the tabs.
+fn State.is_page(s: State) -> bool { s.stage is .Choose && !s.search.on && (s.page is .Some(_) || s.tab is .Worktrees | .Growth | .Trash) }
+
+/// Goes back from there, to the row that led there.
+fn State.leave(mut s: State, t: fleam.Tree) {
+    let from = s.page
+    s.on_tree(t, .Tab { tab: .Clean })
+    for i in 0..s.rows.lines.len() { if from == .Some(s.rows.lines[i].item) { s.stand(t, i) } }
+}
+
+/// Gives the keys to the list or to the map when the focus ring has come there.
+fn State.land(mut s: State, t: fleam.Tree) {
+    if s.ring == s.chart || s.ring == s.list { s.search.typing = false }
+    if s.ring == s.chart { s.rows.focus = false }
+    if s.ring == s.list && !(s.rows.focus && s.rows.cursor is .Some(_)) { s.on_list(t, .Move { by: 0i64, mark: false }) }
+}
+
+/// The messages about the lists.
+fn State.on_list(mut s: State, t: fleam.Tree, msg: Msg) {
+    match msg {
+        .Press { row } => s.press(t, row),
+        .Flip { .. } => s.on_tree(t, msg),
+        .Sort { by } => { s.rows.back = s.rows.by == by && !s.rows.back; s.rows.by = by; s.relist(t); s.scroll_to(0.0); s.rows.leap += 1u64 },
+        .Toggle { dir } => {
+            if s.rows.opened.contains(dir) { let _ = s.rows.opened.remove(dir); () } else { s.unfold(t, dir) }
+            s.relist(t)
+            s.scroll_to(s.rows.scroll)
+        },
+        .Spread { rule } => {
+            let opens = !s.rows.spread.contains(rule)
+            if opens { s.rows.spread.insert(rule, true) } else { let _ = s.rows.spread.remove(rule); () }
+            s.relist(t)
+            s.scroll_to(s.rows.scroll)
+            // One row under it is enough to show what happened, and the rest would take the button away from the pointer.
+            if opens { s.see(std.num.min(s.rows.spot + 1u64, s.rows.lines.len() - 1u64)) }
+        },
+        .Move { by, mark } => {
+            if s.rows.lines.len() == 0u64 { return }
+            // Without a row, the first step down is to the one at the spot, and the first step up to the one before it.
+            let from = if s.rows.cursor is .None && by > 0i64 { s.rows.spot.to_i64() - 1i64 } else { s.rows.spot.to_i64() }
+            if !s.rows.focus {
+                from = if s.pick is .Some(h) && s.row_of(h) is .Some(i) {
+                    i.to_i64()
+                } else if s.search.on && s.rows.cursor is .Some(_) {
+                    s.rows.spot.to_i64()
+                } else {
+                    -1i64
+                }
+            }
+            let to = std.num.clamp(from + by, 0i64, s.rows.lines.len().to_i64() - 1i64)
+            let step = if by > 0i64 { 1i64 } else { -1i64 }
+            let stop = s.stop(to, step)
+            if stop is .None { stop = s.stop(to, -step) }
+            let .Some(i) = stop else { return }
+            let marks = mark && s.stage is .Choose
+            if marks && from >= 0i64 && s.pick is .Some(h) { s.reach(t, h) }
+            s.stand(t, i)
+            // The map shows where it all is, as it does under the pointer.
+            if s.rows.cursor is .Some(.Kind { rule }) { s.shine = .Kind { rule } }
+            // Moving by keys does not wait for a glide.
+            s.rows.leap += 1u64
+            if marks && s.pick is .Some(h) { s.reach(t, h) }
+        },
+        .Fold | .Unfold => {
+            let .Some(item) = s.rows.cursor else { return }
+            let open = s.is_open(item)
+            if msg is .Unfold && open { s.on_list(t, .Move { by: 1i64, mark: false }); return }
+            if msg is .Fold && !open {
+                // To the row it is inside.
+                let i = s.rows.spot
+                while i > 0u64 && s.rows.lines[i].depth >= s.rows.lines[s.rows.spot].depth { i -= 1u64 }
+                if s.rows.lines[i].depth < s.rows.lines[s.rows.spot].depth { s.stand(t, i); s.rows.leap += 1u64 }
+                return
+            }
+            match item {
+                .Kind { rule } => s.on_list(t, .Spread { rule }),
+                .At { what: .Dir { dir } } => if s.tab is .Tree { s.on_list(t, .Toggle { dir }) },
+                _ => {},
+            }
+        },
+        .Type { ext } => {
+            s.remember()
+            s.search = Search { from: s.search.from }
+            s.page = .None
+            s.rows.ext = ext.clone()
+            s.rows.idle = 0u64
+            s.rows.twins = false
+            s.rows.large = false
+            s.tab = .Files
+            s.pick = .None
+            s.top()
+            s.relist(t)
+        },
+        _ => {},
+    }
+}

@@ -1,0 +1,313 @@
+/// What was found about the tree: what can go, what is large, what is new; and what that says about one thing in it.
+namespace fleamwindow
+
+/// What the window knows about the tree that is shown, besides the tree itself.
+struct Known {
+    junk: Vec<fleam.Junk> = []
+    /// What else tools can make again, but in git worktrees that somebody locked. It is not offered.
+    locked: Vec<fleam.Junk> = []
+    /// What those hold together.
+    shared: fleam.Joint = fleam.Joint { up: [0u32], last: [fleam.NO_DIR], disk: [0u64] }
+    worktrees: Vec<u32> = []
+    /// What those hold together.
+    apart: fleam.Joint = fleam.Joint { up: [0u32], last: [fleam.NO_DIR], disk: [0u64] }
+    /// Folders that go as a whole or stay as a whole.
+    units: Map<u32, bool> = Map.new()
+    sorted: Option<fleam.Sorted> = .None
+    /// Files whose sort is not the one of their folder.
+    odd: Map<u64, u64> = Map.new()
+    /// See [[most_of]].
+    most: Vec<u8> = []
+    /// How the bytes of the whole tree are shared out.
+    all: Shares = Shares {}
+    /// Well-known large places, without those that only hold another one; each with its entry in [[fleam.KNOWN]].
+    places: Vec<(fleam.Hit, u64)> = []
+    grew: Vec<fleam.Growth> = []
+    /// How much of each of them is new, from 0 to 1, by [[key_of]].
+    risen: Map<u64, f32> = Map.new()
+    /// The folders they are, or are in, in the order of the tree, each with what all of them up to there grew by.
+    rise: Vec<(u32, u64)> = []
+    since: u64 = 0u64
+    apps: Vec<fleam.App> = []
+    /// Whether it is known of any of them when it was last opened.
+    opened: bool = false
+    /// Large files of the user's own that nobody changed for a year.
+    olds: Vec<u64> = []
+    /// Disks of virtual computers.
+    disks: Vec<u64> = []
+    /// The large things in the trash, and how many things there are with the small ones.
+    thrown: Vec<fleam.Thrown> = []
+    thrown_count: u64 = 0u64
+    /// The AI models that files with a hash for a name belong to.
+    models: Map<u64, str> = Map.new()
+}
+
+/// Takes in what was found about the tree `t`.
+fn State.found(mut s: State, t: fleam.Tree, move f: Found) {
+    let Found { junk, locked, shared, apart, worktrees, sorted, most, all, apps, grew, since, thrown, thrown_count, models } = move f
+    // The question names an app of the list that ends here.
+    if s.dialog is .Some(.Uninstall { app }) {
+        s.dialog = .None
+        for i in 0..apps.len() { if apps[i].name == s.known.apps[app].name && apps[i].by == s.known.apps[app].by { s.dialog = .Some(.Uninstall { app: i }) } }
+    }
+    s.known = Known { junk, locked, shared, apart, worktrees, most, all, apps, grew, since, thrown, thrown_count, models }
+    for g in s.known.grew {
+        let more = t.hit_disk(g.hit) - g.old
+        s.known.risen.insert(key_of(g.hit), (more.to_f64() / t.hit_disk(g.hit).to_f64()).to_f32())
+        s.known.rise.push((place(t, g.hit), more))
+    }
+    s.known.rise.sort_unstable_by(|a: (u32, u64), b: (u32, u64)| -> std.Ordering { a.0.cmp(b.0) })
+    for i in 1..std.num.max(s.known.rise.len(), 1u64) { s.known.rise[i] = (s.known.rise[i].0, s.known.rise[i].1 + s.known.rise[i - 1u64].1) }
+    for j in s.known.junk { s.known.units.insert(j.dir, true) }
+    for j in s.known.locked { s.known.units.insert(j.dir, true) }
+    for a in s.known.apps { s.known.units.insert(a.dir, true); s.known.opened = s.known.opened || a.opened > 0u64 }
+    s.units_rev += 1u64
+    for o in sorted.odd { s.known.odd.insert(o.0, o.1) }
+    for p in sorted.places {
+        let at = place(t, p.0)
+        // What is mostly made of folders that tools make again, or of apps, is listed as those.
+        let made: u64 = 0u64
+        for j in s.known.junk { if t.within(j.dir, at) { made += t.disk(j.dir) } }
+        for a in s.known.apps { if t.within(a.dir, at) { made += a.disk } }
+        if is_in(t, s.known.units, at) || made > t.hit_disk(p.0) / 5u64 * 4u64 { continue }
+        // Of a folder and the thing that fills it, keep the thing.
+        let around: Option<u64> = .None
+        for i in 0..s.known.places.len() {
+            if t.within(at, place(t, s.known.places[i].0)) && t.hit_disk(p.0) + t.hit_disk(p.0) / 4u64 >= t.hit_disk(s.known.places[i].0) { around = .Some(i) }
+        }
+        if around is .Some(i) { s.known.places[i] = p } else { s.known.places.push(p) }
+    }
+    s.known.sorted = .Some(sorted)
+    for f in 0..t.files {
+        if t.file_disk(f) < fleam.COPY_MIN { continue }
+        if s.is_old(t, f, YEAR) { s.known.olds.push(f) }
+        if fleam.known_file(t, s.home, f) is .Some(i) && fleam.KNOWN[i].sort is .Machines { s.known.disks.push(f) }
+    }
+    let items: Vec<Leaving> = []
+    for l in s.items {
+        if l.junk is .None {
+            items.push(l)
+        } else if l.hit is .Dir { dir } && s.junk_of(dir) is .Some(j) {
+            items.push(Leaving { junk: .Some(j), ..l })
+        }
+    }
+    s.items = items
+    if s.tab is .Worktrees { s.ask_new(t) }
+    s.count(t)
+    s.relist(t)
+    s.rev += 1u64
+}
+
+/// A number for `h` that no other thing in the tree has.
+fn key_of(h: fleam.Hit) -> u64 { match h { .Dir { dir } => dir.to_u64(), .File { file } => file | 0x8000_0000_0000_0000u64 } }
+
+/// What the things in [[Known.grew]] that are in the folders before `d` grew by.
+fn State.grown_before(s: State, d: u32) -> u64 {
+    let i = s.known.rise.view_of().partition_point(|r: (u32, u64)| -> bool { r.0 < d })
+    if i == 0u64 { 0u64 } else { s.known.rise[i - 1u64].1 }
+}
+
+/// What `what` is; a folder is what most of it is.
+fn State.sort_of(s: State, t: fleam.Tree, what: What) -> fleam.Sort {
+    if what is .File { file } && s.known.odd.contains(file) { return fleam.Sort.at(s.known.odd.get(file) ?? 0u64) }
+    let .Some(all) = s.known.sorted else { return .System }
+    if what is .Dir { dir } { fleam.Sort.at(s.known.most[dir.to_u64()].to_u64()) } else { all.sort(dir_of(t, what)) }
+}
+
+/// The name of that. A folder that is for something else by itself says so.
+fn State.sort_name(s: State, t: fleam.Tree, what: What) -> str {
+    let name = s.sort_of(t, what).name()
+    let same = !(what is .Dir { dir }) || s.known.sorted is .None || (s.known.sorted is .Some(all) && all.sort(dir) == s.sort_of(t, what))
+    let b: [u8] = name
+    // Windows and WSL keep their capital.
+    if same {
+        name
+    } else if b[0u64] == 'W' {
+        "Mostly $name"
+    } else {
+        let first: [u8] = [b[0u64] + 32u8]
+        "Mostly ${std.text.from_utf8_lossy(first)}${std.text.from_utf8_lossy(b[1u64..])}"
+    }
+}
+
+/// The rebuildable folder that `dir` is.
+fn State.junk_of(s: State, dir: u32) -> Option<fleam.Junk> {
+    for j in s.known.junk { if j.dir == dir { return .Some(j) } }
+    .None
+}
+
+/// The one of [[Known.locked]] that `dir` is.
+fn State.locked_of(s: State, dir: u32) -> Option<fleam.Junk> {
+    for j in s.known.locked { if j.dir == dir { return .Some(j) } }
+    .None
+}
+
+/// The app that `h` is, or is part of.
+fn State.app_of(s: State, t: fleam.Tree, h: fleam.Hit) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..s.known.apps.len() {
+        if t.within(place(t, h), s.known.apps[i].dir) && (best is .None || (best is .Some(b) && t.within(s.known.apps[i].dir, s.known.apps[b].dir))) {
+            best = .Some(i)
+        }
+    }
+    best
+}
+
+/// Whether `h` is the whole folder of app `i`.
+fn State.is_app(s: State, i: u64, h: fleam.Hit) -> bool { h == (fleam.Hit.Dir { dir: s.known.apps[i].dir }) }
+
+/// Whether an app is in the folder `h`.
+fn State.holds_app(s: State, t: fleam.Tree, h: fleam.Hit) -> bool {
+    let .Dir { dir } = h else { return false }
+    for a in s.known.apps { if a.dir != dir && t.within(a.dir, dir) { return true } }
+    false
+}
+
+/// The thing in the trash that `h` is, or is part of.
+fn State.thrown_of(s: State, t: fleam.Tree, h: fleam.Hit) -> Option<u64> {
+    for i in 0..s.known.thrown.len() { if covers(t, s.known.thrown[i].hit, what_of(h)) { return .Some(i) } }
+    .None
+}
+
+fn State.in_trash(s: State, t: fleam.Tree, d: u32) -> bool {
+    for j in s.load.trash { if t.within(d, j.dir) { return true } }
+    false
+}
+
+/// Whether `h` is the trash, or a part of it that is not one of the things in it.
+fn State.is_trash(s: State, t: fleam.Tree, h: fleam.Hit) -> bool { h is .Dir { dir } && s.in_trash(t, dir) && s.thrown_of(t, h) is .None }
+
+const HALF_YEAR: u64 = 182u64
+
+const YEAR: u64 = 365u64
+
+/// Whether file `f` is the user's own, and nobody changed it for `days`.
+fn State.is_old(s: State, t: fleam.Tree, f: u64, days: u64) -> bool {
+    let d = t.file_dir(f)
+    fleam.days_since(t, t.file_mtime(f)) >= days && s.sort_of(t, .File { file: f }) is .Files | .Projects && !is_in(t, s.known.units, d) && !fleam.is_hidden(t, d, 0u32)
+}
+
+/// What a comparison of every byte says about the files in [[State.copies]], which look the same.
+struct Proof {
+    /// For each file the first one with the same bytes, both by their [[print_name]].
+    first: Map<u64, u64> = Map.new()
+    /// The files that were compared or will be, and how many groups of them are left.
+    asked: Map<u64, bool> = Map.new()
+    left: u64 = 0u64
+}
+
+/// A number for file `f` as it is now. Once it changes, it has another one.
+fn print_name(t: fleam.Tree, f: u64) -> u64 {
+    let p = fleam.file_path(t, f)
+    p.push_str("\n${t.file_size(f)} ${t.file_mtime(f)}")
+    fleam.fnv(p.view_of())
+}
+
+/// Has every byte compared of those copies in the folder shown that nobody compared yet.
+fn State.compare(mut s: State, t: fleam.Tree) {
+    let .Some(all) = s.copies else { return }
+    let groups: Vec<Twins> = []
+    for g in all {
+        if !s.shows(t, g) { continue }
+        let new = false
+        let twins = Twins { names: [], paths: [], size: t.file_size(g[0]) }
+        for f in g {
+            let name = print_name(t, f)
+            new = new || !s.proof.asked.contains(name)
+            twins.names.push(name)
+            twins.paths.push(fleam.file_path(t, f))
+        }
+        if !new { continue }
+        for name in twins.names { s.proof.asked.insert(name, true) }
+        groups.push(twins)
+    }
+    s.proof.left += groups.len()
+    if groups.len() > 0u64 { s.want.push(.Compare { groups }) }
+}
+
+/// Takes files out of the copies that are none, as far as their bytes were compared.
+fn State.settle(mut s: State, t: fleam.Tree) {
+    let .Some(all) = s.copies else { return }
+    let out: Vec<Vec<u64>> = []
+    for g in all {
+        let names: Vec<u64> = []
+        for f in g { names.push(print_name(t, f)) }
+        if names.any(|name: u64| -> bool { !s.proof.first.contains(name) }) { out.push(g.clone()); continue }
+        let left = g.clone()
+        while left.len() > 1u64 {
+            let (same, others): (Vec<u64>, Vec<u64>) = ([], [])
+            let first = s.proof.first.get(print_name(t, left[0])) ?? 0u64
+            for f in left { if (s.proof.first.get(print_name(t, f)) ?? 0u64) == first { same.push(f) } else { others.push(f) } }
+            if same.len() > 1u64 { out.push(same) }
+            left = others
+        }
+    }
+    s.copies = .Some(out)
+}
+
+/// Whether one of the copies `g` is in the folder shown.
+fn State.shows(s: State, t: fleam.Tree, g: Vec<u64>) -> bool {
+    for f in g { if t.within(t.file_dir(f), s.dir) { return true } }
+    false
+}
+
+/// Why `h` cannot leave, or `None`.
+fn State.stays(s: State, t: fleam.Tree, h: fleam.Hit) -> Option<str> {
+    let .Some(all) = s.known.sorted else { return .Some("fleam is still looking at it") }
+    if s.in_trash(t, place(t, h)) { return .Some("it is in the ${bin_name()} already") }
+    fleam.stays(t, s.home, all, h)
+}
+
+/// Why `h` is better left to its own program, which uninstalls it or makes it smaller; or `None`.
+fn State.theirs(s: State, t: fleam.Tree, h: fleam.Hit) -> Option<str> {
+    if s.app_of(t, h) is .Some(i) {
+        let a = s.known.apps[i]
+        return .Some(if s.is_app(i, h) { "${if a.game { "a game" } else { "an app" }} is better uninstalled" } else { "part of ${a.name}, which may not work without it" })
+    }
+    if h is .Dir { dir } {
+        let held: Vec<u64> = []
+        for i in 0..s.known.apps.len() { if t.within(s.known.apps[i].dir, dir) && s.known.apps[i].dir != dir { held.push(i) } }
+        if held.len() == 1u64 { return .Some("${s.known.apps[held[0]].name} is in it, and is better uninstalled") }
+        if held.len() > 1u64 {
+            let name = if held.any(|i: u64| -> bool { !s.known.apps[i].game }) { "apps" } else { "games" }
+            return .Some("${held.len()} $name are in it, such as ${s.known.apps[held[0]].name}, and are better uninstalled")
+        }
+    }
+    // What a tool keeps its own records of, or a folder around it that is.
+    let known = if h is .File { file } { fleam.known_file(t, s.home, file) } else { Option<u64>.None }
+    let d = place(t, h)
+    while known is .None && d != 0u32 { known = fleam.known_dir(t, s.home, d); d = t.parent(d) }
+    if known is .Some(i) && fleam.KNOWN[i].what != "" && fleam.KNOWN[i].fix != "" && fleam.KNOWN[i].sort is .Machines | .Games | .Apps | .Projects {
+        return .Some("${fleam.KNOWN[i].what}. ${sentence(fleam.KNOWN[i].fix)}")
+    }
+    .None
+}
+
+/// Something that leaves and that [[State.risk]] warns of, or `None`: the disk of a virtual computer, or a file whose copies all leave.
+fn State.riskiest(s: State, t: fleam.Tree) -> Option<fleam.Hit> {
+    for f in s.known.disks { if s.goes(t, .File { file: f }) { return .Some(.File { file: f }) } }
+    let .Some(all) = s.copies else { return .None }
+    for g in all { if !g.any(|f: u64| -> bool { !s.goes(t, .File { file: f }) }) { return .Some(.File { file: g[0] }) } }
+    .None
+}
+
+/// What is bad about removing `h`, or `None`.
+fn State.risk(s: State, t: fleam.Tree, h: fleam.Hit) -> Option<str> {
+    if s.loses(t, h) is .Some(why) { return .Some(why) }
+    if h is .Dir { dir } && s.locked_of(dir) is .Some(_) { return .Some("its git worktree is locked, so something may be using it") }
+    for j in s.known.junk { if h == (fleam.Hit.Dir { dir: j.dir }) && lost_with(j) is .Some(lost) { return .Some("you may lose $lost") } }
+    for f in s.known.disks {
+        if !covers(t, h, .File { file: f }) { continue }
+        let what = if fleam.known_file(t, s.home, f) is .Some(i) { fleam.KNOWN[i].what.clone() } else { "" }
+        return .Some(if h is .File { .. } { what } else { "it holds ${shown(t.file_name(f))}, $what" })
+    }
+    if h is .File { file } && s.copies is .Some(all) {
+        for g in all {
+            if !g.contains(file) { continue }
+            let kept = false
+            for f in g { kept = kept || !(f == file || s.goes(t, .File { file: f })) }
+            if !kept { return .Some("no copy of this file will be left") }
+        }
+    }
+    .None
+}

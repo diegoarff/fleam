@@ -1,0 +1,457 @@
+/// Which linked git worktrees can go without losing work.
+///
+/// Git knows what is committed, but the settings of a repository can name programs that git then runs. So fleam asks only what needs none
+/// of them, switches off each one that a setting names, and lets git use no network.
+namespace fleam
+
+/// What would be lost with a worktree, the least first.
+@derive(Copy, Eq, Ord)
+pub enum Fate {
+    /// Nothing: all of it is committed, and another branch, a tag or a remote branch has the commits.
+    Clean
+    /// Nothing, but only its own branch has some of the commits. That branch stays in the repository.
+    Unpushed
+    /// Only files that git ignores, that no tool makes again, and that the main checkout does not have.
+    Ignored
+    /// Nothing, but somebody locked it, and git does not remove it.
+    Locked
+    /// Files that are not committed.
+    Uncommitted
+    /// Commits that are on no branch.
+    Loose
+    /// Something could not be found out.
+    Unknown
+    /// Nobody can tell, for the repository that it belongs to is not there.
+    Gone
+}
+
+/// The name of `f` in the JSON.
+fn Fate.word(f: Fate) -> str {
+    match f {
+        .Clean => "clean", .Unpushed => "unpushed", .Ignored => "ignored-files", .Locked => "locked", .Uncommitted => "uncommitted", .Loose => "no-branch",
+        .Unknown => "unknown", .Gone => "repository-gone",
+    }
+}
+
+/// Whether no work is lost when the worktree goes.
+pub fn Fate.is_safe(f: Fate) -> bool { f is .Clean | .Unpushed }
+
+pub struct Worktree {
+    path: str
+    /// The folder of the repository, and the branch; each can be empty.
+    repository: str = "", branch: str = ""
+    fate: Fate = .Unknown
+    /// The same in a few words.
+    verdict: str = ""
+    /// Files that are not committed, those of them that git does not know, and commits that are nowhere else; `None` when git did not say.
+    uncommitted: Option<u64> = .None, new: u64 = 0u64, only_here: Option<u64> = .None
+    /// Those of the commits that not even its own branch has.
+    loose: u64 = 0u64
+    /// See [[Fate.Ignored]].
+    ignored: Vec<str> = []
+    /// Why it is locked, which can be empty.
+    locked: Option<str> = .None
+    /// When git last moved its branch, in seconds since the epoch, or 0.
+    worked: u32 = 0u32
+}
+
+/// Why something about a worktree is not known.
+priv struct Unsure { why: str }
+
+/// How long git may take for one answer.
+priv const SECONDS: u64 = 15u64
+/// How many worktrees git looks at together.
+priv const AT_ONCE: u64 = 8u64
+
+/// The program, and the variables that it runs with.
+pub struct Git { program: str, env: Vec<str> }
+
+/// Git, or `None` when it is not installed.
+pub fn find_git() -> Option<Git> needs { std.sys.Env, std.sys.Fs } {
+    let program = std.sys.which("git", .BinaryOnly)?
+    let env: Vec<str> = ["LC_ALL=C", "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="]
+    // The other variables of git could lead it to another repository.
+    for v in std.sys.Env.vars() { if v.0 != "" && v.0 != "LC_ALL" && !v.0.contains("=") && !v.0.starts_with("GIT_") { env.push("${v.0}=${v.1}") } }
+    .Some(Git { program, env })
+}
+
+/// The command that removes `w`, or `None` while something would be lost or git would refuse.
+pub fn Worktree.remove(w: Worktree) -> Option<str> {
+    if w.fate.is_safe() { .Some("git -C ${word_of(w.repository)?} worktree remove ${word_of(w.path)?}") } else { .None }
+}
+
+/// `path` as one word of a command, or `None` when it holds something that a command cannot show, for that could name another folder.
+priv fn word_of(path: str) -> Option<str> { if shown(path) == path && !path.contains("\u{FFFD}") { .Some(word(path, "")) } else { .None } }
+
+/// Finds out what would be lost with each of the worktrees at `paths`, and sends each to `out` as soon as it is known, until that is closed.
+pub fn judge_all(git: Option<Git>, paths: Vec<str>, out: std.sync.Channel<Worktree>) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let next = std.sync.Atomic.new<u64>(0u64)
+    std.tasks.parallel_for(std.num.min(paths.len(), AT_ONCE)) { _ =>
+        loop {
+            let i = next.fetch_add(1u64, .Relaxed)
+            if i >= paths.len() { break }
+            if out.send(judge(git, paths[i])) is .Err(_) { break }
+        }
+    }
+}
+
+/// Finds out what would be lost with the worktree at `path`.
+priv fn judge(git: Option<Git>, path: str) -> Worktree needs { std.sys.Fs, std.sys.Process } {
+    let w = Worktree { path: path.clone() }
+    let why = try { w.examine(git)?; "" } catch { Unsure { why } => why }
+    let (files, kept) = (w.uncommitted ?? 0u64, (w.only_here ?? w.loose) - w.loose)
+    // What could not be checked can hold files that nobody counted.
+    if why != "" && files == 0u64 { w.uncommitted = .None }
+    let parts: Vec<str> = []
+    if files > 0u64 { parts.push("${many(files, if w.new == files { "new file" } else { "file" })} not committed") }
+    if w.loose > 0u64 { parts.push("${many(w.loose, "commit")} only here, on no branch") }
+    if kept > 0u64 { parts.push("branch ${w.branch} keeps its ${many(kept, "commit")}") }
+    if w.fate is .Gone {
+        parts.push("its repository is gone or was moved")
+    } else if files > 0u64 || w.loose > 0u64 {
+        w.fate = if files > 0u64 { .Uncommitted } else { .Loose }
+        if why != "" { parts.push("and not all of it could be checked") }
+    } else if why != "" {
+        parts.push("${if kept > 0u64 { "but the rest is not known" } else { "cannot tell" }}, because $why")
+    } else if w.ignored.len() > 0u64 {
+        w.fate = .Ignored
+        // Files first, for somebody may have written those by hand.
+        w.ignored.sort_by(|a: str, b: str| -> std.Ordering { a.ends_with("/").cmp(b.ends_with("/")).then(a.cmp(b)) })
+        let more = w.ignored.len() - 1u64
+        parts.push("${w.ignored[0]}${if more == 0u64 { "" } else { " and ${many(more, "other")}" }}, which git ignores")
+    } else {
+        w.fate = if w.locked is .Some(_) { .Locked } else if kept > 0u64 { .Unpushed } else { .Clean }
+        if kept == 0u64 { parts.push("nothing would be lost") }
+    }
+    if w.locked is .Some(_) { parts.push(if w.fate is .Locked { "but it is locked" } else { "locked" }) }
+    w.verdict = shown(std.text.join(parts, ", "))
+    w
+}
+
+/// Fills in what the files of git and git itself say about `w`, until something stays unknown.
+priv fn Worktree.examine(mut w: Worktree, git: Option<Git>) needs { std.sys.Fs, std.sys.Process } fails { Unsure } {
+    let .Some(own) = own_dir(w.path) else { fail Unsure { why: "its .git file cannot be read" } }
+    if is_foreign(own) { fail Unsure { why: if std.os.target() is .Windows { "git in WSL made it, ask there" } else { "git on Windows made it, ask there" } } }
+    // It is `worktrees/NAME` in the folder of the repository.
+    let common = std.path.parent(std.path.parent(own) ?? "") ?? ""
+    w.repository = if common.ends_with("/.git") { std.path.parent(common) ?? common } else { common.clone() }
+    if is_missing(common) { w.fate = .Gone; return }
+    if is_missing(own) { fail Unsure { why: "its repository does not list it any more" } }
+    let listed = below(own, text_at("$own/gitdir"))
+    if !is_one("${w.path}/.git", listed) {
+        let at = std.path.parent(listed) ?? listed
+        if is_missing(listed) { fail Unsure { why: "it was moved, and git looks for it at $at until you run `git worktree repair` in it" } }
+        fail Unsure { why: "it is a copy of $at, which git does not know" }
+    }
+    let head = text_at("$own/HEAD")
+    if head.starts_with("ref: refs/heads/") && !head.ends_with("/.invalid") { w.branch = head[16u64..].clone() }
+    if !is_missing("$own/locked") { w.locked = .Some(shown(text_at("$own/locked"))) }
+    w.worked = try { (std.sys.Fs.stat("$own/logs/HEAD")?.modified.ns.to_u64() / NS).to_u32() } catch { _ => 0u32 }
+    let .Some(git) = git else { fail Unsure { why: "git is not installed" } }
+
+    let without: Vec<str> = []
+    for name in git_says(git, w.path, [], ["config", "--list", "--name-only", "-z"])?.split("\0") {
+        if !name.starts_with("filter.") { continue }
+        // After the first `=` comes the value, so no other setting can switch this one off.
+        if name.contains("=") { fail Unsure { why: "its settings name a program that fleam does not let git run" } }
+        without.push("$name=${if name.ends_with(".required") { "false" } else { "" }}")
+    }
+
+    let (files, born): (u64, bool) = (0u64, true)
+    // Files that differ from what is committed, but that a filter may turn into the same.
+    let filtered: Vec<str> = []
+    // Ignored files that only the folder around them excuses, each with that folder and a slash.
+    let excused: Vec<(str, str)> = []
+    let status = git_says(
+        git, w.path, without,
+        [
+            "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--no-renames", "-z", "--untracked-files=all", "--ignored=matching",
+            "--ignore-submodules=dirty",
+        ],
+    )?
+    for e in status.split("\0") {
+        if e == "# branch.oid (initial)" {
+            born = false
+        } else if e.starts_with("# branch.head ") {
+            w.branch = if e == "# branch.head (detached)" { "" } else { e[14u64..].clone() }
+        } else if e.starts_with("? ") {
+            files += 1u64
+            w.new += 1u64
+        } else if e.starts_with("! ") {
+            let rel = e[2u64..].clone()
+            let file = try { std.sys.Fs.stat("${w.path}/$rel")?.kind is .File } catch { _ => false }
+            // In the main checkout there may be only a link to this one.
+            if is_same_file("${w.path}/$rel", "${w.repository}/$rel") && !(file && is_one("${w.path}/$rel", "${w.repository}/$rel")) { continue }
+            let made = made_by_tool(w.path, rel, file)
+            if made == 0u64 { w.ignored.push(rel) } else if made < rel.len { excused.push((rel[..made + 1u64].clone(), rel)) }
+        } else if e != "" && !e.starts_with("#") {
+            files += 1u64
+            // `1 .M N... <mode> <mode> <mode> <hash> <hash> name`, where the lengths before the name depend only on the hash.
+            let parts = e.split(" ")
+            if without.len() > 0u64 && e.starts_with("1 .M") && parts.len() > 8u64 {
+                filtered.push(std.text.join(parts.slice(8u64, parts.len()), " "))
+            }
+        }
+    }
+    let (unlike, asked): (u64, u64) = (0u64, 0u64)
+    while asked < filtered.len() {
+        let ask: Vec<str> = ["check-attr", "-z", "filter", "--"]
+        // Windows takes no longer command.
+        let room: u64 = 24_000u64
+        while asked < filtered.len() && (room == 24_000u64 || room > filtered[asked].len()) {
+            room = room.saturating_sub(filtered[asked].len() + 3u64)
+            ask.push(filtered[asked].clone())
+            asked += 1u64
+        }
+        // For each file its name, `filter`, and the name of the filter.
+        let said = git_says(git, w.path, without, ask)?.split("\0")
+        for i in 0..said.len() / 3u64 { if !(said[i * 3u64 + 2u64] == "unspecified" || said[i * 3u64 + 2u64] == "unset") { unlike += 1u64 } }
+    }
+    w.uncommitted = .Some(files - unlike)
+
+    if born { w.loose = loose(git, w.path, [("HEAD", w.branch == ""), ("--glob=refs/worktree", false)])? }
+    // Its own branch is no other place for its commits.
+    let own_only = if born && w.branch != "" { commits(git, w.path, ["HEAD", "--not", "--exclude=${w.branch}"])? } else { 0u64 }
+    w.only_here = .Some(w.loose + own_only)
+
+    // Git says nothing about a file that it was told to overlook, and about what happened in a repository inside this one.
+    let (overlooked, within): (u64, bool) = (0u64, !is_missing("$own/modules"))
+    for e in git_says(git, w.path, without, ["ls-files", "-v", "-s", "-z"])?.split("\0") {
+        // Such as `H 100644 <hash> 0<tab>name`, with `S` or a small letter for what is overlooked.
+        let b: [u8] = e
+        let tab = std.bytes.find_byte(b, 0u64, b.len, '\t')
+        if tab == b.len { continue }
+        // Somebody keeps files of their own in that folder.
+        let i: u64 = 0u64
+        while i < excused.len() {
+            if e[tab + 1u64..].starts_with(excused[i].0) { w.ignored.push(try { excused.swap_remove(i)?.1.clone() } catch { _ => break }) } else { i += 1u64 }
+        }
+        let quiet = b[0u64] == 'S' || (b[0u64] >= 'a' && b[0u64] <= 'z')
+        let inner = b[2u64..].starts_with(b"160000 ")
+        if !quiet && !inner { continue }
+        let at = "${w.path}/${e[tab + 1u64..]}"
+        if inner {
+            within = within || (try { std.sys.Fs.list(at)?.len() > 0u64 } catch { _ => !is_missing(at) })
+        } else if !is_missing(at) || at.contains(NO_TEXT) {
+            overlooked += 1u64
+        }
+    }
+    if within { fail Unsure { why: "it has submodules, and fleam does not look in there" } }
+    // Git keeps there what it took aside for the time of a rebase or a merge, such as changes that are not committed.
+    for name in ["rebase-merge", "rebase-apply", "sequencer", "MERGE_HEAD", "BISECT_LOG"] {
+        if !is_missing("$own/$name") { fail Unsure { why: "git has not finished a rebase, a merge or a bisect in it" } }
+    }
+    if unlike > 0u64 { fail Unsure { why: "${many(unlike, "file")} may differ, and only a filter that fleam does not run can tell" } }
+    if overlooked > 0u64 { fail Unsure { why: "git was told to overlook changes in ${many(overlooked, "file")}" } }
+    // This takes the longest, and work that was found already says enough.
+    if files + w.loose == 0u64 && other_in(w.path)? is .Some(at) { fail Unsure { why: "$at in it is another repository" } }
+}
+
+/// A folder in the one at `path`, and written as from there, that is a repository or a worktree of its own. Git says nothing about one in a
+/// folder that it tracks or ignores.
+priv fn other_in(path: str) -> Option<str> needs { std.sys.Fs } fails { Unsure } {
+    let left: Vec<str> = [path.clone()]
+    while left.try_pop() is .Some(at) {
+        // A build that runs deletes folders all the time.
+        let list = try { std.sys.Fs.list(at)? } catch { e => { if e.kind is .NotFound { continue }; fail Unsure { why: "a folder in it does not open" } } }
+        for e in list {
+            if e.name == ".git" { if at != path { return .Some(at[path.len() + 1u64..].clone()) } } else if e.kind is .Dir { left.push("$at/${e.name}") }
+        }
+    }
+    .None
+}
+
+/// How many commits that the worktrees with these `heads` have are on no branch, no tag and no remote branch. The second part of a head says
+/// whether it is on no branch now. When somebody left a commit without a branch, only the log of the head still names it.
+priv fn loose(git: Git, path: str, heads: Vec<(str, bool)>) -> u64 needs { std.sys.Process } fails { Unsure } {
+    let all: Vec<str> = []
+    for h in heads { all.push(h.0.clone()) }
+    for h in heads {
+        // The latest comes first. A branch has a log of its own, which stays.
+        let (free, reset) = (h.1, false)
+        for line in git_says(git, path, [], ["log", "-g", "--no-show-signature", "--format=%H %gs", h.0.clone(), "--"])?.split("\n") {
+            let words = line.split(" ")
+            let left = if reset { words[0u64].clone() } else { "" }
+            // Such as `<hash> checkout: moving from <hash> to main`. With a new branch for the commit, it is the same hash twice.
+            if words.len() > 4u64 && line[words[0u64].len()..].starts_with(" checkout: moving from ") {
+                free = words[4u64].len() == words[0u64].len()
+                if free && words[4u64] != words[0u64] { all.push(words[4u64].clone()) }
+            }
+            reset = free && line[words[0u64].len()..].starts_with(" reset: moving to ")
+            if left != "" { all.push(left) }
+        }
+    }
+    all.push("--not")
+    commits(git, path, all)?
+}
+
+/// How many commits no branch, no tag and no remote branch has, of those that `which` names. It ends with `--not`, and may leave out a branch after that.
+priv fn commits(git: Git, path: str, which: Vec<str>) -> u64 needs { std.sys.Process } fails { Unsure } {
+    // Git may have deleted a commit that only a log names.
+    let args: Vec<str> = ["rev-list", "--count", "--ignore-missing"]
+    for a in which { args.push(a.clone()) }
+    for a in ["--branches", "--tags", "--remotes", "--"] { args.push(a.clone()) }
+    let count = git_says(git, path, [], args)?
+    try { std.num.parse_u64(count.trim())? } catch { _ => fail Unsure { why: "git did not count its commits" } }
+}
+
+/// What git answers to `args` in the worktree at `path`, with `settings` in place of its own.
+priv fn git_says(git: Git, path: str, settings: Vec<str>, args: Vec<str>) -> str needs { std.sys.Process } fails { Unsure } {
+    let cmd = std.sys.command(git.program)
+    std.sys.timeout(mut cmd, SECONDS * NS)
+    cmd.env = .Some(git.env.clone())
+    let own: Vec<str> = [
+        "-C", path.clone(), "--work-tree=$path", "--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null",
+    ]
+    // A repository from another system can tell git to take `readme` for `README`, and then git does not mention the one that it does not know.
+    if !(std.os.target() is .Windows) { own.push("-c"); own.push("core.ignoreCase=false") }
+    for a in own { std.sys.arg(mut cmd, a) }
+    for s in settings { std.sys.arg(mut cmd, "-c"); std.sys.arg(mut cmd, s) }
+    for a in args { std.sys.arg(mut cmd, a) }
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { kind, .. } => fail Unsure { why: if kind is .TimedOut { "git did not answer within $SECONDS seconds" } else { "git did not start" } },
+    }
+    // Git only warns about it, and leaves out what is in there.
+    if out.stderr.contains("could not open directory") { fail Unsure { why: "a folder in it does not open" } }
+    if out.status is std.sys.Exit.Code { code: 0u8 } { return out.stdout }
+    if out.stderr.contains("dubious ownership") { fail Unsure { why: "it belongs to another user" } }
+    fail Unsure { why: "git could not read it" }
+}
+
+/// The folder of git that the worktree at `path` belongs to, by its `.git` file; `None` when that does not say.
+priv fn own_dir(path: str) -> Option<str> needs { std.sys.Fs } {
+    let link = try { git_link(path)? } catch { std.sys.IoError { .. } => .None }
+    .Some(below(path, std.text.from_utf8_lossy(link?.view_of())))
+}
+
+/// What the small file at `path` says, or nothing. A pipe with that name would never end, so only a regular file is read.
+fn text_at(path: str) -> str needs { std.sys.Fs } {
+    let b = try { std.sys.Fs.read_regular_bounded(path, 1_048_576u64)? } catch { _ => return "" }
+    std.text.from_utf8_lossy(b.view_of()).trim()
+}
+
+/// The path that `to` names in a file in the folder `dir`.
+fn below(dir: str, to: str) -> str { if is_whole(to) { to.clone() } else { std.path.normalize("$dir/$to") } }
+
+/// Whether `path` is one of Windows on Linux, or the other way round.
+priv fn is_foreign(path: str) -> bool {
+    let b: [u8] = path
+    if std.os.target() is .Windows { path.starts_with("/") && !path.starts_with("//") } else { b.len > 1u64 && b[1u64] == ':' }
+}
+
+/// Whether nothing is at `path` for sure.
+priv fn is_missing(path: str) -> bool needs { std.sys.Fs } { !(try { std.sys.Fs.exists(path)? } catch { _ => true }) }
+
+/// Whether something is at `path` for sure.
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { _ => false } }
+
+/// Whether both paths lead to the same thing.
+fn is_one(a: str, b: str) -> bool needs { std.sys.Fs } { a == b || (try { std.sys.Fs.resolve(a)? == std.sys.Fs.resolve(b)? } catch { _ => false }) }
+
+/// Whether two small files hold the same.
+priv fn is_same_file(a: str, b: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.read_regular_bounded(a, 1_048_576u64)?.view_of().eq(std.sys.Fs.read_regular_bounded(b, 1_048_576u64)?.view_of()) } catch { _ => false }
+}
+
+/// Names, and after them ends of names, that only tools and the system give to a file or a folder.
+priv const TOOLS: [str; 8] = [".DS_Store", "Thumbs.db", ".cache", ".codegraph", ".eslintcache", "coverage", "next-env.d.ts", "node_modules"]
+priv const TOOL_ENDS: [str; 3] = [".pyc", ".tsbuildinfo", ".egg-info"]
+
+/// Folders that a build fills, each with a file beside it that says so. For [[RULES]] they are too close to what people make by hand.
+priv const OUTPUTS: [(str, str); 7] = [
+    ("dist", "package.json"), ("build", "package.json"), (".output", "package.json"), ("dist", "pyproject.toml"), ("build", "pyproject.toml"),
+    ("dist", "setup.py"), ("build", "setup.py"),
+]
+
+/// Whether a tool fills the folder at `at`, by its name and by what is beside it or in it.
+priv fn is_output(at: str) -> bool needs { std.sys.Fs } {
+    for r in RULES {
+        if !at.ends_with("/${r.name}") { continue }
+        let proof = match r.place {
+            .Anywhere => return true,
+            .Beside { file } => "${at[..at.len() - r.name.len()]}$file",
+            // A build in its own source folder has the source in it.
+            .Holds { file } => if is_there("$at/CMakeLists.txt") { continue } else { "$at/$file" },
+            _ => continue,
+        }
+        let own = signs(r)
+        if is_there(proof) && (own.len() == 0u64 || own.any(|s: str| -> bool { is_there("$at/$s") })) { return true }
+    }
+    for o in OUTPUTS { if at.ends_with("/${o.0}") && is_there("${at[..at.len() - o.0.len()]}${o.1}") { return true } }
+    false
+}
+
+/// How much of the ignored `rel` in the worktree at `path`, which is a `file` or else a folder or a link to one, names the outermost thing in it
+/// that a tool makes again; 0 when nothing does.
+priv fn made_by_tool(path: str, rel: str, file: bool) -> u64 needs { std.sys.Fs } {
+    let parts = rel.split("/")
+    let end: u64 = 0u64
+    for i in 0..parts.len() {
+        let name: [u8] = parts[i]
+        end += name.len
+        if name.len == 0u64 { continue }
+        for own in TOOLS { if parts[i] == own { return end } }
+        for tail in TOOL_ENDS { if parts[i].ends_with(tail) { return end } }
+        // Somebody may have written a file called `build`.
+        if !(file && i + 1u64 == parts.len()) && is_output("$path/${rel[..end]}") { return end }
+        end += 1u64
+    }
+    0u64
+}
+
+/// Worktrees that git still lists in `repository` though they are gone, and the command that clears them from its list, unless that is not safe.
+@derive(std.Json)
+pub struct Stale { repository: str, paths: Vec<str>, prune: Option<str> }
+
+/// Where to look for what is [[stale]]: the repositories under `top` that have, or had, linked worktrees, and each folder with a `.git` file.
+pub fn repositories(t: Tree, top: u32) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in 0u32..t.end(0u32) { if (t.flags(d) & LINKED) != 0u16 { out.push(path_text(t, d)) } }
+    if !t.has_name(b"worktrees") { return out }
+    for d in std.num.max(top, 1u32)..t.end(top) {
+        let git = t.parent(d)
+        // The folder of git is the repository itself when that has no files of its own.
+        if !t.name(d).eq(b"worktrees") || t.child(git, b"objects") is .None { continue }
+        out.push(path_text(t, if t.name(git).eq(b".git") { t.parent(git) } else { git }))
+    }
+    out
+}
+
+/// Finds those in `repositories`, which may name one twice, and which names worktrees too: one that was moved is not gone, though git
+/// looks for it where it was, and nobody should clear the list while it is in there. Nor while the list is all that leads to a commit.
+pub fn stale(git: Option<Git>, repositories: Vec<str>) -> Vec<Stale> needs { std.sys.Fs, std.sys.Process } {
+    let (out, seen, moved): (Vec<Stale>, Map<str, bool>, Map<str, bool>) = ([], Map.new(), Map.new())
+    for at in repositories {
+        let .Some(own) = own_dir(at) else { continue }
+        if in_trash(at) { continue }
+        seen.insert(at.clone(), true)
+        if !(std.path.parent(own) ?? "").ends_with("/worktrees") { continue }
+        // When the repository was moved as well, only the name is left to go by.
+        if is_missing(own) || !is_one("$at/.git", below(own, text_at("$own/gitdir"))) { moved.insert(std.path.file_name(own) ?? "", true) }
+    }
+    for repository in repositories {
+        if repository == "" || seen.contains(repository) { continue }
+        seen.insert(repository.clone(), true)
+        let all = if is_missing("$repository/.git") { "$repository/worktrees" } else { "$repository/.git/worktrees" }
+        let (paths, heads, clear): (Vec<str>, Vec<(str, bool)>, bool) = ([], [], true)
+        for e in try { std.sys.Fs.list(all)? } catch { _ => [] } {
+            let own = "$all/${e.name}"
+            let to = text_at("$own/gitdir")
+            if to == "" { continue }
+            let at = below(own, to)
+            // A lock is for one on a disk that is not always there.
+            if is_foreign(at) || !is_missing(at) || !is_missing("$own/locked") { continue }
+            if moved.contains(e.name) {
+                clear = false
+            } else {
+                paths.push(std.path.parent(at) ?? at)
+                heads.push(("worktrees/${e.name}/HEAD", !text_at("$own/HEAD").starts_with("ref: ")))
+            }
+        }
+        if paths.len() == 0u64 { continue }
+        clear = clear && git is .Some(git) && (try { loose(git, repository, heads)? == 0u64 } catch { Unsure { .. } => false })
+        let prune: Option<str> = if clear && word_of(repository) is .Some(at) { .Some("git -C $at worktree prune") } else { .None }
+        out.push(Stale { repository: repository.clone(), paths, prune })
+    }
+    out
+}

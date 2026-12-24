@@ -1,0 +1,1272 @@
+/// The panel beside the map: what can go, the lists, what each row says, and at the foot what the picked thing is.
+namespace fleamwindow
+
+/// The height of the foot about the picked thing, of its short form, and of what the review comes to.
+priv const CARD: f32 = 178.0
+/// The height of what the card says about the thing, below its name and above the buttons.
+priv const ABOUT: f32 = 109.0
+priv const STRIP: f32 = 44.0
+priv const OUTCOME: f32 = 66.0
+/// The height of what stands above a list: how much can go, or what a deletion freed; the views of a folder; and which rows are listed.
+priv const HERO: f32 = 82.0
+priv const WON: f32 = 118.0
+priv const VIEWS: f32 = 36.0
+const SIEVE: f32 = 34.0
+
+fn panel(s: State, c: Look, t: fleam.Tree, now: u64, w: f32, h: f32, mut m: Scene, mut v: ui.View<Msg>) {
+    let inner = w - 26.0
+    let tall = h >= 470.0
+    let last = s.stage != Stage.Choose
+    let plain = !last && !s.searching()
+    // In a low panel, all about the picked thing covers the list.
+    let sheet = !last && !tall && s.full && s.pick is .Some(_)
+    // A picture that fits, once there is one: above the card, or beside its words where the list needs the room.
+    let beside = !sheet && h < 760.0
+    let (broad, high): (f32, f32) = if beside { (128.0, ABOUT) } else { (inner - 16.0, if sheet { std.num.min(h - 22.0 - 36.0 - CARD - 16.0, 200.0) } else { 150.0 }) }
+    let print = if !last && (tall || sheet) && high > 40.0 && s.pick is .Some(.File { file }) && has_photo(t.file_name(file)) {
+        let key = key_at(t, file, 2u64)
+        (m.album.get(t, file, key, broad, high, false, 0.0), m.album.size(key))
+    } else {
+        (ui.ImageId.none(), ui.Size { w: 0.0, h: 0.0 })
+    }
+    let view = if print.0.is_none() || beside { 0.0 } else { high + 12.0 }
+    let photo = if beside { print } else { (ui.ImageId.none(), ui.Size { w: 0.0, h: 0.0 }) }
+    // The card has three lines for what it says, and grows with more.
+    let lines = if s.pick is .Some(h) { wrapped(explain(s, t, h).says, c.small, inner - 16.0 - if photo.0.is_none() { 0.0 } else { photo.1.w + 16.0 }).len() } else { 0u64 }
+    let more = lines.saturating_sub(3u64).to_f32() * 18.0
+    // Without anything picked, the list has the room.
+    let foot = if last {
+        if !tall { 40.0 } else if s.stage is .Review && (s.load.frees == 0u64 || s.load.bin == 0u64) { OUTCOME - 22.0 } else { OUTCOME }
+    } else if s.pick is .None {
+        0.0
+    } else if tall {
+        CARD + more + view
+    } else {
+        STRIP
+    }
+    // Without a foot, the list goes down to the edge.
+    let under = if foot > 0.0 { foot + 23.0 } else { 1.0 }
+    // The upper edge, the title and the gap below it.
+    let room = h - 11.0 - 28.0 - 8.0 - under
+    // From 0 to 1 while the figure climbs to what a deletion freed.
+    let gain = if s.still { 1.0 } else { v.spring("gain", if s.is_won() { 1.0 } else { 0.0 }, ui.motion.DRIFT) }
+    m.won = s.is_won() && plain && s.tab is .Clean && !sheet && room >= 220.0
+    v.col("panel", ui.Box {
+        style: v.style(ui.Style { bg: .Some(c.panel), border_w: 1.0, border: .Some(c.line), radius: c.corner(10.0), clip_children: true }),
+        w: px(w),
+        h: px(h),
+        pad: ui.Insets.all(11.0),
+    }) { mut v =>
+        if last {
+            title_row(
+                s, c, t, match (s.stage is .Review, s.deletes(), s.bins()) {
+                    (false, _, _) => "What stayed",
+                    (_, true, true) => "What will be removed",
+                    (_, true, false) => "What will be deleted",
+                    _ => "What goes to the ${bin_name()}",
+                },
+                if s.stage is .Review { Option<Msg>.Some(Msg.Back) } else { Option<Msg>.None }, inner, mut v,
+            )
+        } else if s.searching() {
+            title_row(s, c, t, "Search", .Some(Msg.Shut), inner, mut v)
+        } else if s.is_page() {
+            let name = match s.tab {
+                .Growth => if s.known.since > 0u64 { "What grew" } else { "New this week" },
+                .Trash => title("trash"),
+                .Worktrees => "Git worktrees",
+                .Apps => "Not opened for 6 months",
+                _ => if s.rows.twins { "Duplicate files" } else { "Large files, a year unchanged" },
+            }
+            title_row(s, c, t, name, .Some(Msg.Past), inner, mut v)
+        } else {
+            let all = v.scope_id().child("tabs").child("all")
+            for name in ["Clean up", "Browse", apps_name()] { m.tabs.push(all.child(name)) }
+            tabs(s, c, t, inner, mut v)
+        }
+        v.spacer("under", px(1.0), px(8.0))
+        let left = room
+        if !sheet {
+            v.col("lists", ui.Box { w: px(inner), h: px(room) }) { mut v =>
+                if s.searching() { left = asks(s, c, inner, left, mut v) }
+                if m.won {
+                    won(s, c, gain, inner, mut v)
+                    left -= WON
+                } else if plain && s.tab is .Clean && room >= 220.0 {
+                    hero(s, c, t, inner, mut v)
+                    left -= HERO
+                }
+                // A page lists only what the row that led to it promised.
+                let whole = plain && s.page is .None
+                if whole && s.tab is .Tree | .Files | .Types {
+                    let all = v.scope_id().child("views").child("frame").child("all")
+                    for name in ["Folders", "Files", "Types"] { m.tabs.push(all.child(name)) }
+                    views(s, c, inner, mut v)
+                    left -= VIEWS
+                }
+                if (whole && s.tab is .Files | .Apps) || (plain && ((s.tab is .Files && s.rows.twins) || (s.tab is .Trash && s.rows.lines.len() > 0u64))) {
+                    sieve(s, c, t, inner, mut v)
+                    left -= SIEVE
+                }
+                listing(s, c, t, now, inner, left, mut m, mut v)
+                m.pane.under = under
+            }
+            // The wheel also turns the list from what stands above it.
+            if !s.still { v.on_input(|move ev| roll(s, ev)) }
+        }
+        if foot == 0.0 { return }
+        if !sheet {
+            v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(c.line) }), w: px(inner), h: px(1.0) })
+            v.spacer("then", px(1.0), px(11.0))
+        }
+        if view > 0.0 {
+            v.row("view", ui.Box { w: px(inner), h: px(view), pad: ui.Insets { left: 8.0, right: 8.0, bottom: 12.0 } }) { mut v =>
+                v.row("on", ui.Box {
+                    w: px(inner - 16.0),
+                    h: px(high),
+                    align: .Center,
+                    justify: .Center,
+                    style: v.style(ui.Style { bg: .Some(c.canvas), radius: c.corner(8.0), clip_children: true, focus_for: v.scope_id().child("on") }),
+                }) { mut v =>
+                    v.on_click(Msg.View)
+                    v.describe(0u8, "Open it")
+                    v.image("it", print.1, print.0)
+                }
+            }
+        }
+        if last {
+            outcome(s, c, t, inner, foot, tall, mut v)
+        } else if s.pick is .Some(hit) {
+            if tall || sheet { card(s, c, t, hit, sheet, photo, inner, more, mut v) } else { strip(s, c, t, hit, inner, mut v) }
+        }
+    }
+}
+
+fn nothing(c: Look, why: str, w: f32, mut v: ui.View<Msg>) {
+    v.text_box("none", why, px(w), .Hug, v.style(ui.Style { font: c.text, color: .Some(c.dim), pad: ui.Insets.xy(8.0, 8.0) }))
+}
+
+priv fn title_row(s: State, c: Look, t: fleam.Tree, name: str, back: Option<Msg>, w: f32, mut v: ui.View<Msg>) {
+    v.row("title", ui.Box {
+        w: px(w),
+        h: px(28.0),
+        align: .Center,
+        justify: .SpaceBetween,
+        pad: ui.Insets.xy(if back is .Some(_) { 0.0 } else { 8.0 }, 0.0),
+    }) { mut v =>
+        if back is .Some(msg) {
+            let style = v.style(ui.Style {
+                hover_bg: .Some(c.raised),
+                radius: c.corner(7.0),
+                focus_for: v.scope_id().child("back"),
+                pad: ui.Insets.xy(7.0, 0.0),
+            })
+            v.row("back", ui.Box { style, w: .Hug, h: px(28.0), align: .Center, gap: 7.0 }) { mut v =>
+                v.on_click(msg.clone())
+                icon(mut v, "way", .Left, 16.0, c.dim)
+                v.text("name", name, v.style(ink(c.head, c.ink)))
+            }
+            if s.is_page() { only_in(s, c, t, w - wide(name, c.head) - 50.0, mut v) }
+        } else { v.text("name", name, v.style(ink(c.head, c.ink))) }
+    }
+}
+
+/// Names side by side of which one is on, each with what it does. They are as wide as when they are bold, so that a click moves nothing.
+priv fn switch(mut v: ui.View<Msg>, c: Look, key: str, names: Vec<(str, bool, Msg)>, pad: f32, h: f32) {
+    if c.print { lined(mut v, c, key, names, h); return }
+    v.row(key, ui.Box { w: .Hug, h: px(h), align: .Center, gap: 2.0 }) { mut v =>
+        for n in names {
+            let style = v.style(ui.Style {
+                bg: if n.1 { .Some(c.raised) } else { .None },
+                hover_bg: .Some(c.raised),
+                radius: c.corner(6.0),
+                focus_for: v.scope_id().child(n.0),
+            })
+            v.row(n.0, ui.Box { style, w: px(wide(n.0, c.title) + 2.0 * pad), h: px(h), align: .Center, justify: .Center }) { mut v =>
+                v.on_click(n.2.clone())
+                v.text("name", n.0, v.style(ink(if n.1 { c.title } else { c.text }, if n.1 { c.ink } else { c.dim })))
+            }
+        }
+    }
+}
+
+/// The same in the printed theme: capitals over thin lines, and a thick line that slides to the one that is on.
+priv fn lined(mut v: ui.View<Msg>, c: Look, key: str, names: Vec<(str, bool, Msg)>, h: f32) {
+    let gap: f32 = 16.0
+    v.row(key, ui.Box { w: .Hug, h: px(h), align: .Center, gap, pad: ui.Insets { left: 8.0 } }) { mut v =>
+        let (x, from, to): (f32, f32, f32) = (8.0, 0.0, 0.0)
+        for n in names { let w = wide_caps(n.0, c.text); if n.1 { from = x; to = x + w }; x += w + gap }
+        // The edge in front goes first.
+        let (left, right) = (v.spring("left", from, ui.motion.REFLOW), v.spring("right", to, ui.motion.GLIDE))
+        x = 8.0
+        for n in names {
+            let w = wide_caps(n.0, c.text)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, h - 3.0, w, 1.0), fill: mix(c.line, c.dim, 0.3) })
+            x += w + gap
+        }
+        if to > 0.0 { stamp(ui.Rect.new(left, h - 4.0, right - left, 3.0), c.ink, mut v) }
+        for n in names {
+            let w = wide_caps(n.0, c.text)
+            v.stack(n.0, ui.Box { style: v.style(ui.Style { focus_for: v.scope_id().child(n.0) }), w: px(w), h: px(h) }) { mut v =>
+                v.on_click(n.2.clone())
+                v.describe(0u8, n.0)
+                let over = v.is_hovered(v.scope_id())
+                caps(n.0, c.text, if n.1 { c.ink } else if over { mix(c.dim, c.ink, 0.6) } else { c.dim }, 0.0, 0.0, h - 5.0, mut v)
+            }
+        }
+    }
+}
+
+/// Says that the rows are only those of the folder shown, and leads out of it.
+priv fn only_in(s: State, c: Look, t: fleam.Tree, room: f32, mut v: ui.View<Msg>) {
+    if s.dir == 0u32 || s.tab is .Tree || room < 80.0 { return }
+    // The top of the window has the name too.
+    let name = fit_name(name_of(s, t, s.dir), c.small, room - 50.0, 6u64)
+    chip(mut v, c, "in ${if name == "" { "here" } else { name }}", c.dim, false, true, .Enter { dir: 0u32 })
+}
+
+priv fn tabs(s: State, c: Look, t: fleam.Tree, w: f32, mut v: ui.View<Msg>) {
+    v.row("tabs", ui.Box { w: px(w), h: px(28.0), align: .Center, justify: .SpaceBetween }) { mut v =>
+        switch(
+            mut v, c, "all",
+            [
+                ("Clean up", s.tab is .Clean, Msg.Tab { tab: .Clean }),
+                ("Browse", s.tab is .Tree | .Files | .Types, Msg.Tab { tab: .Tree }),
+                (apps_name(), s.tab is .Apps, Msg.Tab { tab: .Apps }),
+            ],
+            13.0, 28.0,
+        )
+        only_in(s, c, t, w - wide("Clean up", c.title) - wide("Browse", c.title) - wide(apps_name(), c.title) - 90.0, mut v)
+    }
+}
+
+/// The three ways to list what is in a folder.
+priv fn views(s: State, c: Look, w: f32, mut v: ui.View<Msg>) {
+    v.row("views", ui.Box { w: px(w), h: px(VIEWS), justify: .SpaceBetween }) { mut v =>
+        v.row("frame", ui.Box {
+            style: v.style(ui.Style { bg: if c.print { .None } else { .Some(c.canvas) }, radius: c.corner(8.0) }),
+            w: .Hug,
+            h: px(30.0),
+            align: .Center,
+            pad: ui.Insets.all(if c.print { 0.0 } else { 2.0 }),
+        }) { mut v =>
+            switch(
+                mut v, c, "all",
+                [
+                    ("Folders", s.tab is .Tree, Msg.Tab { tab: .Tree }),
+                    ("Files", s.tab is .Files, Msg.Tab { tab: .Files }),
+                    ("Types", s.tab is .Types, Msg.Tab { tab: .Types }),
+                ],
+                12.0, 26.0,
+            )
+        }
+        // Only where that leaves half of the window to the map.
+        if w < 310.0 || v.vp().w < 1200.0 { return }
+        if s.table || (w < WIDE && !(s.tab is .Types)) {
+            small_button(mut v, c, "columns", if s.table { "Fewer columns" } else { "More columns" }, c.dim, .Columns)
+        }
+    }
+}
+
+/// The sign and the words that lead there from `h`, which holds some of them.
+fn see_apps(t: fleam.Tree, h: fleam.Hit) -> (Icon, str) {
+    if std.os.target() is .Windows && !is_games(t, place(t, h)) { (.Layers, "See the apps") } else { (.Game, "See the games") }
+}
+
+/// What the tab of installed programs is called. Linux keeps no list of them that fleam could read, but Steam does of its games.
+fn apps_name() -> str { if std.os.target() is .Windows { "Apps" } else { "Games" } }
+
+/// What the user can ask to have free, in GB.
+priv const GOALS: [u64; 9] = [1, 2, 5, 10, 20, 50, 100, 200, 500]
+const GB: u64 = 1_073_741_824u64
+
+/// What a deletion freed, and what was free before and after it; `gain` is how much of that is told so far.
+priv fn won(s: State, c: Look, gain: f32, w: f32, mut v: ui.View<Msg>) {
+    let more = s.note.won
+    v.col("won", ui.Box { w: px(w), h: px(WON), pad: ui.Insets { left: 8.0, right: 8.0, top: 4.0 } }) { mut v =>
+        v.row("top", ui.Box { w: px(w - 16.0), justify: .SpaceBetween, align: .Center }) { mut v =>
+            figure(c, "freed", "Freed", bytes((more.to_f64() * std.num.clamp(gain, 0.0, 1.0).to_f64()).to_u64()), c.good, mut v)
+            v.row("sign", ui.Box {
+                style: v.style(ui.Style { bg: .Some(mix(c.panel, c.good, 0.16)), radius: c.corner(17.0) }),
+                w: px(34.0),
+                h: px(34.0),
+                align: .Center,
+                justify: .Center,
+            }) { mut v =>
+                icon(mut v, "done", .Check, 18.0, c.good)
+            }
+        }
+        v.spacer("gap", px(1.0), px(9.0))
+        // All of it is what was free after it, so that the fuller the disk was, the more of it is new.
+        v.stack("bar", ui.Box { w: px(w - 16.0), h: px(8.0), style: v.style(ui.Style { bg: .Some(c.raised), radius: c.corner(3.0), clip_children: true }) }) { mut v =>
+            let long = std.num.clamp((more.to_f64() / std.num.max(s.note.free, more).to_f64()).to_f32(), 0.02, 1.0) * (w - 16.0)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, w - 17.0 - long, 8.0), fill: mix(c.panel, c.dim, 0.4) })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 16.0 - long, 0.0, long * gain, 8.0), fill: c.good })
+        }
+        v.spacer("gap2", px(1.0), px(7.0))
+        v.row("then", ui.Box { w: px(w - 16.0), justify: .SpaceBetween }) { mut v =>
+            // Whole gigabytes would hide a small change on a large disk, or make it look bigger.
+            let fine = more < 10u64 * GB && s.note.free >= 100u64 * GB
+            let was = if fine { tenths(s.note.free.saturating_sub(more)) } else { bytes(s.note.free.saturating_sub(more)) }
+            let now = if fine { tenths(s.note.free) } else { bytes(s.note.free) }
+            if was != now { v.text("before", "$was free before", v.style(ink(c.small, c.dim))) }
+            v.text("now", "$now free after", v.style(ink(c.small, c.ink)))
+        }
+    }
+}
+
+/// `n` bytes in gigabytes with a decimal.
+priv fn tenths(n: u64) -> str { "${n / GB}.${n % GB * 10u64 / GB} GB" }
+
+/// How much nobody would miss, and a way to ask for just enough.
+priv fn hero(s: State, c: Look, t: fleam.Tree, w: f32, mut v: ui.View<Msg>) {
+    v.row("hero", ui.Box { w: px(w), h: px(HERO), justify: .SpaceBetween, pad: ui.Insets { left: 8.0, right: 8.0, top: 4.0 } }) { mut v =>
+        if s.known.sorted is .None { figure(c, "looking", "Looking for what can go", "…", c.faint, mut v); return }
+        let safe = if s.kind(SAFE) is .Some(i) { s.load.kinds[i].frees } else { 0u64 }
+        if safe + s.load.could == 0u64 { figure(c, "none", "Nothing to clean up in here. It takes", bytes(t.disk(s.dir)), c.dim, mut v); return }
+        let (label, all) = if safe > 0u64 { ("Safe to free", bytes(safe)) } else { ("Worth a look, up to", bytes(s.load.could)) }
+        figure(c, "could", label, all, c.ink, mut v)
+        let goals: Vec<u64> = []
+        for g in GOALS { if g * GB < s.load.eased / 10u64 * 9u64 { goals.push(g * GB) } }
+        if s.load.eased > GB / 10u64 { goals.push(s.load.eased) }
+        // The largest that fit beside the figure.
+        let left = w - 16.0 - std.num.max(wide(all, c.huge), wide(label, c.small)) - 16.0
+        let (from, all_w): (u64, f32) = (goals.len(), 0.0)
+        while from > 0u64 && goals.len() - from < 3u64 {
+            // With room for the sign that part of it is in use.
+            let need = wide(amount_of(goals[from - 1u64]), c.small) + 2.0 * pill_pad(c) + if goals[from - 1u64] > safe { 23.0 } else { 6.0 }
+            if need > left { break }
+            left -= need
+            all_w += need
+            from -= 1u64
+        }
+        if from == goals.len() { return }
+        // What a goal takes besides the safe files, and whether that is in use.
+        let (beyond, longest): (Vec<(str, bool)>, f32) = ([], 0.0)
+        // The one that is pointed at, or else chosen.
+        let about: Option<u64> = .None
+        for i in from..goals.len() {
+            let (_, late, caches) = s.enough(t, goals[i])
+            let has = if late > 0u64 { "${bytes(late)} used lately" } else if caches > 0u64 { "${bytes(caches)} of app caches" } else { "" }
+            if has != "" { longest = std.num.max(longest, wide("${amount_of(goals[i])} includes $has", c.small) + 16.0) }
+            let id = v.scope_id().child("enough").child("goals").child(amount_of(goals[i]))
+            if v.is_hovered(id) || s.ring == id || (about is .None && s.meets(goals[i])) { about = .Some(i - from) }
+            beyond.push((has, late > 0u64))
+        }
+        let whole = longest <= all_w + left
+        // The line below them always has its room, so that nothing moves; until it is about one of them, it explains the last sign and is no warning.
+        let lit = about is .Some(i) && beyond[i].0 != ""
+        if !lit { for i in 0..beyond.len() { if beyond[i].1 { about = .Some(i) } } }
+        let hint = if about is .Some(i) && beyond[i].0 != "" {
+            "${if whole { "${amount_of(goals[from + i])} includes " } else { "" }}${beyond[i].0}"
+        } else { "" }
+        v.col("enough", ui.Box { w: if whole { px(std.num.max(longest, all_w)) } else { .Hug }, gap: 5.0 }) { mut v =>
+            v.text("or", "Pick for me", v.style(ink(c.small, c.dim)))
+            v.row("goals", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+                for i in from..goals.len() {
+                    let more = beyond[i - from]
+                    pill(
+                        mut v,
+                        c,
+                        amount_of(goals[i]),
+                        c.dim,
+                        s.meets(goals[i]),
+                        if more.1 { .Some((Icon.Clock, if lit { c.grew } else { c.dim })) } else { .None },
+                        .Goal { bytes: goals[i] },
+                    )
+                    if more.0 != "" { v.describe(0u8, "${amount_of(goals[i])} includes ${more.0}") }
+                }
+            }
+            if hint != "" {
+                v.row("clock", ui.Box { w: .Hug, align: .Center, gap: 5.0 }) { mut v =>
+                    let color = if lit { c.grew } else { c.dim }
+                    if hint.ends_with("lately") { icon(mut v, "sign", .Clock, 11.0, color) }
+                    v.text("says", fit(hint, c.small, all_w + left - 16.0, false), v.style(ink(c.small, color)))
+                }
+            }
+        }
+    }
+}
+
+/// A round amount without its zero.
+priv fn amount_of(n: u64) -> str { bytes(n).replace(".0 ", " ") }
+
+priv fn figure(c: Look, key: str, label: str, amount: str, color: ui.Color, mut v: ui.View<Msg>) {
+    v.col(key, ui.Box { w: .Hug, gap: 3.0 }) { mut v =>
+        v.text("label", label, v.style(ink(c.small, c.dim)))
+        v.text("amount", amount, v.style(ink(c.huge, color)))
+    }
+}
+
+/// A choice among a few that stand side by side, in the color `quiet` while it is not the one; `cross` when a click takes it away.
+fn chip(mut v: ui.View<Msg>, c: Look, name: str, quiet: ui.Color, on: bool, cross: bool, move msg: Msg) {
+    pill(mut v, c, name, quiet, on, if cross { .Some((Icon.Cross, c.dim)) } else { .None }, move msg)
+}
+
+/// The space before and after the words of a [[pill]].
+priv fn pill_pad(c: Look) -> f32 { if c.print { 8.0 } else { 10.0 } }
+
+/// A [[chip]] with any sign after its name.
+priv fn pill(mut v: ui.View<Msg>, c: Look, name: str, quiet: ui.Color, on: bool, sign: Option<(Icon, ui.Color)>, move msg: Msg) {
+    let style = v.style(ui.Style {
+        bg: if on { .Some(c.ink) } else { .None },
+        border_w: 1.0,
+        border: .Some(if on { c.ink } else { c.line }),
+        hover_border: .Some(c.faint),
+        radius: c.corner(13.0),
+        pad: ui.Insets.xy(pill_pad(c), 0.0),
+        focus_for: v.scope_id().child(name),
+    })
+    v.row(name, ui.Box { style, w: .Hug, h: px(26.0), align: .Center, gap: 6.0 }) { mut v =>
+        v.on_click(move msg)
+        v.text("name", name, v.style(ink(c.small, if on { c.canvas } else { quiet })))
+        if sign is .Some(it) { icon(mut v, "sign", it.0, 11.0, if on { c.canvas } else { it.1 }) }
+    }
+}
+
+/// Which files or apps are listed, or what is in the trash together.
+priv fn sieve(s: State, c: Look, t: fleam.Tree, w: f32, mut v: ui.View<Msg>) {
+    let files = s.tab is .Files
+    v.row("sieve", ui.Box { w: px(w), h: px(SIEVE), align: .Center, justify: .SpaceBetween, pad: ui.Insets { bottom: SIEVE - 26.0 } }) { mut v =>
+        if s.tab is .Trash {
+            let sum = s.sum(t, .Trash)
+            v.text("sum", "${many(sum.count, "thing")}, ${bytes(sum.disk)}", v.style(ui.Style {
+                font: c.text,
+                color: .Some(c.dim),
+                pad: ui.Insets.xy(8.0, 0.0),
+            }))
+            small_button(mut v, c, "empty", "Empty the ${bin_name()}…", c.blood, .Dialog { dialog: .Empty })
+            return
+        }
+        v.row("which", ui.Box { w: .Hug, h: px(26.0), align: .Center, gap: 6.0 }) { mut v =>
+            if files && s.rows.ext is .Some(ext) { chip(mut v, c, if ext == "" { "No type" } else { ".$ext" }, c.dim, true, true, .Type { ext: .None }) }
+            if files && s.rows.twins { if s.page is .None { chip(mut v, c, "Duplicates", c.dim, true, true, .Twins) }; return }
+            if files && s.rows.large {
+                chip(mut v, c, "Over 10 MB", c.dim, true, true, .Large)
+                if s.rows.idle > 0u64 {
+                    chip(mut v, c, "Unchanged for ${if s.rows.idle == YEAR { "1 year" } else { "6 months" }}", c.dim, true, true, .Idle { days: s.rows.idle })
+                    return
+                }
+            }
+            v.text(
+                "for",
+                if w < if c.print { 400.0 } else if s.rows.idle > 0u64 { 340.0 } else { 310.0 } || s.rows.large { "Idle for" } else if files { "Unchanged for" } else { "Not opened for" },
+                v.style(ui.Style { font: c.small, color: .Some(c.faint), pad: ui.Insets { left: 8.0 } }),
+            )
+            chip(mut v, c, "6 months", c.dim, s.rows.idle == HALF_YEAR, s.rows.idle == HALF_YEAR, .Idle { days: HALF_YEAR })
+            chip(mut v, c, "1 year", c.dim, s.rows.idle == YEAR, s.rows.idle == YEAR, .Idle { days: YEAR })
+        }
+        if !files || s.rows.ext is .Some(_) || s.rows.large { return }
+        if !s.rows.twins { chip(mut v, c, "Duplicates", c.dim, false, false, .Twins); return }
+        if s.proof.left > 0u64 {
+            v.text("proof", "Comparing every byte, ${s.proof.left} left", v.style(ui.Style { font: c.small, color: .Some(c.dim), pad: ui.Insets.xy(8.0, 0.0) }))
+            return
+        }
+        let sum = s.sum(t, .Spare)
+        if sum.count > 0u64 { small_button(mut v, c, "extra", "Select ${copies(sum.count, "newer copy")}, ${bytes(sum.disk)}", c.ink, .Extra) }
+    }
+}
+
+fn small_button(mut v: ui.View<Msg>, c: Look, key: str, label: str, color: ui.Color, move msg: Msg) { told_button(mut v, c, key, label, color, "", "", move msg) }
+
+/// A [[small_button]] with a [[hint]] that `says` what it does, and which key does the same.
+fn told_button(mut v: ui.View<Msg>, c: Look, key: str, label: str, color: ui.Color, says: str, cap: str, move msg: Msg) {
+    let style = v.style(ui.Style {
+        bg: .Some(c.raised),
+        hover_bg: .Some(mix(c.raised, c.ink, 0.1)),
+        radius: c.corner(7.0),
+        focus_for: v.scope_id().child(key),
+    })
+    let w = wide(label, c.small) + 20.0
+    v.stack(key, ui.Box { style, w: px(w), h: px(26.0) }) { mut v =>
+        v.on_click(move msg)
+        v.describe(0u8, label)
+        let _ = v.paint_text(label, ui.PaintText { at: ui.Rect.new(10.0, 4.0, w, 18.0), color, font: c.small })
+        if says != "" { hint(mut v, c, says, cap, 0.0, 26.0, .Below) }
+    }
+}
+
+/// Why there are no rows.
+fn State.why_empty(s: State, t: fleam.Tree) -> str {
+    let c = look(s.colors)
+    if s.stage != Stage.Choose { return "Nothing leaves." }
+    if s.searching() && unread(s.search.text) is .Some(part) { return "“$part” is not a size or an age. Sizes are like >1gb, and ages like >1y or <7d." }
+    if s.searching() { return "No folder and no file of 256 KB or more matches “${fit(s.search.text, c.text, 180.0, true)}”." }
+    let name = name_of(s, t, s.dir)
+    let bare = if unknown(t, s.dir) {
+        "fleam may not look in here."
+    } else if items(t, s.dir) > 0u64 {
+        "Every file in $name is smaller than 256 KB."
+    } else {
+        "There are no files in $name."
+    }
+    match s.tab {
+        .Files | .Types => if s.rows.twins {
+            if s.copies is .None { "Comparing the large files" } else { "No large files here look the same." }
+        } else if s.filter.legend is .Some(_) {
+            "No file of 256 KB or more here is of the kind or age picked above the map."
+        } else if s.rows.idle > 0u64 {
+            "All your files here were changed more recently."
+        } else if s.rows.ext is .Some(_) {
+            "No files of this type here."
+        } else { bare },
+        .Apps => if s.rows.idle > 0u64 && s.known.apps.any(|a: fleam.App| -> bool { t.within(a.dir, s.dir) }) {
+            "No ${if std.os.target() is .Windows { "app" } else { "game" }} here was left unopened for that long."
+        } else if std.os.target() is .Windows {
+            "No apps with an uninstaller in this folder."
+        } else {
+            "No Steam games in this folder. Your system's software manager removes other programs."
+        },
+        .Trash => "The ${bin_name()} holds nothing from here.",
+        .Worktrees => "No git worktrees here.",
+        _ => if s.known.sorted is .None { "Looking around" } else { bare },
+    }
+}
+
+/// The name of a part of the list, and what is in it together.
+fn heading(s: State, t: fleam.Tree, group: Group, now: u64) -> (str, str) {
+    let sum: u64 = 0u64
+    match group {
+        .Back | .Yours => {
+            sum = if group is .Back { s.load.back } else { s.load.yours }
+            // Without anything safe, the figure above the list says how much all of it is.
+            let said = sum == 0u64 || (sum == s.load.could && s.kind(SAFE) is .None && !s.is_won())
+            (if group is .Back { "Comes back, but takes time" } else { "Only you know what to keep" }, if said { "" } else { "up to ${bytes(sum)}" })
+        },
+        .Largest => ("The largest files", ""),
+        .Listed => {
+            for l in s.rows.lines { if hit_at(l.item) is .Some(h) { sum += t.hit_disk(h) } }
+            ("${many(s.rows.lines.len() - 1u64, "file")}, ${bytes(sum)}", "")
+        },
+        .Deeds => (if s.search.text == "" { "Type a name, or something like videos >1gb >1y" } else { "Things to do" }, ""),
+        .Hits => {
+            let most = if s.search.all.len() > s.search.hits.len() { ", the ${number(s.search.hits.len())} largest are here" } else { "" }
+            let left_out = if unread(s.search.text) is .Some(part) { ", without reading “$part”" } else { "" }
+            ("${number(s.search.all.len())} found in ${root_name(s)}$most$left_out", "")
+        },
+        .Since | .Week => {
+            for l in s.rows.lines { if l.item is .At { what } && hit_of(what) is .Some(h) { sum += s.rows.more.get(key_of(h)) ?? 0u64 } }
+            if group is .Week {
+                ("New or changed in the last 7 days", bytes(sum))
+            } else {
+                ("Since ${fleam.age(now.saturating_sub(s.known.since) / fleam.NS)} ago", "+${bytes(sum)}")
+            }
+        },
+        .Worktrees | .Harmless | .Ignored | .Held => {
+            let dirs = s.of_group(t, group)
+            (
+                match group {
+                    .Harmless => "Nothing would be lost",
+                    .Ignored => "Only what git ignores would be lost",
+                    .Held => "Look at these first",
+                    _ => "Asking git about ${many(s.trees.asked.len(), "worktree")}",
+                },
+                bytes(s.known.apart.freed(t, dirs)),
+            )
+        },
+        .Stale => ("Gone, but git still lists them", ""),
+        _ => {
+            let (dirs, files): (Vec<u32>, Vec<u64>) = ([], [])
+            for l in s.items { if l.group == group && s.is_on(l) { match l.hit { .Dir { dir } => dirs.push(dir), .File { file } => files.push(file) } } }
+            let name = match group {
+                .Risky => "Check again",
+                .Binned => "To the ${bin_name()}",
+                .Never => "Deleted, and nothing brings it back",
+                .Download => "Deleted, but you can download it again",
+                .Lately => "In use lately, tools make it again",
+                .Mostly => "Caches, most of them come back",
+                .Built => "Comes back with an install or a build",
+                _ => "Comes back by itself",
+            }
+            (name, bytes(fleam.freed(t, dirs, files)))
+        },
+    }
+}
+
+/// The sentence about a part of the list.
+fn notes(s: State, t: fleam.Tree, group: Group) -> str {
+    match group {
+        .Hits => "Files under 256 KB are not listed.",
+        .Since => "Nothing here grew by a megabyte or more.",
+        .Apps => "Only Steam games are listed. Your system's software manager removes other programs.",
+        .Week => "${if s.rows.more.len() == 0u64 { "Nothing here is new. " } else { "" }}From tomorrow on, this shows what grew since today.",
+        _ => "",
+    }
+}
+
+fn copies(n: u64, one: str) -> str { many(n, one).replace("copys", "copies") }
+
+/// What the row of `l` says.
+fn row_for(s: State, c: Look, t: fleam.Tree, l: Line) -> Row {
+    match l.item {
+        .Kind { rule } => if s.kind(rule) is .Some(i) { of_kind(s, i, l.depth) } else { Row.new("", "", "") },
+        .More { list } => of_list(s, c, t, list),
+        .Left { at } => {
+            let r = Row.new(short(s, s.left[at].path), sentence(s.left[at].why ?? ""), bytes(s.left[at].frees))
+            r.tail = true
+            r.tone = .Care
+            r
+        },
+        .Stale { at } => {
+            let gone = s.trees.stale[at]
+            let r = Row.new(
+                "${many(gone.paths.len(), "worktree")} of ${std.path.file_name(gone.repository) ?? gone.repository}",
+                if gone.prune is .Some(_) { "Copy the command that clears the list" } else { "fleam knows no safe command that clears the list" },
+                "",
+            )
+            if gone.prune is .Some(_) { r.sign = .Some((.Copy, c.dim)) }
+            r
+        },
+        .Deed { at } => {
+            let d = s.deeds()[at]
+            let r = Row.new(d.name, "", d.cap)
+            r.sign = .Some((d.sign, c.dim))
+            r
+        },
+        .At { what } => if hit_of(what) is .Some(h) {
+            if s.stage is .Review { leaving(s, c, t, h) } else { of_hit(s, c, t, h, l.depth) }
+        } else {
+            Row.new("", "", "")
+        },
+        _ => Row.new("", "", ""),
+    }
+}
+
+/// The row of a kind in the folder shown.
+priv fn of_kind(s: State, i: u64, depth: u32) -> Row {
+    let k = s.load.kinds[i]
+    let folders = many(k.rows.len(), "folder")
+    let (name, note) = if k.rule == SAFE {
+        ("Caches and old build files", "Safe to delete. Tools remake them.")
+    } else if k.rule == LATELY {
+        ("Current build files", "$folders, in use in the last ${fleam.IDLE_DAYS} days")
+    } else {
+        let kind = fleam.RULES[k.rule].kind
+        (title(kind), match kind {
+            "model-cache" | "test-browser" => "You can download them again",
+            "maven-repository" => "You can download them again, except what was built here",
+            "shared-packages" => "What uses them needs a new install",
+            "temporary" => "$folders, programs may still need ${if k.rows.len() == 1u64 { "it" } else { "some" }}",
+            "unity-library" => "Unity imports them again, which takes long",
+            "app-cache" | "tagged-cache" => "$folders, ${if k.rows.len() == 1u64 { "most of it comes back" } else { "most come back by themselves" }}",
+            _ => folders,
+        })
+    }
+    let r = Row.new(name, note, bytes(k.frees))
+    r.tick = .Some((if k.chosen == 0u64 { .No } else if k.chosen < k.rows.len() { .Some } else { .All }, Msg.Flip { rule: k.rule }))
+    r.way = .Some(if s.rows.spread.contains(k.rule) { .Up } else { .Down })
+    r.shine = .Kind { rule: k.rule }
+    r.strong = depth == 0u32
+    if k.rule == SAFE { r.tone = .Good; r.mark = .Some(.Check) }
+    r
+}
+
+/// The row that leads to another list.
+priv fn of_list(s: State, c: Look, t: fleam.Tree, list: List) -> Row {
+    let sum = s.sum(t, list)
+    let (sign, sort): (Icon, fleam.Sort) = match list {
+        .Trash => (.Bin, .System),
+        .Worktrees => (.Branch, .Projects),
+        .Old => (.Clock, .Files),
+        .Spare => (.Copy, .Files),
+        .Unused => (.Out, .Apps),
+        .Grew => (.Rise, .Files),
+    }
+    let (name, note) = match list {
+        .Trash => ("${many(sum.count, "thing")} in the ${bin_name()}", "Deleted, but still on the disk"),
+        .Worktrees => (many(sum.count, "Git worktree"), "Working copies of your projects"),
+        .Old => (
+            many(sum.count, "large file"),
+            {
+                let more = "Unchanged for a year. Look before ${if sum.count == 1u64 { "it goes" } else { "they go" }}."
+                if wide(more, c.small) > s.rows.pane.w - LEFT - s.after() { "Unchanged for a year" } else { more }
+            },
+        ),
+        .Spare => (copies(sum.count, "duplicate file"), if sum.count == 1u64 { "The oldest copy stays" } else { "The oldest of each stays" }),
+        .Unused => {
+            let games = true
+            for a in s.known.apps { if t.within(a.dir, s.dir) && (a.idle_days(t.scanned()) ?? 0u64) >= HALF_YEAR { games = games && a.game } }
+            if games { sign = .Game; sort = .Games }
+            (many(sum.count, if games { "game" } else { "app" }), "Not opened for 6 months")
+        },
+        .Grew => if s.known.since > 0u64 {
+            ("What grew", "Since the last scan from an earlier day")
+        } else {
+            ("New this week", "New or changed in the last 7 days")
+        },
+    }
+    let r = Row.new(name, note, "${if list is .Grew && s.known.since > 0u64 { "+" } else { "" }}${bytes(sum.disk)}")
+    r.sign = .Some((sign, c.dots[sort.index()]))
+    r.way = .Some(.Right)
+    r.strong = true
+    if list is .Trash && s.load.trash.len() == 1u64 { r.shine = .Only { hit: .Dir { dir: s.load.trash[0].dir } } }
+    r
+}
+
+/// The box to tick for `h`, or its color where it cannot leave.
+priv fn State.lead_of(s: State, c: Look, t: fleam.Tree, h: fleam.Hit, mut r: Row) {
+    if s.box_of(t, h) is .Some(box) { r.tick = .Some((box, Msg.Mark1 { hit: h })) } else { r.locked = true }
+    r.dot = .Some(s.tint(c, t, what_of(h)))
+}
+
+/// The file `h` when a row can show a picture of it.
+fn photo_of(t: fleam.Tree, h: fleam.Hit) -> Option<u64> { if h is .File { file } && has_photo(t.file_name(file)) { .Some(file) } else { .None } }
+
+/// The folder that `h` is in.
+priv fn around(t: fleam.Tree, h: fleam.Hit) -> u32 {
+    match h { .Dir { dir } => if dir == 0u32 { 0u32 } else { t.parent(dir) }, .File { file } => t.file_dir(file) }
+}
+
+/// The row about `h` in the list that is shown.
+priv fn of_hit(s: State, c: Look, t: fleam.Tree, h: fleam.Hit, depth: u32) -> Row {
+    let at = changed_at(t, what_of(h))
+    let age = if at == 0u32 { "" } else { ago(fleam.days_since(t, at)) }
+    let changed = if at == 0u32 { "" } else { "changed $age" }
+    let up = short(s, fleam.path_text(t, around(t, h)))
+    // Many projects have a folder of this name.
+    let common = s.searching() && h is .Dir { dir } && fleam.opaque(t.name(dir))
+    let r = Row.new(if common { full_name(s, t, h) } else { name_at(s, t, h) }, up, bytes(t.hit_disk(h)))
+    r.note_tail = true
+    r.shine = .Only { hit: h }
+    s.lead_of(c, t, h, mut r)
+    r.photo = photo_of(t, h)
+    if s.searching() || s.tab is .Files | .Growth | .Trash { r.what = .Some(what_of(h)) }
+    if s.searching() { return r }
+    match s.tab {
+        .Clean => if depth > 0u32 { if h is .Dir { dir } { of_junk(s, t, dir, depth, "", changed, mut r) } } else if s.places_what(h) is .Some(text) {
+            r.title = text
+            r.note = short(s, fleam.hit_path(t, h))
+            r.strong = true
+            // Its own program makes it smaller, and the card says how.
+            if !s.goes(t, what_of(h)) { r.tick = .None; r.note = "See how to make it smaller"; r.note_tail = false; r.way = .Some(.Help) }
+            r.sign = .Some((if s.sort_of(t, what_of(h)) is .Machines { Icon.Disk } else { Icon.Folder }, r.dot ?? c.dim))
+        } else if around(t, h) == s.dir { r.note = sentence(changed) },
+        .Trash => if s.thrown_of(t, h) is .Some(i) {
+            r.locked = false
+            r.title = shown(std.path.file_name(s.known.thrown[i].was) ?? s.known.thrown[i].was)
+            r.note = "from ${short(s, std.path.parent(s.known.thrown[i].was) ?? s.known.thrown[i].was)}"
+        },
+        .Growth => {
+            // Every project has folders of the same names.
+            if h is .Dir { dir } && (if s.junk_of(dir) is .Some(j) { Option<fleam.Junk>.Some(j) } else { s.locked_of(dir) }) is .Some(j) && j.idle_days(t.scanned()) is .Some(_) { r.title = "${project_of(t, j).0} / ${r.title}" }
+            let more = s.rows.more.get(key_of(h)) ?? 0u64
+            let was = t.hit_disk(h).saturating_sub(more)
+            let part = s.known.since == 0u64 && bytes(was + more) != bytes(more)
+            r.amount = "${if s.known.since > 0u64 || part { "+" } else { "" }}${bytes(more)}"
+            if s.known.since > 0u64 { r.note = "${if was < more / 100u64 { "new" } else { "was ${bytes(was)}" }}, in $up"; r.note_tail = false }
+            // Whoever ticks the box takes along what was there before.
+            if part {
+                r.note = s.placed(c, r, 0u32, "of ${bytes(was + more)}", up)
+                r.note_tail = false
+            }
+        },
+        // Which copy is the oldest decides which one stays.
+        .Files => if s.rows.twins || s.rows.idle > 0u64 || s.rows.by is .Changed {
+            r.note = s.placed(c, r, depth, if s.rows.twins && depth == 0u32 { "Oldest, $age" } else { sentence(age) }, up)
+            r.note_tail = false
+        },
+        .Worktrees => if h is .Dir { dir } { r.title = short(s, fleam.path_text(t, dir)); r.tail = true; s.say_worktree(c, t, dir, mut r) },
+        .Apps => for a in s.known.apps {
+            if h != (fleam.Hit.Dir { dir: a.dir }) { continue }
+            r.locked = false
+            r.title = a.name.clone()
+            let when = if a.idle_days(t.scanned()) is .Some(days) { "opened ${ago(days)}" } else { "no record of when it was opened" }
+            r.note = sentence(if a.by == "" { when } else { "$when, ${a.by}" })
+            r.note_tail = false
+            r.amount = bytes(a.disk)
+        },
+        _ => {},
+    }
+    r
+}
+
+/// What `h` is, when it is one of the well-known places: the first half of the sentence, for which a row has room.
+fn State.places_what(s: State, h: fleam.Hit) -> Option<str> {
+    for p in s.known.places { if p.0 == h { return .Some(sentence(fleam.KNOWN[p.1].what.split(";")[0])) } }
+    .None
+}
+
+/// A note for `r` that `says` something and names the folder `up`, whose end is worth the most.
+priv fn State.placed(s: State, c: Look, r: Row, depth: u32, says: str, up: str) -> str {
+    let start = if says == "" { "" } else { "$says, in " }
+    "$start${fit(up, c.small, s.note_room(r, depth) - wide(start, c.small), true)}"
+}
+
+/// The width that the note of row `r` has.
+fn State.note_room(s: State, r: Row, depth: u32) -> f32 { s.rows.pane.w - LEFT - s.after() - depth.to_f32() * 18.0 - r.lead() }
+
+/// The name of the project that `j` is in, and its path in there.
+priv fn project_of(t: fleam.Tree, j: fleam.Junk) -> (str, str) {
+    let path = t.path(j.dir)
+    let end = j.project.to_u64()
+    let whole = shown(path.view_range(0u64, end))
+    ((std.path.file_name(whole) ?? whole).clone(), shown(path.view_range(end + 1u64, path.len())))
+}
+
+/// Says about a folder that tools make again whose project it is in, when somebody last used that, and whether it is in use. One
+/// that is in no project goes by its path, with `kind`, or else `else_`.
+priv fn of_junk(s: State, t: fleam.Tree, dir: u32, depth: u32, kind: str, else_: str, mut r: Row) {
+    let c = look(s.colors)
+    let .Some(j) = s.junk_of(dir) else { return }
+    r.title = short(s, fleam.path_text(t, dir))
+    r.tail = true
+    r.note_tail = false
+    r.amount = bytes(t.frees(dir))
+    r.note = if kind == "" { sentence(else_) } else { kind.clone() }
+    if j.idle_days(t.scanned()) is .Some(days) {
+        let used = if days < fleam.IDLE_DAYS { "changed ${ago(days)}" } else { "unchanged for ${ago(days).replace(" ago", "")}" }
+        let (project, inside) = project_of(t, j)
+        r.title = "$project / ${std.path.file_name(inside) ?? inside}"
+        r.tail = false
+        let up = std.path.parent(inside) ?? ""
+        r.note = if up == "" || up == "." {
+            sentence(used)
+        } else {
+            "${sentence(used)}, in ${fit(up, c.small, s.note_room(r, depth) - wide("$used, in ", c.small), true)}"
+        }
+    }
+    if s.load.holds.contains(dir) { r.note = "Stays: ${s.load.holds.get(dir) ?? ""}"; r.tone = .Care }
+}
+
+/// The row about `h` in the review.
+priv fn leaving(s: State, c: Look, t: fleam.Tree, h: fleam.Hit) -> Row {
+    let r = Row.new(name_at(s, t, h), short(s, fleam.path_text(t, around(t, h))), bytes(t.hit_disk(h)))
+    r.note_tail = true
+    r.shine = .Only { hit: h }
+    r.what = .Some(what_of(h))
+    r.dot = .Some(c.dots[s.sort_of(t, what_of(h)).index()])
+    for l in s.items {
+        if l.hit != h { continue }
+        let on = s.is_on(l)
+        r.tick = .Some((if on { .All } else { .No }, Msg.Mark1 { hit: h }))
+        r.faded = !on
+        r.photo = photo_of(t, h)
+        // The user may be at work in it.
+        let at = changed_at(t, what_of(h))
+        let late = at != 0u32 && fleam.days_since(t, at) < fleam.IDLE_DAYS
+        if l.junk is .None && at != 0u32 && (late || h is .Dir { .. }) {
+            let age = ago(fleam.days_since(t, at))
+            let up = short(s, fleam.path_text(t, around(t, h)))
+            let says = "Changed $age"
+            if h is .Dir { dir } {
+                let items = many(items(t, dir), "item")
+                // Where it is says more than how long nobody needed it.
+                if wide("$items, changed $age, in $up", c.small) <= s.note_room(r, 0u32) { says = "$items, changed $age" } else if !late { says = items }
+            }
+            r.note = s.placed(c, r, 0u32, says, up)
+            r.note_tail = false
+            if late { r.tone = .Care }
+        }
+        // What would be lost stands under the row.
+        if h is .Dir { dir } && s.known.worktrees.contains(dir) && s.loses(t, h) is .None { s.say_worktree(c, t, dir, mut r) }
+        if l.junk is .Some(j) && h is .Dir { dir } { of_junk(s, t, dir, 0u32, title(fleam.RULES[j.rule.to_u64()].kind), "", mut r) }
+    }
+    r
+}
+
+/// What the review comes to, and where the thing under the pointer is.
+priv fn outcome(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, tall: bool, mut v: ui.View<Msg>) {
+    v.col("outcome", ui.Box { w: px(w), h: px(h), gap: 4.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        if s.stage is .Left {
+            v.text_box("why", if s.left.any(|r: fleam.CleanRow| -> bool { r.state == .InUse }) {
+                "A folder that a program uses can go once that program is closed."
+            } else if s.left.any(|r: fleam.CleanRow| -> bool { r.state == .Changed || r.state == .Active }) {
+                "Nothing goes that changed after you saw the list. You can review it again as it is now."
+            } else {
+                "Each row says why it stayed."
+            }, px(w - 16.0), .Hug, v.style(ink(c.text, c.dim)))
+            return
+        }
+        if s.load.frees > 0u64 { sum_line(c, "now", bytes(s.load.frees), "deleted for good, free at once", w, mut v) }
+        if s.load.bin > 0u64 { sum_line(c, "later", bytes(s.load.bin), "to the ${bin_name()}, free when you empty it", w, mut v) }
+        if tall {
+            let late: Vec<fleam.Junk> = []
+            for j in s.load.picks { if is_late(t, j) { late.push(j) } }
+            let late = s.known.shared.freed(t, dirs_of(late))
+            v.stack("how", ui.Box { w: px(w - 16.0), h: px(18.0) }) { mut v =>
+                if s.shine is .Only { hit } {
+                    word(fit(short(s, fleam.hit_path(t, hit)), c.small, w - 16.0, true), c.small, c.dim, 0.0, 0.0, 18.0, mut v)
+                } else if s.load.frees + s.load.bin == 0u64 {
+                    word("Select at least one thing to remove it.", c.small, c.dim, 0.0, 0.0, 18.0, mut v)
+                } else if late > 0u64 {
+                    warning(c, "${bytes(late)} of it was in use lately. Uncheck what you need.", 0.0, 0.0, 18.0, mut v)
+                } else {
+                    word("Uncheck what should stay.", c.small, c.dim, 0.0, 0.0, 18.0, mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn sum_line(c: Look, key: str, amount: str, says: str, w: f32, mut v: ui.View<Msg>) {
+    v.row(key, ui.Box { w: px(w - 16.0), align: .Center, gap: 8.0 }) { mut v =>
+        v.text("amount", amount, v.style(ink(c.title, c.blood)))
+        let short = if wide(says, c.text) > w - 24.0 - wide(amount, c.title) { says.replace("free when you empty it", "not free yet") } else { says.clone() }
+        v.text("says", short, v.style(ink(c.text, c.ink)))
+    }
+}
+
+/// What a thing is in a few words, and what happens when it goes.
+struct Told { badge: str, tone: Tone, says: str, command: str }
+
+/// The first command in `text`, which stands between backquotes there.
+fn command_in(text: str) -> str { let parts = text.split("`"); if parts.len() > 2u64 { parts[1].clone() } else { "" } }
+
+/// Explains `h` to somebody who never saw it.
+fn explain(s: State, t: fleam.Tree, h: fleam.Hit) -> Told {
+    let bin = bin_name()
+    let (it, chosen) = if s.goes(t, what_of(h)) { ("It", "It") } else { ("If you remove it, it", "If you select it, it") }
+    let plain = "$it goes to the $bin, and you can put it back."
+    let then = if s.can_go(t, h) { " $plain" } else { "" }
+    if s.thrown_of(t, h) is .Some(i) {
+        return Told {
+            badge: "In the $bin",
+            tone: .Plain,
+            says: "You deleted it from ${short(s, std.path.parent(s.known.thrown[i].was) ?? s.known.thrown[i].was)}. It takes space until you empty the $bin.",
+            command: "",
+        }
+    }
+    if s.is_trash(t, h) { return Told { badge: title("trash"), tone: .Plain, says: "What you deleted. It takes space until you empty the $bin.", command: "" } }
+    let known = match h { .Dir { dir } => fleam.known_dir(t, s.home, dir), .File { file } => fleam.known_file(t, s.home, file) }
+    // Inside a well-known place, the place says what it is.
+    let d = place(t, h)
+    while known is .None && d != 0u32 {
+        known = fleam.known_dir(t, s.home, d)
+        if known is .Some(i) && fleam.KNOWN[i].what == "" { known = .None; break }
+        d = t.parent(d)
+    }
+    let (about, fix) = if known is .Some(i) { (fleam.KNOWN[i].what.clone(), fleam.KNOWN[i].fix.clone()) } else { ("", "") }
+    let what = std.text.trim("${if about == "" { "" } else { "${sentence(about)}. " }}${if fix == "" { "" } else { "${sentence(fix)}." }}")
+    if s.stays(t, h) is .Some(why) && s.app_of(t, h) is .None {
+        return Told { badge: "Should stay", tone: .Plain, says: if fix == "" { std.text.trim("$what ${sentence(why)}.") } else { what }, command: command_in(fix) }
+    }
+    if h is .Dir { dir } && unknown(t, dir) {
+        return Told { badge: "No access", tone: .Care, says: "fleam may not look in here. What is in it does not count in its size.", command: "" }
+    }
+    if h is .Dir { dir } && s.known.worktrees.contains(dir) {
+        let told = s.explain_worktree(dir)
+        told.says = "${told.says}$then"
+        return told
+    }
+    // Also of a part of it.
+    for j in s.known.junk {
+        if t.within(place(t, h), j.dir) {
+            let rule = fleam.RULES[j.rule.to_u64()]
+            let badge: (str, Tone) = if is_late(t, j) {
+                ("In use lately", .Care)
+            } else if lost_with(j) is .Some(_) {
+                ("Check first", .Care)
+            } else if rule.safe {
+                ("Safe to delete", .Good)
+            } else {
+                match again(j) { 0u64 => ("Most comes back", .Good), 1u64 => ("Can be downloaded", .Care), _ => ("Check first", .Care) }
+            }
+            // A part of it, and all of it when it goes with a folder around it, goes to the trash.
+            let goes = s.goes(t, what_of(h))
+            // What the key does while nothing is selected.
+            let other = if goes || s.any() || s.risk(t, h) is .Some(_) { "" } else { " The Delete key moves it to the $bin instead." }
+            let whole = if goes { s.load.picks.any(|p: fleam.Junk| -> bool { p.dir == j.dir }) } else { h == (fleam.Hit.Dir { dir: j.dir }) }
+            return Told {
+                badge: badge.0,
+                tone: badge.1,
+                says: "${purpose(rule.kind)}. ${if !whole {
+                    plain
+                } else if again(j) == 2u64 {
+                    "$chosen is deleted for good after the review, and nothing brings it back.$other"
+                } else {
+                    "$chosen is deleted for good after the review. It comes back with ${quoted(rule.back)}.$other"
+                }}",
+                command: "",
+            }
+        }
+    }
+    if h is .Dir { dir } {
+        if t.frees(dir) + t.disk(dir) / 20u64 < t.disk(dir) {
+            return Told {
+                badge: "Check first",
+                tone: .Care,
+                says: "Deleting it frees only ${bytes(t.frees(dir))}, because its files have other names elsewhere.",
+                command: "",
+            }
+        }
+    } else if h is .File { file } && t.file_disk(file) > 0u64 && fleam.freed(t, [], [file]) == 0u64 {
+        return Told {
+            badge: "Frees nothing",
+            tone: .Care,
+            says: "It has another name elsewhere, and its space stays in use as long as that exists.",
+            command: "",
+        }
+    }
+    if s.app_of(t, h) is .Some(i) {
+        let a = s.known.apps[i]
+        if !s.is_app(i, h) {
+            return Told {
+                badge: "Part of an app",
+                tone: .Care,
+                says: "${a.name} may not work without it. Uninstall ${a.name} to get all of its space back.",
+                command: "",
+            }
+        }
+        let when = if a.idle_days(t.scanned()) is .Some(days) { "You last opened it ${ago(days)}. " } else { "" }
+        return Told {
+            badge: if a.game { "Game" } else { "App" },
+            tone: .Plain,
+            says: "$when${if a.by == "" { "Its own uninstaller removes it" } else { "Uninstalling opens ${a.by}" }}.${if a.game { " Saved games may go with it." } else { "" }}",
+            command: "",
+        }
+    }
+    let form = if h is .File { file } { form_of(fleam.ext_of(t.file_name(file))) } else { "" }
+    if (if s.risk(t, h) is .Some(why) { Option<str>.Some(why) } else { s.theirs(t, h) }) is .Some(why) {
+        return Told { badge: "Check first", tone: .Care, says: "${if what != "" { what } else { "${sentence(why)}." }}$then", command: command_in(fix) }
+    }
+    if what != "" { return Told { badge: s.sort_name(t, what_of(h)), tone: .Plain, says: "$what$then", command: command_in(fix) } }
+    if s.sort_of(t, what_of(h)) is .Data | .Apps && form == "" {
+        return Told { badge: "Check first", tone: .Care, says: "fleam does not know which program needs it. Look inside before you remove it.$then", command: "" }
+    }
+    Told { badge: s.sort_name(t, what_of(h)), tone: .Plain, says: "${if form == "" { "" } else { "$form. " }}$plain", command: "" }
+}
+
+/// The dot before a name.
+priv fn dot(s: State, c: Look, t: fleam.Tree, h: fleam.Hit, mut v: ui.View<Msg>) {
+    swatch(mut v, c, s.paint(c, t, what_of(h)))
+}
+
+/// The picked thing in a low panel: its name, its size, and in a word what to know about it. A click shows the rest.
+priv fn strip(s: State, c: Look, t: fleam.Tree, h: fleam.Hit, w: f32, mut v: ui.View<Msg>) {
+    let told = explain(s, t, h)
+    let size = bytes(t.hit_disk(h))
+    let box = s.box_of(t, h)
+    let left = w - 16.0 - 30.0 - wide(size, c.title) - 8.0 - 18.0 - if box is .Some(_) { 24.0 } else { 0.0 }
+    v.row("strip", ui.Box {
+        style: v.style(ui.Style { hover_bg: .Some(c.raised), radius: c.corner(7.0), focus_for: v.scope_id().child("strip") }),
+        w: px(w),
+        h: px(STRIP),
+        align: .Center,
+        justify: .SpaceBetween,
+        pad: ui.Insets { left: 8.0 },
+    }) { mut v =>
+        v.on_click(Msg.Full)
+        v.describe(0u8, "More about it")
+        v.row("name", ui.Box { w: .Hug, align: .Center, gap: 9.0 }) { mut v =>
+            if box is .Some(on) {
+                v.row("mark", ui.Box {
+                    style: v.style(ui.Style { radius: c.corner(6.0), focus_for: v.scope_id().child("mark") }),
+                    w: px(24.0),
+                    h: px(STRIP),
+                    align: .Center,
+                }) { mut v =>
+                    v.on_click(Msg.Mark)
+                    v.describe(0u8, "Select it")
+                    tick_box(mut v, c, on)
+                }
+            }
+            dot(s, c, t, h, mut v)
+            v.col("words", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
+                v.text(
+                    "name",
+                    fit_name(full_name(s, t, h), c.title, left, 0u64),
+                    v.style(ink(c.title, c.ink)),
+                )
+                v.text("is", told.badge, v.style(ink(c.small, if told.tone is .Plain { c.dim } else { c.of(told.tone) })))
+            }
+        }
+        v.row("end", ui.Box { w: .Hug, align: .Center }) { mut v =>
+            v.text("size", size, v.style(ink(c.title, if s.goes(t, what_of(h)) { c.blood } else { c.ink })))
+            v.row("way", ui.Box { w: px(30.0), h: px(STRIP), align: .Center, justify: .Center }) { mut v => icon(mut v, "up", .Up, 14.0, c.dim) }
+        }
+    }
+}
+
+/// What the picked thing is, and what can be done with it; with `folds`, a button that leaves only the [[strip]] of it. The `photo`, if there
+/// is one, stands beside the words, which need `more` height than most.
+priv fn card(s: State, c: Look, t: fleam.Tree, h: fleam.Hit, folds: bool, photo: (ui.ImageId, ui.Size), w: f32, more: f32, mut v: ui.View<Msg>) {
+    let goes = s.goes(t, what_of(h))
+    let app = s.app_of(t, h)
+    v.col("card", ui.Box { w: px(w), h: px(CARD + more) }) { mut v =>
+        v.row("top", ui.Box { w: px(w), h: px(28.0), align: .Center, justify: .SpaceBetween, pad: ui.Insets { left: 8.0 } }) { mut v =>
+            let size = bytes(t.hit_disk(h))
+            v.row("name", ui.Box { w: .Hug, align: .Center, gap: 9.0 }) { mut v =>
+                dot(s, c, t, h, mut v)
+                v.text(
+                    "name",
+                    fit_name(full_name(s, t, h), c.head, w - 8.0 - 18.0 - 12.0 - 32.0 - wide(size, c.head) - if folds { 32.0 } else { 0.0 }, 0u64),
+                    v.style(ink(c.head, c.ink)),
+                )
+            }
+            v.row("end", ui.Box { w: .Hug, align: .Center, gap: 2.0 }) { mut v =>
+                v.text("size", size, v.style(ink(c.head, if goes { c.blood } else { c.ink })))
+                if folds { icon_button(mut v, c, "fold", .Down, "Less", "", false, .Full) }
+                icon_button(mut v, c, "close", .Cross, "Close", "Esc", false, .Drop)
+            }
+        }
+        let left = w - if photo.0.is_none() { 0.0 } else { photo.1.w + 16.0 }
+        let told = explain(s, t, h)
+        v.row("about", ui.Box { w: px(w), h: px(ABOUT + more), gap: 8.0 }) { mut v =>
+            v.col("words", ui.Box { w: px(left), h: px(ABOUT + more) }) { mut v =>
+                v.row("path", ui.Box {
+                    w: px(left),
+                    h: px(20.0),
+                    align: .Center,
+                    justify: .SpaceBetween,
+                    style: v.style(ui.Style { radius: c.corner(5.0), hover_bg: .Some(c.raised), pad: ui.Insets.xy(8.0, 0.0), focus_for: v.scope_id().child("path") }),
+                }) { mut v =>
+                    v.on_click(Msg.Copy)
+                    // The title has the name already, unless it says what the thing is.
+                    let up = if h != (fleam.Hit.Dir { dir: 0u32 }) && full_name(s, t, h).ends_with(name_at(s, t, h)) { "in " } else { "" }
+                    let own = fleam.hit_path(t, h)
+                    let path = if up != "" { short(s, fleam.path_text(t, around(t, h))) } else if own == s.home { own } else { short(s, own) }
+                    v.text("path", "$up${fit(path, c.small, left - 40.0 - wide(up, c.small), true)}", v.style(ink(c.small, c.faint)))
+                    icon(mut v, "copy", .Copy, 13.0, c.faint)
+                }
+                v.spacer("gap2", px(1.0), px(7.0))
+                let facts: Vec<str> = []
+                if h is .Dir { dir } && !unknown(t, dir) {
+                    facts.push(if s.is_trash(t, h) { many(s.known.thrown_count, "thing") } else { many(items(t, dir), "item") })
+                }
+                let at = changed_at(t, what_of(h))
+                if at != 0u32 { facts.push("changed ${ago(fleam.days_since(t, at))}") }
+                v.row("facts", ui.Box { w: px(left), h: px(22.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                    let color = if told.tone is .Plain { c.dim } else { c.of(told.tone) }
+                    v.row("badge", ui.Box {
+                        style: v.style(ui.Style { bg: .Some(mix(c.panel, color, 0.16)), radius: c.corner(11.0), pad: ui.Insets.xy(9.0, 0.0) }),
+                        w: .Hug,
+                        h: px(22.0),
+                        align: .Center,
+                    }) { mut v =>
+                        v.text("is", told.badge, v.style(ink(c.small, color)))
+                    }
+                    let (says, room) = (sentence(std.text.join(facts, ", ")), left - 42.0 - wide(told.badge, c.small))
+                    if wide(says, c.small) > room { says = sentence(says.replace("Changed ", "").replace("changed ", "")) }
+                    v.text("known", fit(says, c.small, room, false), v.style(ink(c.small, c.dim)))
+                }
+                v.spacer("gap3", px(1.0), px(6.0))
+                v.text_box("what", told.says, px(left), px(54.0 + more), v.style(ui.Style { font: c.small, color: .Some(c.ink), pad: ui.Insets.xy(8.0, 0.0) }))
+            }
+            if !photo.0.is_none() {
+                v.row("photo", ui.Box {
+                    w: px(photo.1.w),
+                    h: px(photo.1.h),
+                    style: v.style(ui.Style { radius: c.corner(6.0), clip_children: true, focus_for: v.scope_id().child("photo") }),
+                }) { mut v =>
+                    v.on_click(Msg.View)
+                    v.describe(0u8, "Open it")
+                    v.image("it", photo.1, photo.0)
+                }
+            }
+        }
+        v.spacer("gap4", px(1.0), px(9.0))
+        v.row("do", ui.Box { w: px(w), h: px(32.0), align: .Center, justify: .SpaceBetween, gap: 6.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            let show = if std.os.target() is .Windows { "Explorer" } else { "Show in files" }
+            let each = (w - 28.0 - 38.0) / 2.0
+            let half = px(each)
+            let roomy = w >= 380.0
+            // While the search box has the keys, Space is a letter.
+            let space = if s.typing() && !s.rows.focus { "" } else { "Space" }
+            if goes {
+                push(mut v, c, "mark", "Keep it", .Quiet, .None, space, half, Msg.Mark)
+            } else if app is .Some(i) {
+                push(mut v, c, "remove", "Uninstall…", .Quiet, .None, "", half, .Dialog { dialog: .Uninstall { app: i } })
+            } else if s.thrown_of(t, h) is .Some(_) {
+                push(mut v, c, "restore", "Put it back", .Quiet, .Some(.Undo), "", half, .Restore { hit: h })
+            } else if s.is_trash(t, h) {
+                push(mut v, c, "empty", "Empty it…", .Quiet, .Some(.Bin), "", half, .Dialog { dialog: .Empty })
+            } else if told.command != "" {
+                push(mut v, c, "command", "Copy command", .Quiet, if roomy { .Some(.Copy) } else { .None }, "", half, .Text { text: told.command })
+            } else if s.can_go(t, h) {
+                push(mut v, c, "mark", "Select", .Quiet, .None, space, half, Msg.Mark)
+            } else if s.holds_app(t, h) {
+                push(mut v, c, "apps", see_apps(t, h).1, .Quiet, .None, "", half, .Tab { tab: .Apps })
+            }
+            if h is .Dir { dir } && h != (fleam.Hit.Dir { dir: s.dir }) {
+                // In a search, Enter goes to an app and not into it.
+                let enters = !s.search.on || app is .None
+                push(
+                    mut v,
+                    c,
+                    "open",
+                    "Look inside",
+                    .Quiet,
+                    if roomy && 45.0 + wide("Look inside", c.title) <= each { .Some(.Folder) } else { .None },
+                    if enters && 31.0 + wide("Look inside", c.title) + wide("Enter", c.small) <= each { "Enter" } else { "" },
+                    px(each),
+                    if enters { Msg.Open } else { Msg.Enter { dir } },
+                )
+            } else {
+                push(mut v, c, "show", show, .Quiet, if 45.0 + wide(show, c.title) <= each { .Some(.Out) } else { .None }, "", px(each), Msg.Show)
+            }
+            icon_button(mut v, c, "more", .More, "More", "", false, .Ask { about: over_card(s, v.vp(), h) })
+        }
+    }
+}
+
+/// What a kind is for, to people who do not write programs.
+fn purpose(kind: str) -> str {
+    match kind {
+        "node_modules" | "ios-pods" | "terraform" => "Code that a project downloaded",
+        "python-env" => "Python packages that a project installed",
+        "python-cache" => "What Python tools keep to start faster",
+        "package-cache" => "Downloads that a package manager keeps to install faster",
+        "build-cache" => "Results that a compiler keeps to build faster",
+        "shader-cache" => "What games and the graphics driver keep to start faster",
+        "unity-library" => "What the Unity editor made from the files of a game",
+        "test-browser" => "Browsers that automatic tests use",
+        "model-cache" => "AI models that programs downloaded",
+        "maven-repository" => "Java packages",
+        "shared-packages" => "Packages that projects and tools run from",
+        "temporary" => "Working files that programs leave behind",
+        "tagged-cache" => "A cache, as its own program says",
+        "app-cache" => "What an app keeps to start faster",
+        "leftover" => "The rest of a folder that fleam deleted",
+        _ => "What a tool built from a project's code",
+    }
+}
+
+/// `text` with a capital, and with quotes around commands.
+fn sentence(text: str) -> str {
+    let b: [u8] = text
+    if b.len == 0u64 { return "" }
+    let first = if b[0u64] >= 'a' && b[0u64] <= 'z' { b[0u64] - 32u8 } else { b[0u64] }
+    let one: [u8] = [first]
+    quoted("${std.text.from_utf8_lossy(one)}${std.text.from_utf8_lossy(b[1u64..])}")
+}
+
+/// `text` with quotes around commands instead of backquotes.
+priv fn quoted(text: str) -> str {
+    let parts = text.split("`")
+    let out = parts[0u64].clone()
+    for i in 1..parts.len() { out = "$out${if i % 2u64 == 1u64 { "“" } else { "”" }}${parts[i]}" }
+    out
+}
+
+/// The name of a kind for people.
+fn title(kind: str) -> str {
+    match kind {
+        "node_modules" => "Node packages",
+        "rust-build" => "Rust build output",
+        "web-build" => "Web build output",
+        "python-env" => "Python environments",
+        "python-cache" => "Python caches",
+        "zig-build" => "Zig build output",
+        "jvm-build" => "Java build output",
+        "cmake-build" => "CMake build output",
+        "dart-build" => "Dart build output",
+        "ios-pods" => "iOS packages",
+        "elixir-build" => "Elixir build output",
+        "haskell-build" => "Haskell build output",
+        "dotnet-build" => ".NET build output",
+        "terraform" => "Terraform providers",
+        "unity-library" => "Unity imports",
+        "shader-cache" => "Shader caches",
+        "package-cache" => "Package downloads",
+        "build-cache" => "Compiler caches",
+        "test-browser" => "Test browsers",
+        "model-cache" => "Downloaded AI models",
+        "maven-repository" => "Maven packages",
+        "shared-packages" => "Shared packages",
+        "trash" => if std.os.target() is .Windows { "Recycle Bin" } else { "Trash" },
+        "temporary" => "Temporary files",
+        "tagged-cache" => "Other caches",
+        "app-cache" => "App caches",
+        "leftover" => "Rest of a deletion",
+        _ => kind.clone(),
+    }
+}

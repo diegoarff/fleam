@@ -1,0 +1,364 @@
+/// Finds the directories that can be deleted because something rebuilds them.
+namespace fleam
+
+/// One rebuildable directory. `rule` indexes [[RULES]]; `active` is when its project last changed,
+/// or 0 for a cache, which belongs to no project. `project` is how much of its path names the project.
+@derive(Copy)
+pub struct Junk { dir: u32, rule: u32, active: u32, project: u32 }
+
+/// Days since anything else in the project changed; `None` for a cache, which belongs to no project.
+pub fn Junk.idle_days(j: Junk, now: u64) -> Option<u64> {
+    if j.active == 0u32 { return .None }
+    .Some((now / NS).saturating_sub(j.active.to_u64()) / DAY)
+}
+
+/// Whether it goes without being asked for by its kind.
+pub fn Junk.is_safe(j: Junk) -> bool { RULES[j.rule.to_u64()].safe }
+
+priv fn rule_at(place: Where) -> u32 {
+    let at: u32 = 0u32
+    for i in 0..RULES.len { if RULES[i].place == place { at = i.to_u32() } }
+    at
+}
+
+/// Whether only tools fill a directory of this name.
+priv fn made(name: [u8]) -> bool { name.eq(b".git") || name.eq(b"dist") || name.eq(b".output") || name.eq(b"node_modules") }
+
+/// Whether a directory of this name is a unit no listing should look inside.
+pub fn opaque(name: [u8]) -> bool {
+    if made(name) { return true }
+    for r in RULES {
+        let own: [u8] = r.name
+        if r.place is .Beside { .. } && own.starts_with(name) && (own.len == name.len || own[name.len] == '/') { return true }
+    }
+    false
+}
+
+/// Whether `path` exists, whatever it is. `buf` is scratch.
+priv fn exists(root: std.os.DirFd, mut buf: std.bytes.Bytes, dir: [u8], file: [u8]) -> bool needs { std.os.Libc, DiskSys } {
+    buf.clear()
+    if std.os.target() is .Windows {
+        buf.push_bytes(dir)
+        if dir[dir.len - 1u64] != '/' { buf.push_byte('/') }
+        buf.push_bytes(file)
+        return stands(buf.view_of())
+    }
+    buf.push_bytes(dir[1u64..])
+    if buf.len() > 0u64 { buf.push_byte('/') }
+    buf.push_bytes(file)
+    root.access_bytes(buf.view_of(), 0i32)
+}
+
+/// The path of `path` below the home directory; empty for what is not in there.
+priv fn at_home_of(path: [u8], home: [u8]) -> [u8] from { path } {
+    let from = if home.len == 1u64 { 0u64 } else { home.len }
+    if path.len > from + 1u64 && path[..from].eq(home[..from]) && path[from] == '/' { path[from + 1u64..] } else { path[..0u64] }
+}
+
+/// The length of the path prefix of `dir` that is the git checkout around it. The home directory is none.
+priv fn checkout(root: std.os.DirFd, mut buf: std.bytes.Bytes, dir: [u8], home: [u8]) -> Option<u64> needs { std.os.Libc, DiskSys } {
+    let len = dir.len
+    while len > 1u64 && !dir[..len].eq(home) {
+        if exists(root, mut buf, dir[..len], b".git") { return .Some(len) }
+        len = above_of(dir, len)
+    }
+    .None
+}
+
+/// What says that a folder is a project somebody works in, and not an installed program.
+priv const LOCKS: [str; 17] = [
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+    "Cargo.lock",
+    "uv.lock",
+    "poetry.lock",
+    "pdm.lock",
+    "Pipfile.lock",
+    "requirements.txt",
+    "gradlew",
+    "pubspec.lock",
+    "Podfile.lock",
+    "mix.lock",
+    ".terraform.lock.hcl",
+    "Packages/packages-lock.json",
+]
+
+/// Whether `path` is where installed programs live: in a folder whose name starts with a dot, or in the `AppData` of Windows.
+priv fn is_away(path: [u8]) -> bool {
+    std.bytes.find(path, 0u64, path.len, b"/.") < path.len || std.bytes.find(path, 0u64, path.len, b"/AppData/") < path.len
+}
+
+/// The length of the path prefix of `dir` that is its project: the git checkout around it, or `dir` itself when it has a lockfile and
+/// neither [[is_away]] nor is the home directory. `None` when it is no project.
+priv fn project(root: std.os.DirFd, mut buf: std.bytes.Bytes, dir: [u8], home: [u8]) -> Option<u64> needs { std.os.Libc, DiskSys } {
+    if checkout(root, mut buf, dir, home) is .Some(len) { return .Some(len) }
+    if is_away(dir) || dir.eq(home) { return .None }
+    for lock in LOCKS {
+        if exists(root, mut buf, dir, lock) { return .Some(dir.len) }
+    }
+    .None
+}
+
+/// The [[project]] of `dir` if somebody works in it. A clone that [[is_away]] is an installed program, such as a plugin of an editor, and runs
+/// what was built in it. The linked worktrees in such places are where agents work.
+priv fn workplace(root: std.os.DirFd, mut buf: std.bytes.Bytes, dir: [u8], home: [u8]) -> Option<u64> needs { std.sys.Fs, std.os.Libc, DiskSys } {
+    // An installed package can have packages of its own, and an install does not always notice that those are gone.
+    if std.bytes.find(dir, 0u64, dir.len, b"/node_modules/") < dir.len { return .None }
+    let len = project(root, mut buf, dir, home)?
+    if is_away(dir[..len]) && !is_worktree(dir[..len]) { .None } else { .Some(len) }
+}
+
+/// The length of the path prefix of `path` that has to be measured to answer for `path`: the git checkout around it, for all of that says
+/// whether the project is in use, or the folder that a rule looks into when it names `path` itself.
+pub fn reach(path: [u8], home: [u8]) -> u64 needs { std.os.Libc, DiskSys } {
+    let slash = if std.os.target() is .Windows {
+        std.os.DirFd.from_raw(-1i32)
+    } else {
+        try { std.os.DirFd.open_path_bytes(b"/", true)? } catch { std.os.Errno { .. } => return path.len }
+    }
+    defer std.os.DirFd.close_quiet(move slash)
+    let buf = std.bytes.Bytes.new()
+    if checkout(slash, mut buf, path, home) is .Some(len) && len < path.len { return len }
+    if path.len == 1u64 { return 1u64 }
+    let up = above_of(path, path.len)
+    let from = up
+    let below = at_home_of(path, home)
+    let named = exists(slash, mut buf, path, b"CACHEDIR.TAG")
+    let trash: [u8] = own_trash()
+    for r in RULES {
+        let name: [u8] = r.name
+        let is = match r.place {
+            .Home => below.eq(name),
+            .Each => at_home_of(path[..up], home).eq(name),
+            .Ending => path.ends_with(name),
+            .Top => leaf_of(path).eq(trash),
+            _ => path.ends_with(name) && path[path.len - name.len - 1u64] == '/',
+        }
+        if r.place is .Beside { file } {
+            // It is beside the first folder that the rule names, and that can be `path` too.
+            let first = std.bytes.find_byte(name, 0u64, name.len, '/')
+            if !is && !leaf_of(path).eq(name[..first]) { continue }
+            let at = if is && first < name.len { above_of(path, up) } else { up }
+            if exists(slash, mut buf, path[..at], file) { named = true; from = std.num.min(from, at) }
+            continue
+        }
+        named = named || (is && !(r.place is .Holds { file } && !exists(slash, mut buf, path, file)))
+    }
+    if named { from } else { path.len }
+}
+
+/// The row of the project at `path`. One that starts above the scanned tree is judged by all of the tree.
+priv fn project_row(t: Tree, path: [u8]) -> u32 {
+    let root = t.root()
+    if path.len > root.len { t.find(path[root.len..]) ?? 0u32 } else { 0u32 }
+}
+
+/// When somebody last worked in the project in row `p`: changed a file, or built or installed something.
+fn last_active(t: Tree, p: u32) -> u32 {
+    let at = std.num.max(t.newest(p), 1u32)
+    // Installed files can have the time that their maker gave them, but the folder that got them has its own.
+    let d = p + 1u32
+    while d < t.end(p) {
+        if !opaque(t.name(d)) { d += 1u32; continue }
+        // The time of `.turbo` says when somebody deleted `.turbo/cache`.
+        let whole = made(t.name(d)) || RULES.any(|r: Rule| -> bool { let own: [u8] = r.name; own.eq(t.name(d)) })
+        if whole && !t.name(d).eq(b".git") { at = std.num.max(at, (t.mtime(d) / NS).to_u32()) }
+        d = t.end(d)
+    }
+    at
+}
+
+/// The row of `rel` in the home directory, when the tree covers it.
+priv fn at_home(t: Tree, home: [u8], rel: [u8]) -> Option<u32> {
+    let path = std.bytes.Bytes.new()
+    path.push_bytes(home)
+    path.push_byte('/')
+    path.push_bytes(rel)
+    at_path(t, path.view_of())
+}
+
+/// The row of the folder at the absolute `path`, when the tree covers it.
+pub fn at_path(t: Tree, path: [u8]) -> Option<u32> {
+    let root = t.root()
+    if path.eq(root) { return .Some(0u32) }
+    let from = if root.len == 1u64 { 0u64 } else { root.len }
+    if path.len <= from || !path[..from].eq(root[..from]) || path[from] != '/' { return .None }
+    t.find(path[from..])
+}
+
+/// Every rebuildable directory under `top` with at least `min` allocated bytes, and the trash and what is left of a deletion whatever their size, largest first.
+/// None is inside another, and none is the root, whose folder the tree does not know.
+pub fn junk(t: Tree, top: u32, home: [u8], min: u64) -> Vec<Junk> needs { std.sys.Fs, std.os.Libc, DiskSys } fails { std.os.Errno } {
+    let slash = if std.os.target() is .Windows { std.os.DirFd.from_raw(-1i32) } else { std.os.DirFd.open_path_bytes(b"/", true)? }
+    defer std.os.DirFd.close_quiet(move slash)
+    let buf = std.bytes.Bytes.new()
+
+    // Directories known by their place in the home directory.
+    let homes: Vec<Junk> = []
+    for i in 0..RULES.len {
+        if RULES[i].place is .Home && at_home(t, home, RULES[i].name) is .Some(d) && d != 0u32 { homes.push(alone(d, i.to_u32())) }
+    }
+    let known: Vec<Junk> = []
+    for j in homes {
+        // One in another has the rule that says what else is lost with both.
+        let (row, inside) = (j, false)
+        for k in homes {
+            if k.dir == j.dir { continue }
+            if t.within(k.dir, j.dir) { row.rule = k.rule }
+            inside = inside || t.within(j.dir, k.dir)
+        }
+        if !inside { known.push(row) }
+    }
+    if t.child(0u32, own_trash()) is .Some(d) { known.push(alone(d, rule_at(.Top))) }
+    // What is left of a deletion can be small, and in a folder that is.
+    if t.has_name(DOOMED) {
+        for d in std.num.max(top, 1u32)..t.end(top) { if t.name(d).ends_with(DOOMED) { known.push(alone(d, rule_at(.Ending))) } }
+    }
+    let shelves: Vec<(u32, u32)> = []
+    for i in 0..RULES.len { if RULES[i].place is .Each && at_home(t, home, RULES[i].name) is .Some(d) { shelves.push((d, i.to_u32())) } }
+    for (all, i) in shelves {
+        let c = all + 1u32
+        while c < t.end(all) {
+            let named = false
+            for k in known { if t.within(k.dir, c) { named = true } }
+            for s in shelves { if s.0 == c { named = true } }
+            // Rules name only parts of it, so the rest is worth keeping, also while those parts are not there.
+            let own = "${std.text.from_utf8_lossy(at_home_of(t.path(c).view_of(), home))}/"
+            for r in RULES { if r.place is .Home && r.name.starts_with(own) { named = true } }
+            let name = std.text.from_utf8_lossy(t.name(c))
+            // The profile of a browser that an agent drives has logins in it. The command line of Playwright keeps its profiles in `daemon`, and
+            // many people let their shell keep its history here.
+            if !named && name != "fleam" && name != "daemon" && name != "zsh" && name != "bash" && !name.contains("mcp") { known.push(alone(c, i)) }
+            c = t.end(c)
+        }
+    }
+    known.sort_unstable_by(|a: Junk, b: Junk| -> std.Ordering { a.dir.cmp(b.dir) })
+
+    let out: Vec<Junk> = []
+    let bin = recycle_bin(t) ?? NO_DIR
+    let next: u64 = 0u64
+    // The last project met, and when it was active: what is in it comes one after another.
+    let last = (NO_DIR, 0u32)
+    let d = top
+    while d < t.end(top) {
+        while next < known.len() && known[next].dir < d { next += 1u64 }
+        if next < known.len() && known[next].dir == d {
+            let r = RULES[known[next].rule.to_u64()]
+            if t.disk(d) >= min || r.kind == "trash" || r.place is .Ending { out.push(known[next]) }
+            d = t.end(d)
+            continue
+        }
+        // Nothing inside is larger than `min` either, but the trash or what is left of a deletion may be in there.
+        if t.disk(d) < min && d != bin && !(next < known.len() && t.within(known[next].dir, d)) { d = t.end(d); continue }
+        let hit = match_rule(t, d, slash, mut buf, home, mut last)
+        if hit is .Some(j) { out.push(j) }
+        // A folder called `build` that nothing rebuilds is one like any other.
+        d = if hit is .Some(_) || made(t.name(d)) { t.end(d) } else { d + 1u32 }
+    }
+    out.sort_unstable_by(|a: Junk, b: Junk| -> std.Ordering { t.frees(b.dir).cmp(t.frees(a.dir)).then(a.dir.cmp(b.dir)) })
+    out
+}
+
+priv fn match_rule(t: Tree, d: u32, slash: std.os.DirFd, mut buf: std.bytes.Bytes, home: [u8], mut last: (u32, u32)) -> Option<Junk> needs { std.sys.Fs, std.os.Libc, DiskSys } {
+    if d == 0u32 { return .None }
+    let name = t.name(d)
+    for i in 0..RULES.len {
+        let own: [u8] = RULES[i].name
+        let leaf = leaf_of(own)
+        if !(name.eq(leaf) || (RULES[i].kind == "trash" && alike(name, leaf))) { continue }
+        let above = t.parent(d)
+        if leaf.len < own.len {
+            if !t.name(above).eq(own[..own.len - leaf.len - 1u64]) { continue }
+            above = t.parent(above)
+        }
+        let up = t.path(above)
+        let at: Option<u64> = match RULES[i].place {
+            .Beside { file } => {
+                let own = t.path(d)
+                if exists(slash, mut buf, up.view_of(), file) && is_made(slash, mut buf, own.view_of(), RULES[i]) { workplace(slash, mut buf, up.view_of(), home) } else { .None }
+            },
+            .Holds { file } => {
+                let own = t.path(d)
+                // A build in its own source folder has the source in it.
+                let built = exists(slash, mut buf, own.view_of(), file) && !exists(slash, mut buf, own.view_of(), b"CMakeLists.txt")
+                if built { workplace(slash, mut buf, up.view_of(), home) } else { .None }
+            },
+            .Anywhere => .Some(project(slash, mut buf, up.view_of(), home) ?? 0u64),
+            _ => .None,
+        }
+        if at is .Some(len) { return .Some(junk_of(t, d, i.to_u32(), up.view_range(0u64, len), mut last)) }
+    }
+    if (t.flags(d) & TAGGED) != 0u16 {
+        let (own, up) = (t.path(d), t.path(t.parent(d)))
+        if is_cache(path_text(t, d)) && !exists(slash, mut buf, own.view_of(), b"pyvenv.cfg") {
+            return .Some(junk_of(t, d, rule_at(.Tagged), up.view_range(0u64, project(slash, mut buf, up.view_of(), home) ?? 0u64), mut last))
+        }
+    }
+    .None
+}
+
+/// What the tool of `r` leaves in its folder, or nothing when the name of the folder is enough. People give the names `build` and `target` to
+/// folders of their own, and Conda makes environments too, of packages that the files of the project do not name.
+fn signs(r: Rule) -> Vec<str> {
+    let all = if r.kind == "python-env" { "pyvenv.cfg" } else if r.kind == "rust-build" { "CACHEDIR.TAG .rustc_info.json debug release" } else if r.kind == "jvm-build" && !r.name.starts_with(".") {
+        "classes generated generated-sources intermediates kotlin libs maven-archiver maven-status outputs reports streams test-classes tmp"
+    } else if r.kind == "dart-build" && r.name == "build" { "flutter_assets app/intermediates native_assets" } else { return [] }
+    all.split(" ")
+}
+
+/// Whether the folder at `path` holds something that the tool of `r` leaves there.
+priv fn is_made(slash: std.os.DirFd, mut buf: std.bytes.Bytes, path: [u8], r: Rule) -> bool needs { std.os.Libc, DiskSys } {
+    let all = signs(r)
+    for s in all {
+        let sign: [u8] = s
+        if exists(slash, mut buf, path, sign) { return true }
+    }
+    all.len() == 0u64
+}
+
+/// Whether the tag in the folder at `path` says what a tag has to: https://bford.info/cachedir/
+priv fn is_cache(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.read_regular_bounded("$path/CACHEDIR.TAG", 65_536u64)?.view_of().starts_with(b"Signature: 8a477f597d28d172789f06886806bc55") } catch { _ => false }
+}
+
+/// Row `d` as what `rule` names, in no project.
+priv fn alone(d: u32, rule: u32) -> Junk { Junk { dir: d, rule, active: 0u32, project: 0u32 } }
+
+/// Row `d` as what `rule` names, in the project at the path `own`, which is empty for none.
+priv fn junk_of(t: Tree, d: u32, rule: u32, own: [u8], mut last: (u32, u32)) -> Junk {
+    if own.len == 0u64 { return alone(d, rule) }
+    let row = project_row(t, own)
+    if last.0 != row { last = (row, last_active(t, row)) }
+    Junk { dir: d, rule, active: std.num.max(last.1, (t.mtime(d) / NS).to_u32()), project: own.len.to_u32() }
+}
+
+/// Whether `path` is of something in a trash.
+fn in_trash(path: str) -> bool {
+    path.contains("/.local/share/Trash/") || path.contains("/.Trash") || path.contains("/$$Recycle.Bin/") || path.contains("/$$RECYCLE.BIN/")
+}
+
+/// Whether the checkout at `path` is a linked git worktree. A submodule has a `.git` file as well, but it does not point into `worktrees`.
+priv fn is_worktree(path: [u8]) -> bool needs { std.sys.Fs } {
+    let .Some(to) = (try { git_link(path)? } catch { std.sys.IoError { .. } => .None }) else { return false }
+    to.view_range(0u64, std.bytes.rfind_byte(to.view_of(), '/') ?? 0u64).ends_with(b"/worktrees")
+}
+
+/// The linked git worktrees under `top`, the ones that free most first, without those in the trash.
+pub fn worktrees(t: Tree, top: u32) -> Vec<u32> needs { std.sys.Fs } {
+    let out: Vec<u32> = []
+    for d in top..t.end(top) {
+        if (t.flags(d) & LINKED) == 0u16 { continue }
+        if !in_trash(path_text(t, d)) && is_worktree(t.path(d).view_of()) { out.push(d) }
+    }
+    out.sort_unstable_by(|a: u32, b: u32| -> std.Ordering { t.frees(b).cmp(t.frees(a)).then(a.cmp(b)) })
+    out
+}
+
+/// The one of `all` that [[path_text]] writes as `path`. Its name need not be text, and then `path` leads nowhere.
+pub fn worktree_at(t: Tree, all: Vec<u32>, path: str) -> Option<u32> {
+    for d in all { if path_text(t, d) == path { return .Some(d) } }
+    .None
+}

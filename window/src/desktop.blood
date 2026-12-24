@@ -1,0 +1,48 @@
+/// What other programs do for the window: show a file, open it, uninstall an app, and let the user choose a folder.
+namespace fleamwindow
+
+/// Shows `path` in the file manager, and answers whether there is one.
+fn reveal(path: str) -> bool needs { std.sys.Process, std.os.Libc, fleam.DiskSys } {
+    if std.os.target() is .Windows { return fleam.shell_open("explorer.exe", "/select,\"${path.replace("/", "\\")}\"") }
+    handed(std.path.parent(path) ?? "/")
+}
+
+/// Opens the file at `path` with the program that the desktop has for it, and answers whether there is one.
+fn open_file(path: str) -> bool needs { std.sys.Process, std.os.Libc, fleam.DiskSys } {
+    if std.os.target() is .Windows { return fleam.shell_open(path.replace("/", "\\"), "") }
+    handed(path)
+}
+
+/// Starts what removes `app`, which asks first, and answers whether it is there. It is when the person at the computer does not let Windows start it.
+fn uninstall(app: fleam.App) -> bool needs { std.sys.Process, std.os.Libc, fleam.DiskSys } {
+    if std.os.target() is .Windows {
+        let (file, rest) = if app.by != "" { (app.remove.clone(), "") } else { fleam.program(app.remove) }
+        return fleam.shell_open(file, rest) || fleam.DiskSys.last_error() == fleam.CANCELLED
+    }
+    handed(app.remove)
+}
+
+/// Hands `what`, a path or an address, to the desktop on Linux, and answers whether something took it.
+priv fn handed(what: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("xdg-open")
+    std.sys.arg(mut cmd, what)
+    try { std.sys.Process.run_status(cmd)?.status is std.sys.Exit.Code { code: 0u8 } } catch { std.sys.IoError { .. } => false }
+}
+
+/// Lets the user choose a folder in a dialog of the desktop, `None` when they close it. The error says that there is no such dialog.
+fn choose(from: str) -> Result<Option<str>, bool> needs { std.sys.Process } {
+    let title = "Choose a folder to look at"
+    let ways: [[str]; 2] = [
+        ["zenity", "--file-selection", "--directory", "--title=$title", "--filename=$from/"],
+        ["kdialog", "--title", title, "--getexistingdirectory", from.clone()],
+    ]
+    for way in ways {
+        let cmd = std.sys.command(way[0u64])
+        for a in way[1u64..] { std.sys.arg(mut cmd, a) }
+        let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => continue }
+        if out.status is std.sys.Exit.Code { code: 127u8 } { continue }
+        let path = std.text.trim(out.stdout)
+        return .Ok(if path == "" { Option<str>.None } else { Option<str>.Some(path) })
+    }
+    .Err(true)
+}

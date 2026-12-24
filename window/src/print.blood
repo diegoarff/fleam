@@ -1,0 +1,130 @@
+/// What the printed theme is made of: screens of dots and lines that tell the kinds apart, letters with space between them, the red box
+/// behind a figure, and the way in which a red rectangle breaks up.
+namespace fleamwindow
+
+/// How many screens there are, and how many pixels wide and high the picture of one is. Every pattern repeats after 24 pixels.
+priv const SCREENS: u64 = 7u64
+priv const SIDE: u64 = 480u64
+
+/// The pictures of the screens, and how many of their pixels are in a point.
+@derive(Copy)
+struct Screens { images: [ui.ImageId; 7] = [ui.ImageId.none(); 7], scale: f32 = 0.0 }
+
+/// Whether the pixel at `x`, `y` of screen `i` is light.
+priv fn lit(i: u64, x: u64, y: u64) -> bool {
+    match i {
+        // Dots, each row half a step further.
+        0 => (x + y / 4u64 * 4u64) % 8u64 < 2u64 && y % 4u64 < 2u64,
+        1 => (x + y / 2u64 * 2u64) % 4u64 == 0u64 && y % 2u64 == 0u64,
+        2 => y % 4u64 == 0u64,
+        3 => (x + y) % 6u64 == 0u64,
+        4 => x % 4u64 == 0u64,
+        5 => x % 8u64 == 0u64 || y % 8u64 == 0u64,
+        _ => (x + 24u64 - y % 24u64) % 8u64 == 0u64,
+    }
+}
+
+/// Makes the screens for a display with `scale` pixels in a point, unless they are there; true when they are new.
+fn Screens.make(mut a: Screens, scale: f32, mut w: ui.Window) -> bool needs { ui.WindowHost } {
+    if a.scale == scale { return false }
+    a.scale = scale
+    let step = std.num.max(scale.round().to_u64(), 1u64)
+    for i in 0..SCREENS {
+        let pixels: Vec<u8> = Vec.filled(SIDE * SIDE * 4u64, 255u8)
+        for y in 0..SIDE { for x in 0..SIDE { pixels[(y * SIDE + x) * 4u64 + 3u64] = if lit(i, x / step, y / step) { 40u8 } else { 0u8 } } }
+        a.images[i] = w.replace_image(a.images[i], pixels, SIDE, SIDE)
+    }
+    true
+}
+
+/// What is elsewhere on the disk, as a kind after those of [[fleam.Sort]].
+const AWAY: u64 = fleam.SORTS
+
+/// The screen for kind `k` of [[fleam.Sort]] or [[AWAY]], if it has one: some are plain.
+fn screen_of(k: u64) -> Option<u64> { [Option<u64>.None, .Some(1u64), .Some(4u64), .Some(0u64), .Some(3u64), .Some(2u64), .None, .Some(5u64), .Some(6u64)][k] }
+
+/// Lays the screen for kind `k` over `r`. Its first pixel is a whole one.
+fn Look.screen(c: Look, k: u64, r: ui.Rect, strength: f32, key: u64, mut v: ui.View<Msg>) {
+    let .Some(i) = screen_of(k) else { return }
+    if c.screens.images[i].is_none() { return }
+    let side = SIDE.to_f32() / c.screens.scale
+    v.col_at("screen", key, ending(r)) { mut v =>
+        let k = c.screens.scale
+        let style = v.style(ui.Style { clip_children: true, opacity: strength })
+        v.col("cut", ui.Box {
+            w: px(r.w),
+            h: px(r.h),
+            style,
+            pad: ui.Insets { left: std.f32.ceil(r.x * k) / k - r.x, top: std.f32.ceil(r.y * k) / k - r.y, ..ui.Insets.all(0.0) },
+        }) { mut v =>
+            for y in 0..std.f32.ceil(r.h / side).to_u64() {
+                v.row_at("line", y, ui.Box { w: .Hug, h: px(side) }) { mut v =>
+                    for x in 0..std.f32.ceil(r.w / side).to_u64() { v.image("part$x", ui.Size { w: side, h: side }, c.screens.images[i]) }
+                }
+            }
+        }
+    }
+}
+
+/// How far the edge of a stamped box is from straight, in turns.
+priv const WORN: [f32; 11] = [0.2, 0.5, 0.1, 0.0, 0.3, 0.7, 0.4, 0.1, 0.6, 0.3, 0.0]
+
+/// A box as a stamp leaves it, with edges that are not quite straight. Those of a line are nearly so.
+fn stamp(at: ui.Rect, color: ui.Color, mut v: ui.View<Msg>) {
+    let worn = std.num.min(at.h / 40.0, 0.6)
+    let (x, i): (f32, u64) = (0.0, 0u64)
+    while x < at.w {
+        let w = std.num.min(3.0 + (i * 5u64 % 7u64).to_f32() * 1.5, at.w - x)
+        let (up, down) = (worn * WORN[i % 11u64], worn * WORN[(i * 7u64 + 3u64) % 11u64])
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at.x + x, at.y + up, std.num.min(w + 1.0, at.w - x), at.h - up - down), fill: color })
+        x += w
+        i += 1u64
+    }
+}
+
+/// `amount` as what leaves: red, and in the printed theme black on a red box, which is there as far as `come` from 0 to 1.
+fn leaves(c: Look, key: str, amount: str, font: ui.Font, come: f32, mut v: ui.View<Msg>) {
+    if !c.print { v.text(key, amount, v.style(ink(font, c.blood))); return }
+    let (w, h) = (wide(amount, font) + 12.0, std.f32.round(font.effective_pt() * 1.4))
+    v.row(key, ui.Box { w: px(w), h: px(h), align: .Center, justify: .Center }) { mut v =>
+        stamp(ui.Rect.new(0.0, 0.0, w * come, h), c.red, mut v)
+        v.text("amount", amount, v.style(ink(font, c.on_red)))
+    }
+}
+
+/// How much space is between the letters of a name in capitals.
+priv const SPACED: f32 = 0.6
+
+/// How wide `name` is in capitals.
+fn wide_caps(name: str, font: ui.Font) -> f32 { wide(name, font) + SPACED * name.len().to_f32() }
+
+/// Paints `name` in capitals with its first letter at `x`.
+fn caps(name: str, font: ui.Font, color: ui.Color, x: f32, y: f32, h: f32, mut v: ui.View<Msg>) {
+    let b: [u8] = name
+    let step = wide("M", font) + SPACED
+    for i in 0..b.len {
+        let up = if b[i] >= 'a' && b[i] <= 'z' { b[i] - 32u8 } else { b[i] }
+        let _ = v.paint_text(std.text.from_utf8_lossy([up][..]), ui.PaintText { at: ui.Rect.new(x + i.to_f32() * step, y, step + 2.0, h), color, font })
+    }
+}
+
+/// The most squares that one rectangle breaks up into.
+priv const CRUMBS: f32 = 900.0
+
+/// Paints the red rectangle `r` as far as `p` from 0 to 1 broken up: a staggered screen of squares that shrink, from its top right corner on.
+fn crumble(r: ui.Rect, p: f32, color: ui.Color, mut v: ui.View<Msg>) {
+    let step = std.num.max(std.f32.sqrt(r.w * r.h / CRUMBS), 5.0)
+    let far = r.w + r.h
+    for j in 0..std.f32.ceil(r.h / step).to_u64() {
+        for i in 0..std.f32.ceil(r.w / step).to_u64() + 1u64 {
+            let x = (i.to_f32() + if j % 2u64 == 1u64 { 0.0 } else { 0.5 }) * step
+            let y = (j.to_f32() + 0.5) * step
+            let side = step * std.num.clamp(1.0 + 0.9 * std.num.max(r.w - x + y, 0.0) / far - 1.9 * p, 0.0, 1.0)
+            if side < 0.4 { continue }
+            // Squares at the edge end there.
+            let (left, top) = (std.num.max(x - side / 2.0, 0.0), std.num.max(y - side / 2.0, 0.0))
+            let (w, h) = (std.num.min(x + side / 2.0, r.w) - left, std.num.min(y + side / 2.0, r.h) - top)
+            if w > 0.0 && h > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(r.x + left, r.y + top, w, h), fill: color }) }
+        }
+    }
+}

@@ -1,0 +1,307 @@
+/// What the filters leave: the search, the list beside the map, and the kind or the age that was clicked above it. The map
+/// tones down the rest, or leaves it out.
+namespace fleamwindow
+
+/// One thing that picks some files out of all.
+@derive(Copy, Eq)
+enum Sift {
+    /// A kind, or one of [[AGES]].
+    Sort { sort: u64 }, Age { step: u64 }
+    /// What the search found, by [[Search.no]], and what the rows of the list are about, by [[Rows.no]].
+    Found { no: u64 }, Listed { no: u64 }
+}
+
+/// A folder of the tree with number `no`, by what [[State.units_rev]] counted as known of that.
+@derive(Copy, Eq)
+struct Place { dir: u32 = 0u32, no: u64 = 0u64, units: u64 = 0u64 }
+
+struct Filter {
+    /// What was clicked above the map.
+    legend: Option<Sift> = .None
+    /// Whether the map is made of what fits alone.
+    only: bool = false
+    /// The filters that are on. All of them have to fit. The rest is about them, and about this tree and what is known of it.
+    by: Vec<Sift> = []
+    no: u64 = 0u64
+    units: u64 = 0u64
+    /// Counts the changes of what fits.
+    rev: u64 = 0u64
+    /// Which of the files fit, and of which folders the small files without a row of their own do.
+    files: Vec<bool> = []
+    small: Vec<bool> = []
+    /// What fits in each folder: its bytes, and how many things.
+    disk: Vec<u64> = []
+    count: Vec<u32> = []
+    /// When the newest of that changed.
+    newest: Vec<u32> = []
+}
+
+/// The bytes in a folder by [[fleam.Sort.index]] and by [[AGES]].
+struct Shares { kinds: Vec<u64> = [], ages: Vec<u64> = [] }
+
+/// The names of [[AGES]] where there is little room.
+const SHORT_AGES: [str; 5] = ["Lately", "6 months", "1 year", "2 years", "3 years"]
+
+/// Whether the map leaves out what does not fit.
+fn Filter.narrows(f: Filter) -> bool { f.only && f.by.len() > 0u64 }
+
+/// Changes with what is on such a map. It is 0 for the whole one.
+fn Filter.shape(f: Filter) -> u64 { if f.narrows() { f.rev } else { 0u64 } }
+
+/// The bytes of a folder and of a file that count on the map, and how many things a folder has there.
+fn Filter.disk(f: Filter, t: fleam.Tree, d: u32) -> u64 { if f.narrows() { f.disk[d.to_u64()] } else { t.disk(d) } }
+fn Filter.file_disk(f: Filter, t: fleam.Tree, file: u64) -> u64 { if !f.narrows() || f.files[file] { t.file_disk(file) } else { 0u64 } }
+fn Filter.entries(f: Filter, t: fleam.Tree, d: u32) -> u32 { if f.narrows() { f.count[d.to_u64()] } else { t.entries(d) } }
+
+/// When `what`, or the newest thing in there that counts, last changed.
+fn Filter.newest(f: Filter, t: fleam.Tree, what: What) -> u32 {
+    match what { .File { file } => t.file_mtime(file), .Dir { dir } | .Rest { dir, .. } => if f.narrows() { f.newest[dir.to_u64()] } else { t.newest(dir) } }
+}
+
+/// The bytes of `what` that count on the map.
+fn Filter.size(f: Filter, t: fleam.Tree, what: What) -> u64 {
+    match what { .Dir { dir } => f.disk(t, dir), .File { file } => f.file_disk(t, file), .Rest { disk, .. } => disk }
+}
+
+/// Its size in words: of what is there only in part, with `whole` also all of it.
+fn Filter.says(f: Filter, t: fleam.Tree, what: What, whole: bool) -> str {
+    let (part, all) = (f.size(t, what), size_of(t, what))
+    if whole && part < all { "${bytes(part)} of ${bytes(all)}" } else { bytes(part) }
+}
+
+/// Whether anything of `what` fits.
+fn Filter.fits(f: Filter, t: fleam.Tree, what: What) -> bool {
+    match what {
+        .File { file } => f.files[file],
+        .Dir { dir } => f.count[dir.to_u64()] > 0u32,
+        .Rest { dir, under, .. } => {
+            if f.small[dir.to_u64()] { return true }
+            for x in t.files_in(dir).0..t.files_in(dir).1 { if f.files[x] && t.file_disk(x) < under { return true } }
+            let c = dir + 1u32
+            while c < t.end(dir) { if f.count[c.to_u64()] > 0u32 && t.disk(c) < under { return true }; c = t.end(c) }
+            false
+        },
+    }
+}
+
+/// Whether the list has something, and not all that is in the folder shown.
+priv fn State.lists_some(s: State) -> bool {
+    let some = match s.tab {
+        .Files => s.rows.idle > 0u64 || s.rows.ext is .Some(_) || s.rows.twins || s.rows.large,
+        .Apps => s.rows.idle > 0u64,
+        .Growth | .Trash | .Worktrees => true,
+        _ => false,
+    }
+    if some { for l in s.rows.lines { if hit_at(l.item) is .Some(_) { return true } } }
+    false
+}
+
+/// What the rows of the list are about.
+priv fn State.listed(s: State) -> Vec<fleam.Hit> {
+    let out: Vec<fleam.Hit> = []
+    for l in s.rows.lines { if hit_at(l.item) is .Some(h) { out.push(h) } }
+    out
+}
+
+/// The filters that are on. What finds nothing is none.
+priv fn State.filters(s: State) -> Vec<Sift> {
+    let out: Vec<Sift> = []
+    if s.stage != Stage.Choose { return out }
+    if s.search.on { if s.search.all.len() > 0u64 { out.push(.Found { no: s.search.no }) } } else if s.lists_some() { out.push(.Listed { no: s.rows.no }) }
+    if s.filter.legend is .Some(on) { out.push(on) }
+    out
+}
+
+/// Brings up to date what fits, and how the folder shown is shared out. The map is whole again when the last filter ends.
+fn State.sift(mut s: State, t: fleam.Tree) {
+    let at = Place { dir: s.dir, no: s.no, units: s.units_rev }
+    if s.here_at != at && s.known.sorted is .Some(all) {
+        s.here_at = at
+        s.here = if s.dir == 0u32 { Shares { kinds: s.known.all.kinds.clone(), ages: s.known.all.ages.clone() } } else { shares(t, all, s.dir) }
+    }
+    let by = s.filters()
+    if by.len() == 0u64 && s.search.text == "" && s.stage is .Choose { s.filter.only = false }
+    if by == s.filter.by && (by.len() == 0u64 || (s.filter.no == s.no && s.filter.units == s.units_rev)) { return }
+    s.filter.no = s.no
+    s.filter.units = s.units_rev
+    s.filter.rev += 1u64
+    s.rev += 1u64
+    let files: Vec<bool> = Vec.filled(if by.len() > 0u64 { t.files } else { 0u64 }, true)
+    let small: Vec<bool> = Vec.filled(if by.len() > 0u64 { t.dirs } else { 0u64 }, true)
+    for on in by { s.pass(t, on, mut files, mut small) }
+    s.filter.by = by
+    s.filter.files = files
+    s.filter.small = small
+    s.filter.add_up(t)
+    if s.filter.by.len() > 1u64 && s.filter.legend is .Some(_) && s.filter.count[s.dir.to_u64()] == 0u32 {
+        s.pick_out(t, .None)
+        s.say("None of these fit your pick above the map. All show.", false)
+        s.sift(t)
+        return
+    }
+    s.unpick(t)
+}
+
+/// Picks `on`, a kind or an age, on the map and in the list of files; with `None`, all of them.
+fn State.pick_out(mut s: State, t: fleam.Tree, on: Option<Sift>) {
+    if s.filter.legend == on { return }
+    s.filter.legend = on
+    if s.tab is .Files && !s.rows.twins && s.stage is .Choose && !s.search.on { s.list_anew(t) }
+}
+
+/// Whether the file `f` is of the kind or the age `on`.
+fn State.is_of(s: State, t: fleam.Tree, on: Sift, f: u64) -> bool {
+    match on { .Sort { sort } => s.sort_of(t, .File { file: f }).index() == sort, .Age { step } => age_of(t, t.file_mtime(f)) == step, _ => true }
+}
+
+/// Lets go of the picked thing when the map leaves it out.
+fn State.unpick(mut s: State, t: fleam.Tree) { if s.filter.narrows() && s.pick is .Some(h) && !s.filter.fits(t, what_of(h)) { s.pick = .None } }
+
+/// Takes out of `files` and `small` what `on` does not let through.
+priv fn State.pass(s: State, t: fleam.Tree, on: Sift, mut files: Vec<bool>, mut small: Vec<bool>) {
+    match on {
+        .Sort { sort } => {
+            let .Some(all) = s.known.sorted else { return }
+            for f in 0..t.files { if files[f] { files[f] = s.is_of(t, on, f) } }
+            for r in 0..t.dirs { if small[r] { small[r] = all.sort(r.to_u32()).index() == sort } }
+        },
+        .Age { step } => {
+            for f in 0..t.files { if files[f] { files[f] = s.is_of(t, on, f) } }
+            for r in 0..t.dirs { if small[r] { small[r] = age_of(t, t.newest_direct(r.to_u32())) == step } }
+        },
+        .Found { .. } => only_of(t, s.search.all, mut files, mut small),
+        .Listed { .. } => only_of(t, s.listed(), mut files, mut small),
+    }
+}
+
+/// Takes out of `files` and `small` what is not in `hits`.
+priv fn only_of(t: fleam.Tree, hits: Vec<fleam.Hit>, mut files: Vec<bool>, mut small: Vec<bool>) {
+    let has: Vec<bool> = Vec.filled(t.files, false)
+    let all: Vec<bool> = Vec.filled(t.dirs, false)
+    for h in hits {
+        match h {
+            .File { file } => has[file] = true,
+            // What is in a folder that was found is there already.
+            .Dir { dir } => if !all[dir.to_u64()] {
+                for d in dir..t.end(dir) { all[d.to_u64()] = true }
+                for f in t.files_under(dir).0..t.files_under(dir).1 { has[f] = true }
+            },
+        }
+    }
+    for f in 0..t.files { files[f] = files[f] && has[f] }
+    for r in 0..t.dirs { small[r] = small[r] && all[r] }
+}
+
+/// Adds up what fits in each folder, from the innermost ones outwards. A folder where everything fits is as large as ever, whatever names its files have elsewhere.
+priv fn Filter.add_up(mut f: Filter, t: fleam.Tree) {
+    let n = f.small.len()
+    let whole = f.small.clone()
+    // The bytes of the folders directly in each.
+    let kids: Vec<u64> = Vec.filled(n, 0u64)
+    f.disk = Vec.filled(n, 0u64)
+    f.count = Vec.filled(n, 0u32)
+    f.newest = Vec.filled(n, 0u32)
+    let r = n
+    while r > 0u64 {
+        r -= 1u64
+        let d = r.to_u32()
+        let (from, to) = t.files_in(d)
+        let large: u64 = 0u64
+        for x in from..to {
+            large += t.file_disk(x)
+            if f.files[x] { f.disk[r] += t.file_disk(x); f.count[r] += 1u32; f.newest[r] = std.num.max(f.newest[r], t.file_mtime(x)) } else { whole[r] = false }
+        }
+        if f.small[r] {
+            f.disk[r] += t.disk(d).saturating_sub(kids[r] + large)
+            f.count[r] += 1u32 + t.direct(d).saturating_sub((to - from).to_u32())
+            f.newest[r] = std.num.max(f.newest[r], t.newest_direct(d))
+        }
+        if whole[r] || f.disk[r] > t.disk(d) { f.disk[r] = t.disk(d) }
+        if r == 0u64 { break }
+        let up = t.parent(d).to_u64()
+        kids[up] += t.disk(d)
+        f.disk[up] += f.disk[r]
+        f.count[up] += f.count[r]
+        f.newest[up] = std.num.max(f.newest[up], f.newest[r])
+        if !whole[r] { whole[up] = false }
+    }
+}
+
+/// How the bytes in the folder `top` are shared out. Small files are as old as the newest thing beside them. A file with several names counts where the first of them is.
+fn shares(t: fleam.Tree, sorted: fleam.Sorted, top: u32) -> Shares {
+    let out = Shares { kinds: Vec.filled(fleam.SORTS, 0u64), ages: Vec.filled(AGES.len, 0u64) }
+    let seen: Vec<bool> = Vec.filled(t.inodes(), false)
+    // The files that are of another sort than their folder are in the order of the tree.
+    let k = sorted.odd.view_of().partition_point(|o: (u64, u64)| -> bool { o.0 < t.files_under(top).0 })
+    for d in top..t.end(top) {
+        let sort = sorted.sort(d).index()
+        let small = t.own(d)
+        for f in t.files_in(d).0..t.files_in(d).1 {
+            let odd = k < sorted.odd.len() && sorted.odd[k].0 == f
+            if t.file_nlink(f) < 2u16 {
+                small = small.saturating_sub(t.file_disk(f))
+                out.kinds[if odd { sorted.odd[k].1 } else { sort }] += t.file_disk(f)
+                out.ages[age_of(t, t.file_mtime(f))] += t.file_disk(f)
+            }
+            if odd { k += 1u64 }
+        }
+        for l in t.links_in(d).0..t.links_in(d).1 { if !std.mem.replace(mut seen[t.link(l).to_u64()], true) { small += t.inode_disk(t.link(l)) } }
+        out.kinds[sort] += small
+        out.ages[age_of(t, t.newest_direct(d))] += small
+    }
+    out
+}
+
+/// The button that leaves only what fits on the map, and how much that is. It is there while a filter is on.
+fn only_button(s: State, c: Look, narrow: bool, mut v: ui.View<Msg>) {
+    if s.filter.by.len() == 0u64 { return }
+    chip(mut v, c, only_label(s, narrow), c.ink, s.filter.only, s.filter.only, .Only)
+}
+
+/// Its words. A folder that grew counts there with all that it holds, and the list says how much of that is new.
+fn only_label(s: State, narrow: bool) -> str { if narrow || s.tab is .Growth { "Only these" } else { "Only these, ${bytes(s.filter.disk[s.dir.to_u64()])}" } }
+
+/// What the chips under the search write into it: the name of each, and the part of a search that means it.
+priv const LEAST: [(str, str); 2] = [("100 MB", ">100mb"), ("1 GB", ">1gb")]
+priv const UNCHANGED: [(str, str); 2] = [("6 months", ">6mo"), ("1 year", ">1y")]
+
+/// The least size and the least age that the search asks for, to click, and how much height is `left` below them. Each click changes what
+/// is written in the field.
+fn asks(s: State, c: Look, w: f32, left: f32, mut v: ui.View<Msg>) -> f32 {
+    // A narrow window has no room for both in one line.
+    if w < 340.0 {
+        limits(s, c, "Over", LEAST, mut v)
+        limits(s, c, "Unchanged for", UNCHANGED, mut v)
+        return left - 2.0 * SIEVE
+    }
+    v.row("asks", ui.Box { w: px(w) }) { mut v =>
+        limits(s, c, "Over", LEAST, mut v)
+        limits(s, c, if w < 400.0 { "Unchanged" } else { "Unchanged for" }, UNCHANGED, mut v)
+    }
+    left - SIEVE
+}
+
+priv fn limits(s: State, c: Look, says: str, all: [(str, str)], mut v: ui.View<Msg>) {
+    v.row(says, ui.Box { w: .Hug, h: px(SIEVE), align: .Center, gap: 6.0, pad: ui.Insets { left: 8.0, bottom: SIEVE - 26.0 } }) { mut v =>
+        v.text("for", says, v.style(ink(c.small, c.dim)))
+        for q in all { chip(mut v, c, q.0, c.dim, is_asked(s.search.text, q.1), false, .Narrow { word: q.1.clone() }) }
+    }
+}
+
+/// Whether the search `text` asks for the least size or the least age that `word` does.
+priv fn is_asked(text: str, word: str) -> bool {
+    let (has, wants) = (bounds(text), bounds(word))
+    if wants.0 > 0u64 { has.0 == wants.0 } else { has.1 == wants.1 }
+}
+
+/// The search `text` with `word` in place of what it says about the same, or without that when it says `word` already.
+fn narrowed(text: str, word: str) -> str {
+    let wants = bounds(word)
+    let out: Vec<str> = []
+    for part in text.split(" ") {
+        let says = bounds(part)
+        if part != "" && !((says.0 > 0u64 && wants.0 > 0u64) || (says.1 > 0u64 && wants.1 > 0u64)) { out.push(part.clone()) }
+    }
+    if !is_asked(text, word) { out.push(word.clone()) }
+    std.text.join(out, " ")
+}

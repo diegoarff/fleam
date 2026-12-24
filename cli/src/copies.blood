@@ -1,0 +1,131 @@
+/// Files that hold the same as another one.
+namespace fleam
+
+/// Smaller files are not worth a question.
+pub const COPY_MIN: u64 = 10_485_760u64
+priv const CHUNK: u64 = 262_144u64
+priv const STEP: u64 = 1_048_576u64
+
+/// Whether `d` is in a folder below `top` whose name starts with a dot, or is one. What is in there belongs to a program: Git keeps the same pack in every
+/// clone, and a second copy of each file in its large file storage.
+pub fn is_hidden(t: Tree, d: u32, top: u32) -> bool {
+    let at = d
+    while at != top && at != 0u32 { if t.name(at).starts_with(b".") { return true }; at = t.parent(at) }
+    false
+}
+
+/// Groups of large files under `top` with the same contents, the ones that waste most first. Each group
+/// starts with its oldest file. Looks only where people keep files of their own, unless `top` is itself another place. Files whose start, middle and
+/// end are equal count as the same; with `full`, only when every byte is.
+pub fn copies(t: Tree, s: Sorted, top: u32, taken: Vec<u32>, full: bool) -> Vec<Vec<u64>> needs { std.sys.Fs, std.os.Libc } {
+    let all: Vec<u64> = []
+    for f in t.files_under(top).0..t.files_under(top).1 {
+        // A file in the cloud takes no space here, and reading it would download it.
+        if t.file_size(f) < COPY_MIN || t.file_disk(f) < COPY_MIN || t.file_nlink(f) > 1u16 { continue }
+        let d = t.file_dir(f)
+        if !(s.sort(d) is .Files | .Projects) && s.sort(d) != s.sort(top) { continue }
+        let gone = false
+        for j in taken { if j != top && t.within(d, j) { gone = true; break } }
+        if !gone && !is_hidden(t, d, top) { all.push(f) }
+    }
+    all.sort_unstable_by(
+        |a: u64,
+        b: u64| -> std.Ordering {
+            let o = t.file_size(b).cmp(t.file_size(a))
+            if o is .Equal { t.file_mtime(a).cmp(t.file_mtime(b)).then(a.cmp(b)) } else { o }
+        },
+    )
+    let out: Vec<Vec<u64>> = []
+    let i: u64 = 0u64
+    while i < all.len() {
+        let end = i + 1u64
+        while end < all.len() && t.file_size(all[end]) == t.file_size(all[i]) { end += 1u64 }
+        let prints: Vec<(u64, u64)> = []
+        if end > i + 1u64 { for k in i..end { if print_of(t, all[k]) is .Some(print) { prints.push((print, k)) } } }
+        prints.sort_unstable()
+        let from: u64 = 0u64
+        while from < prints.len() {
+            let left: Vec<u64> = []
+            let print = prints[from].0
+            while from < prints.len() && prints[from].0 == print { left.push(all[prints[from].1]); from += 1u64 }
+            if !full { if left.len() > 1u64 { out.push(left) }; continue }
+            let paths: Vec<std.bytes.Bytes> = []
+            for f in left { paths.push(file_path(t, f)) }
+            for part in verified(paths, t.file_size(left[0]), std.sync.Atomic.new<bool>(false)) {
+                let group: Vec<u64> = []
+                for k in part { group.push(left[k]) }
+                if group.len() > 1u64 { out.push(group) }
+            }
+        }
+        i = end
+    }
+    out.sort_by(|a: Vec<u64>, b: Vec<u64>| -> std.Ordering { wasted(t, b).cmp(wasted(t, a)) })
+    out
+}
+
+/// What a group would free with only one of its files left.
+pub fn wasted(t: Tree, group: Vec<u64>) -> u64 {
+    let sum: u64 = 0u64
+    for i in 1..group.len() { sum += t.file_disk(group[i]) }
+    sum
+}
+
+/// A hash of the start, the middle and the end of file `f`, or `None` when it cannot be read or by now has another size or a second name.
+priv fn print_of(t: Tree, f: u64) -> Option<u64> needs { std.sys.Fs, std.os.Libc } {
+    try {
+        // By now it may be a pipe, and to open one would wait for its other end.
+        let x = std.sys.Fs.open_os(std.path.OsPath.from_owned_bytes(file_path(t, f)), .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move x)
+        let (size, now) = (t.file_size(f), x.fstat()?)
+        if std.sys.stat_size(now) != size.to_i64() || std.sys.stat_nlink(now) > 1u64 { return .None }
+        let print: u64 = 0u64
+        for at in [0u64, size / 2u64, size - CHUNK] { print = std.hash.wyhash(std.sys.Fs.read_exact_at(x, at, CHUNK)?.view_of(), print) }
+        .Some(print)
+    } catch { _ => .None }
+}
+
+/// Which of the files at `paths`, all of `size` bytes, hold the same, as groups of their places in `paths`. One that cannot be read is alone. Each
+/// file is read once, and no further than another one is like it. Once `stop` is set, the answer means nothing.
+pub fn verified(paths: Vec<std.bytes.Bytes>, size: u64, stop: std.sync.Atomic<bool>) -> Vec<Vec<u64>> needs { std.sys.Fs } {
+    let all: Vec<u64> = []
+    for i in 0..paths.len() { all.push(i) }
+    let (alone, groups): (Vec<Vec<u64>>, Vec<Vec<u64>>) = ([], [all])
+    // A new buffer for every step takes as long as the reading.
+    let spare: Vec<std.bytes.Bytes> = []
+    let at: u64 = 0u64
+    while at < size && groups.len() > 0u64 && !stop.load(.Relaxed) {
+        let next: Vec<Vec<u64>> = []
+        for group in groups {
+            let parts: Vec<(std.bytes.Bytes, Vec<u64>)> = []
+            for k in group {
+                let part = spare.try_pop() ?? std.bytes.Bytes.new()
+                if !read_part(paths[k], size, at, mut part) { alone.push([k]); spare.push(part); continue }
+                let like: Option<u64> = .None
+                for i in 0..parts.len() { if parts[i].0.view_of().eq(part.view_of()) { like = .Some(i); break } }
+                if like is .Some(i) { parts[i].1.push(k); spare.push(part) } else { parts.push((part, [k])) }
+            }
+            while parts.try_pop() is .Some((part, own)) {
+                spare.push(part)
+                if own.len() > 1u64 { next.push(own) } else { alone.push(own) }
+            }
+        }
+        groups = next
+        at += STEP
+    }
+    for g in groups { alone.push(g.clone()) }
+    alone
+}
+
+/// Reads what is at `at` of a file, up to [[STEP]] bytes, into `part`. False when that cannot be read or the file does not have `size` bytes any more.
+priv fn read_part(path: std.bytes.Bytes, size: u64, at: u64, mut part: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
+    part.clear()
+    let want = std.num.min(STEP, size - at)
+    try {
+        // It opens every time, for there can be more files than a program may have open.
+        let x = std.sys.Fs.open_os(std.path.OsPath.from_bytes(path.view_of()), .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move x)
+        if std.sys.Fs.size(x)? != size { return false }
+        while part.len() < want { if std.sys.Fs.read_at(x, at + part.len(), want - part.len(), mut part)? == 0u64 { return false } }
+        true
+    } catch { _ => false }
+}

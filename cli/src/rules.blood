@@ -1,0 +1,215 @@
+/// What can be deleted and comes back: names tools give the output they can rebuild, and the
+/// evidence on disk that tells such a directory from one that only shares the name.
+namespace fleam
+
+@derive(Eq)
+pub enum Where {
+    /// A path below the home directory.
+    Home
+    /// A directory of this name beside a file named by the evidence, in a project.
+    Beside { file: str }
+    /// A directory of this name that holds the evidence, but not the source.
+    Holds { file: str }
+    /// Any directory of this name.
+    Anywhere
+    /// Any directory whose name ends with this.
+    Ending
+    /// Any directory its tool marked with `CACHEDIR.TAG`, except a Python environment: uv marks
+    /// those too, and they hold installed programs.
+    Tagged
+    /// The trash of this user at the top of a disk that the home directory is not on.
+    Top
+    /// Each directory in a path below the home directory, unless another rule names it or something in it.
+    Each
+}
+
+/// One recognizable kind of rebuildable directory.
+pub struct Rule {
+    kind: str
+    /// A directory name, or a path for [[Where.Home]] and [[Where.Each]]. For [[Where.Beside]] it can be a name in a folder that stands there.
+    name: str
+    place: Where
+    /// Whether `clean` takes it without being told its kind.
+    safe: bool
+    /// What brings it back.
+    back: str
+}
+
+const WEB: str = "the project's next build or dev server"
+const INSTALL: str = "the project's package install (npm/pnpm/yarn/bun install)"
+const REFETCH: str = "the next install of packages"
+const RELINK: str = "an install in each project, and of each tool, that runs from it"
+const NPX: str = "the next `npx` of each tool, but not the data that a tool kept there"
+const FUZZ: str = "`go build`, and fuzzing for as long again; `go clean -cache` leaves what fuzzing found"
+const GAME: str = "the next start of each game"
+const HISTORY: str = "the next start of the app, but not the Local History of JetBrains IDEs and Android Studio"
+const RERUN: str = "the next run of the tool"
+const PLAYWRIGHT: str = "`npx playwright install`"
+
+pub const RULES: [Rule; 128] = [
+    Rule { kind: "node_modules", name: "node_modules", place: .Beside { file: "package.json" }, safe: true, back: INSTALL },
+    Rule { kind: "rust-build", name: "target", place: .Beside { file: "Cargo.toml" }, safe: true, back: "`cargo build`" },
+    Rule { kind: "web-build", name: ".next", place: .Beside { file: "package.json" }, safe: true, back: WEB },
+    Rule { kind: "web-build", name: ".nuxt", place: .Beside { file: "package.json" }, safe: true, back: WEB },
+    Rule { kind: "web-build", name: ".turbo/cache", place: .Beside { file: "package.json" }, safe: true, back: WEB },
+    Rule { kind: "web-build", name: ".svelte-kit", place: .Beside { file: "package.json" }, safe: true, back: WEB },
+    Rule { kind: "web-build", name: ".parcel-cache", place: .Beside { file: "package.json" }, safe: true, back: WEB },
+    Rule { kind: "web-build", name: ".angular/cache", place: .Beside { file: "package.json" }, safe: true, back: WEB },
+    // Beside these, Nx keeps release plans and its own wrapper, which belong to the source.
+    Rule { kind: "web-build", name: ".nx/cache", place: .Beside { file: "nx.json" }, safe: true, back: WEB },
+    Rule { kind: "web-build", name: ".nx/workspace-data", place: .Beside { file: "nx.json" }, safe: true, back: WEB },
+    Rule { kind: "python-env", name: ".venv", place: .Beside { file: "pyproject.toml" }, safe: true, back: "`uv sync` or the project's install" },
+    Rule {
+        kind: "python-env",
+        name: ".venv",
+        place: .Beside { file: "requirements.txt" },
+        safe: true,
+        back: "`pip install -r requirements.txt` in a new venv",
+    },
+    Rule { kind: "python-env", name: "venv", place: .Beside { file: "requirements.txt" }, safe: true, back: "`pip install -r requirements.txt` in a new venv" },
+    Rule { kind: "python-env", name: "venv", place: .Beside { file: "pyproject.toml" }, safe: true, back: "`uv sync` or the project's install" },
+    Rule { kind: "python-cache", name: "__pycache__", place: .Anywhere, safe: true, back: RERUN },
+    Rule { kind: "python-cache", name: ".mypy_cache", place: .Anywhere, safe: true, back: RERUN },
+    Rule { kind: "python-cache", name: ".pytest_cache", place: .Anywhere, safe: true, back: RERUN },
+    Rule { kind: "python-cache", name: ".ruff_cache", place: .Anywhere, safe: true, back: RERUN },
+    Rule { kind: "python-cache", name: ".tox", place: .Beside { file: "tox.ini" }, safe: true, back: RERUN },
+    Rule { kind: "python-cache", name: ".nox", place: .Beside { file: "noxfile.py" }, safe: true, back: RERUN },
+    Rule { kind: "zig-build", name: ".zig-cache", place: .Beside { file: "build.zig" }, safe: true, back: "`zig build`" },
+    Rule { kind: "zig-build", name: "zig-cache", place: .Beside { file: "build.zig" }, safe: true, back: "`zig build`" },
+    Rule { kind: "jvm-build", name: ".gradle", place: .Beside { file: "gradlew" }, safe: true, back: "`./gradlew build`" },
+    Rule { kind: "jvm-build", name: "build", place: .Beside { file: "gradlew" }, safe: true, back: "`./gradlew build`" },
+    Rule { kind: "jvm-build", name: "build", place: .Beside { file: "build.gradle" }, safe: true, back: "`./gradlew build`" },
+    Rule { kind: "jvm-build", name: "build", place: .Beside { file: "build.gradle.kts" }, safe: true, back: "`./gradlew build`" },
+    Rule { kind: "jvm-build", name: ".cxx", place: .Beside { file: "build.gradle" }, safe: true, back: "`./gradlew build`" },
+    Rule { kind: "jvm-build", name: ".cxx", place: .Beside { file: "build.gradle.kts" }, safe: true, back: "`./gradlew build`" },
+    Rule { kind: "jvm-build", name: "target", place: .Beside { file: "pom.xml" }, safe: true, back: "`mvn package`" },
+    Rule { kind: "jvm-build", name: "target", place: .Beside { file: "build.sbt" }, safe: true, back: "`sbt compile`" },
+    Rule { kind: "cmake-build", name: "build", place: .Holds { file: "CMakeCache.txt" }, safe: true, back: "`cmake` configure and build" },
+    Rule { kind: "cmake-build", name: "cmake-build-debug", place: .Holds { file: "CMakeCache.txt" }, safe: true, back: "`cmake` configure and build" },
+    Rule { kind: "cmake-build", name: "cmake-build-release", place: .Holds { file: "CMakeCache.txt" }, safe: true, back: "`cmake` configure and build" },
+    Rule { kind: "dart-build", name: ".dart_tool", place: .Beside { file: "pubspec.yaml" }, safe: true, back: "`flutter pub get`" },
+    Rule { kind: "dart-build", name: "build", place: .Beside { file: "pubspec.yaml" }, safe: true, back: "`flutter build`" },
+    Rule { kind: "ios-pods", name: "Pods", place: .Beside { file: "Podfile" }, safe: true, back: "`pod install`" },
+    Rule { kind: "elixir-build", name: "_build", place: .Beside { file: "mix.exs" }, safe: true, back: "`mix compile`" },
+    Rule { kind: "haskell-build", name: ".stack-work", place: .Beside { file: "stack.yaml" }, safe: true, back: "`stack build`" },
+    Rule { kind: "dotnet-build", name: "obj", place: .Holds { file: "project.assets.json" }, safe: true, back: "`dotnet build`" },
+    Rule { kind: "terraform", name: ".terraform/providers", place: .Beside { file: ".terraform.lock.hcl" }, safe: true, back: "`terraform init`" },
+    // Unity needs hours for this in a large game.
+    Rule {
+        kind: "unity-library",
+        name: "Library",
+        place: .Holds { file: "ArtifactDB" },
+        safe: false,
+        back: "the next start of the Unity editor, which imports every asset again",
+    },
+
+    Rule { kind: "package-cache", name: ".npm/_cacache", place: .Home, safe: true, back: REFETCH },
+    Rule { kind: "package-cache", name: ".bun/install/cache", place: .Home, safe: true, back: REFETCH },
+    Rule { kind: "package-cache", name: ".cache/yarn", place: .Home, safe: true, back: REFETCH },
+    Rule { kind: "package-cache", name: ".cache/pnpm", place: .Home, safe: true, back: REFETCH },
+    Rule { kind: "package-cache", name: ".cache/pip", place: .Home, safe: true, back: REFETCH },
+    Rule { kind: "package-cache", name: ".cache/uv", place: .Home, safe: true, back: REFETCH },
+    Rule { kind: "package-cache", name: ".cache/pypoetry/cache", place: .Home, safe: true, back: REFETCH },
+    Rule { kind: "package-cache", name: ".cache/pypoetry/artifacts", place: .Home, safe: true, back: REFETCH },
+    Rule { kind: "package-cache", name: ".cargo/registry", place: .Home, safe: true, back: "the next `cargo build`" },
+    Rule { kind: "package-cache", name: ".cargo/git", place: .Home, safe: true, back: "the next `cargo build`" },
+    Rule { kind: "package-cache", name: "go/pkg/mod", place: .Home, safe: true, back: REFETCH },
+    Rule { kind: "package-cache", name: ".gradle/caches", place: .Home, safe: true, back: "the next Gradle build" },
+    Rule { kind: "package-cache", name: ".gradle/wrapper/dists", place: .Home, safe: true, back: "the next `./gradlew`" },
+    // Beside these, Deno keeps what programs stored with `localStorage` and `Deno.openKv`.
+    Rule { kind: "package-cache", name: ".cache/deno/npm", place: .Home, safe: true, back: REFETCH },
+    Rule { kind: "package-cache", name: ".cache/deno/remote", place: .Home, safe: true, back: REFETCH },
+    Rule { kind: "package-cache", name: ".cache/deno/deps", place: .Home, safe: true, back: REFETCH },
+    Rule { kind: "build-cache", name: ".cache/deno/gen", place: .Home, safe: true, back: RERUN },
+    Rule { kind: "package-cache", name: ".cache/composer", place: .Home, safe: true, back: REFETCH },
+    Rule { kind: "package-cache", name: ".cache/node/corepack", place: .Home, safe: true, back: REFETCH },
+    Rule { kind: "package-cache", name: "Library/Caches/Homebrew", place: .Home, safe: true, back: "the next Homebrew install" },
+    Rule { kind: "build-cache", name: ".cache/go-build", place: .Home, safe: true, back: "`go build`" },
+    Rule { kind: "build-cache", name: ".cache/ccache", place: .Home, safe: true, back: "the next compile" },
+    Rule { kind: "build-cache", name: ".cache/sccache", place: .Home, safe: true, back: "the next compile" },
+    Rule { kind: "build-cache", name: ".cache/bazel", place: .Home, safe: true, back: "the next Bazel build" },
+    Rule { kind: "build-cache", name: ".cache/vcpkg/archives", place: .Home, safe: true, back: "the next vcpkg install" },
+    Rule { kind: "shader-cache", name: ".cache/mesa_shader_cache", place: .Home, safe: true, back: GAME },
+    Rule { kind: "shader-cache", name: ".cache/mesa_shader_cache_db", place: .Home, safe: true, back: GAME },
+    Rule { kind: "shader-cache", name: ".cache/nvidia", place: .Home, safe: true, back: GAME },
+    Rule { kind: "shader-cache", name: ".local/share/Steam/steamapps/shadercache", place: .Home, safe: true, back: GAME },
+    Rule { kind: "build-cache", name: ".cache/node-gyp", place: .Home, safe: true, back: "the next native install" },
+    Rule { kind: "build-cache", name: "Library/Developer/Xcode/DerivedData", place: .Home, safe: true, back: "the next Xcode build" },
+    // Go keeps the inputs that fuzzing found in its build cache, and `go clean -cache` leaves them.
+    Rule { kind: "app-cache", name: ".cache/go-build/fuzz", place: .Home, safe: false, back: FUZZ },
+    Rule { kind: "app-cache", name: "AppData/Local/go-build/fuzz", place: .Home, safe: false, back: FUZZ },
+    // While its hooks run, pre-commit keeps the changes that are not staged here and nowhere else.
+    Rule {
+        kind: "app-cache",
+        name: ".cache/pre-commit",
+        place: .Home,
+        safe: false,
+        back: "the next `pre-commit run`, but not the changes that a stopped one put aside",
+    },
+    // The history has versions of the user's files that are nowhere else.
+    Rule { kind: "app-cache", name: ".cache/JetBrains", place: .Home, safe: false, back: HISTORY },
+    Rule { kind: "app-cache", name: ".cache/Google", place: .Home, safe: false, back: HISTORY },
+    // A mount writes to this first, and uploads later.
+    Rule { kind: "app-cache", name: ".cache/rclone", place: .Home, safe: false, back: "the next `rclone mount`, but not files that were never uploaded" },
+    Rule { kind: "test-browser", name: ".cache/ms-playwright", place: .Each, safe: false, back: PLAYWRIGHT },
+    Rule { kind: "test-browser", name: ".cache/puppeteer", place: .Home, safe: false, back: "`npx puppeteer browsers install`" },
+    Rule { kind: "test-browser", name: ".cache/Cypress", place: .Home, safe: false, back: "`npx cypress install`" },
+    // Beside these, Hugging Face keeps the token of a login.
+    Rule { kind: "model-cache", name: ".cache/huggingface/hub", place: .Home, safe: false, back: "a download that can take hours" },
+    Rule { kind: "model-cache", name: ".cache/huggingface/datasets", place: .Home, safe: false, back: "a download that can take hours" },
+    Rule { kind: "model-cache", name: ".cache/huggingface/xet", place: .Home, safe: false, back: "a download that can take hours" },
+    Rule { kind: "model-cache", name: ".cache/torch", place: .Home, safe: false, back: "a download that can take hours" },
+    Rule { kind: "model-cache", name: ".ollama/models", place: .Home, safe: false, back: "`ollama pull` (but not models that were made only on this machine)" },
+    // Projects and installed tools have links into these, and stop working without them.
+    Rule { kind: "shared-packages", name: ".local/share/pnpm/store", place: .Home, safe: false, back: RELINK },
+    Rule { kind: "shared-packages", name: "AppData/Local/pnpm/store", place: .Home, safe: false, back: RELINK },
+    Rule { kind: "shared-packages", name: ".bun/install/cache/links", place: .Home, safe: false, back: RELINK },
+    Rule { kind: "shared-packages", name: ".yarn/berry/cache", place: .Home, safe: false, back: RELINK },
+    Rule { kind: "shared-packages", name: ".cache/pypoetry/virtualenvs", place: .Home, safe: false, back: RELINK },
+    // Some tools that `npx` runs keep their data beside their program, such as the memory of an agent.
+    Rule { kind: "shared-packages", name: ".npm/_npx", place: .Home, safe: false, back: NPX },
+    Rule { kind: "shared-packages", name: "AppData/Local/npm-cache/_npx", place: .Home, safe: false, back: NPX },
+    Rule { kind: "maven-repository", name: ".m2/repository", place: .Home, safe: false, back: "Maven (but not what was installed only on this machine)" },
+    Rule { kind: "trash", name: ".local/share/Trash", place: .Home, safe: false, back: "nothing: these are files somebody deleted" },
+    Rule { kind: "trash", name: ".Trash", place: .Home, safe: false, back: "nothing: these are files somebody deleted" },
+    Rule { kind: "trash", name: "", place: .Top, safe: false, back: "nothing: these are files somebody deleted" },
+
+    Rule { kind: "package-cache", name: "AppData/Local/npm-cache/_cacache", place: .Home, safe: true, back: REFETCH },
+    Rule { kind: "package-cache", name: "AppData/Local/pnpm-cache", place: .Home, safe: true, back: REFETCH },
+    Rule { kind: "package-cache", name: "AppData/Local/Yarn/Cache", place: .Home, safe: true, back: REFETCH },
+    Rule { kind: "shared-packages", name: "AppData/Local/Yarn/Berry/cache", place: .Home, safe: false, back: RELINK },
+    Rule { kind: "package-cache", name: "AppData/Local/pip/cache", place: .Home, safe: true, back: REFETCH },
+    Rule { kind: "package-cache", name: "AppData/Local/pypoetry/Cache/cache", place: .Home, safe: true, back: REFETCH },
+    Rule { kind: "package-cache", name: "AppData/Local/pypoetry/Cache/artifacts", place: .Home, safe: true, back: REFETCH },
+    Rule { kind: "package-cache", name: "AppData/Local/deno/npm", place: .Home, safe: true, back: REFETCH },
+    Rule { kind: "package-cache", name: "AppData/Local/deno/remote", place: .Home, safe: true, back: REFETCH },
+    Rule { kind: "package-cache", name: "AppData/Local/Composer", place: .Home, safe: true, back: REFETCH },
+    Rule { kind: "shared-packages", name: "AppData/Local/pypoetry/Cache/virtualenvs", place: .Home, safe: false, back: RELINK },
+    Rule { kind: "package-cache", name: "AppData/Local/uv/cache", place: .Home, safe: true, back: REFETCH },
+    Rule { kind: "package-cache", name: "AppData/Local/NuGet/v3-cache", place: .Home, safe: true, back: REFETCH },
+    Rule { kind: "package-cache", name: ".nuget/packages", place: .Home, safe: true, back: "`dotnet restore`" },
+    Rule { kind: "package-cache", name: "scoop/cache", place: .Home, safe: true, back: "the next Scoop install" },
+    Rule { kind: "build-cache", name: "AppData/Local/go-build", place: .Home, safe: true, back: "`go build`" },
+    Rule { kind: "build-cache", name: "AppData/Local/node-gyp/Cache", place: .Home, safe: true, back: "the next native install" },
+    Rule { kind: "build-cache", name: "AppData/Local/deno/gen", place: .Home, safe: true, back: RERUN },
+    Rule { kind: "build-cache", name: "AppData/Local/Mozilla/sccache/cache", place: .Home, safe: true, back: "the next compile" },
+    Rule { kind: "build-cache", name: "AppData/Local/vcpkg/archives", place: .Home, safe: true, back: "the next vcpkg install" },
+    Rule {
+        kind: "build-cache",
+        name: "AppData/Local/UnrealEngine/Common/DerivedDataCache",
+        place: .Home,
+        safe: true,
+        back: "the next start of the Unreal editor",
+    },
+    Rule { kind: "shader-cache", name: "AppData/Local/D3DSCache", place: .Home, safe: true, back: GAME },
+    Rule { kind: "shader-cache", name: "AppData/Local/NVIDIA/DXCache", place: .Home, safe: true, back: GAME },
+    Rule { kind: "shader-cache", name: "AppData/LocalLow/NVIDIA/PerDriverVersion/DXCache", place: .Home, safe: true, back: GAME },
+    Rule { kind: "test-browser", name: "AppData/Local/Cypress/Cache", place: .Home, safe: false, back: "`npx cypress install`" },
+    Rule { kind: "test-browser", name: "AppData/Local/ms-playwright", place: .Each, safe: false, back: PLAYWRIGHT },
+    Rule { kind: "temporary", name: "AppData/Local/Temp", place: .Each, safe: false, back: "nothing: programs leave working files here" },
+    Rule { kind: "trash", name: "$$Recycle.Bin", place: .Anywhere, safe: false, back: "nothing: these are files somebody deleted" },
+
+    Rule { kind: "leftover", name: DOOMED, place: .Ending, safe: true, back: "nothing: fleam was deleting this when it was stopped" },
+    Rule { kind: "tagged-cache", name: "", place: .Tagged, safe: false, back: "the tool that marked it as a cache, unless somebody marked it by hand" },
+    Rule { kind: "app-cache", name: ".cache", place: .Each, safe: false, back: "the next run of the app, unless it keeps data of its own there" },
+]

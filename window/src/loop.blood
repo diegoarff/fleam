@@ -1,0 +1,316 @@
+/// The loop of the window: what it does from one frame to the next, until somebody closes it.
+namespace fleamwindow
+
+/// The next thing that came through `from`; with `wait`, once there is one.
+priv fn next<T: ?Discard + std.Portable>(from: std.sync.Channel<T>, wait: bool) -> Option<T> {
+    if wait { return try { .Some(from.recv()?) } catch { std.sync.ChannelClosed { .. } => .None } }
+    match from.try_recv() { .Ok(item) => .Some(move item), .Err(_) => .None }
+}
+
+/// What the first scan of a place has found so far: it is shown until there is a whole tree.
+priv linear struct Rough {
+    sketch: fleam.Sketch, tree: Option<fleam.Answer>
+    /// When the tree was made, and whether there is more by now.
+    made: u64, grown: bool
+}
+
+priv fn Rough.new(run: u64) -> Rough { Rough { sketch: fleam.Sketch.new(run), tree: .None, made: 0u64, grown: false } }
+
+/// Starts over for scan number `run`.
+priv fn Rough.restart(mut g: Rough, run: u64) { Rough.release(std.mem.replace(mut g, Rough.new(run))) }
+
+priv fn Rough.release(move g: Rough) {
+    let Rough { tree, .. } = move g
+    if move tree is .Some(a) { fleam.Answer.release(move a) }
+}
+
+/// Listens to the scan, and makes the tree anew twice a second while that finds more; with a `whole` tree there, drops it. Answers whether
+/// `s` now shows a new one.
+priv fn Rough.follow(mut g: Rough, mut s: State, meter: fleam.Meter, whole: bool) -> bool needs { std.sys.Clock, std.os.Libc, std.tasks.Tasks, fleam.DiskSys } {
+    while meter.heard.try_recv() is .Ok(heard) { if !whole { g.sketch.add(heard); g.grown = true } }
+    let now = std.sys.Clock.wall().ns.to_u64()
+    if !whole && !(g.grown && now > g.made + fleam.NS / 2u64) { return false }
+    g.grown = false
+    let next: Option<fleam.Answer> = if whole { .None } else { g.sketch.answer(s.path, now) }
+    let made = next is .Some(_)
+    if next is .Some(a) { g.made = now; s.dir = a.dir; s.units_rev += 1u64 }
+    if std.mem.replace(mut g.tree, move next) is .Some(old) { fleam.Answer.release(move old) }
+    made
+}
+
+/// Follows the scan and the disk for the [[Pulse]].
+priv struct Gauge {
+    at: Pulse = Pulse {}
+    /// When what is free was last measured, and how much that was before a deletion.
+    measured: u64 = 0u64, before: u64 = 0u64
+}
+
+/// Brings the numbers up to `now`. What is free is measured every ten seconds, and five times a second during a deletion.
+priv fn Gauge.read(mut g: Gauge, s: State, meter: fleam.Meter, now: u64) needs { std.os.Libc, fleam.DiskSys } {
+    g.at.now = now
+    g.at.seen = meter.entries.load(.Relaxed)
+    g.at.bytes = meter.bytes.load(.Relaxed)
+    let deletes = s.busy is .Deleting | .Emptying
+    if now > g.measured + if deletes { fleam.NS / 5u64 } else { 10u64 * fleam.NS } {
+        g.measured = now
+        let free = room(s.path)
+        // A change that no figure shows is not worth drawing.
+        if deletes || bytes(free) != bytes(g.at.free) { g.at.free = free }
+    }
+    g.at.freed = if deletes { g.at.free.saturating_sub(g.before) } else { 0u64 }
+}
+
+/// How much is free on the disk that `path` is on, or 0.
+priv fn room(path: str) -> u64 needs { std.os.Libc, fleam.DiskSys } { try { fleam.place_of(path)?.1.avail } catch { std.os.Errno { .. } => 0u64 } }
+
+/// Holds back a press that was meant for what was there a moment before.
+priv struct Guard {
+    /// When a question or a menu came or went, or the buttons at the foot changed; and what was open then.
+    turned: u64 = 0u64, open: (Option<Dialog>, Option<Context>)
+    /// When the last press of Delete came. A key that is held down sends one after another.
+    tossed: u64 = 0u64
+}
+
+priv fn Guard.look(mut g: Guard, s: State, now: u64) { if (s.dialog, s.context) != g.open { g.open = (s.dialog, s.context); g.turned = now } }
+
+/// How far the second is over in which the review that has just opened deletes nothing, from 0 to 1. Whoever clicks twice, a little slowly, has not
+/// read what it lists.
+priv fn Guard.ripe(g: Guard, s: State, now: u64) -> f32 {
+    if !(s.stage is .Review) || now >= g.turned + fleam.NS { return 1.0 }
+    (now.saturating_sub(g.turned).to_f64() / fleam.NS.to_f64()).to_f32()
+}
+
+/// Whether `msg` comes too soon to be meant for what is there now.
+priv fn Guard.stops(mut g: Guard, s: State, msg: Msg, now: u64) -> bool {
+    let turns = msg is .Review | .Dialog { .. } | .Goal { .. } | .Clear | .Yes
+    let idle = msg is .Tick | .Again | .Hush { .. } | .Over { .. } | .Shine { .. } | .Scroll { .. } | .Choice { .. } | .Quit
+    let answers = (s.dialog is .Some(_) || s.context is .Some(_)) && !idle
+    let does = turns || answers || msg is .Go | .Back | .Press { .. } | .Pick { .. } | .Mark1 { .. }
+    if does && now < g.turned + fleam.NS / 5u64 * 2u64 { return true }
+    if msg is .Go && now < g.turned + fleam.NS { return true }
+    if turns { g.turned = now }
+    if msg is .Toss { return now < std.mem.replace(mut g.tossed, now) + fleam.NS / 7u64 }
+    false
+}
+
+/// Shows the window until it is closed. A picture has no one to wait for a later frame, so it waits for the worker.
+fn run(
+    mut s: State, args: Args, store: str, meter: fleam.Meter, jobs: std.sync.Channel<Job>, errands: std.sync.Channel<Errand>, news: std.sync.Channel<News>,
+    shots: std.sync.Channel<Shot>, prints: std.sync.Channel<Print>,
+) needs { std.tasks.Tasks, ui.WindowHost, ui.desktop.Host, std.sys.Clock, std.sys.Fs, std.os.Libc, fleam.DiskSys, Typeface } {
+    let got: Option<fleam.Answer> = .None
+    let rough = Rough.new(1u64)
+    let (gauge, guard, scene) = (Gauge {}, Guard { open: (.None, .None) }, Scene {})
+    // The visit whose tree is known.
+    let known: u64 = 0u64
+    // Whether the next frame can show something new, and so ask for pictures.
+    let fresh = true
+    let cursor = ui.PointerCursor.Default
+    let alone = std.tasks.Tasks.width() == 1u64
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    for i in 0..FACES.len { r.font(FACES[i].0, typeface(store, i), 0u8) }
+    loop {
+        for want in std.mem.replace(mut s.want, []) {
+            s.start(want, mut got, mut rough, mut gauge, meter, jobs, errands, r.window_handle(ui.app.MAIN))
+            r.invalidate_all()
+        }
+        while next(news, s.still && (!(s.busy is .No) || s.trees.asked.len() > 0u64)) is .Some(item) {
+            got = hear(mut s, meter, move got, move item)
+            gauge.measured = 0u64
+            if got is .Some(a) && s.known.sorted is .Some(_) && known != s.visit {
+                if known == 0u64 { begin(mut s, args, a.tree()) }
+                known = s.visit
+                // A saved tree is shown at once, and then brought up to date.
+                if !s.still && std.sys.Clock.wall().ns.to_u64() > a.tree().scanned() + 60u64 * fleam.NS { s.want.push(.Look { max_age: 0u64 }) }
+            }
+            r.invalidate_all()
+        }
+        if s.want.len() > 0u64 { continue }
+        if rough.follow(mut s, meter, got is .Some(_)) { r.invalidate_all() }
+        if got is .Some(a) { s.sift(a.tree()) }
+        while next(prints, s.still && scene.album.waiting > 0u64) is .Some(p) {
+            let _ = r.with_window(ui.app.MAIN) { mut w => scene.album.keep(p, mut w) }
+            fresh = true
+            r.invalidate_all()
+        }
+        // On one processor nothing else runs while the window system waits for an event, but it does while this thread sleeps.
+        if alone { std.sys.Clock.sleep(std.time.millis(8)); r.wake_now() }
+        if fresh { r.wake_now(); fresh = false }
+
+        let now = std.sys.Clock.wall().ns.to_u64()
+        guard.look(s, now)
+        gauge.read(s, meter, now)
+        let ripe = guard.ripe(s, now)
+        if std.mem.replace(mut gauge.at.ripe, ripe) != ripe { r.invalidate_all() }
+        let waits = scene.album.waiting > 0u64
+        let more = r.next(
+            mut s,
+            { s, mut sh =>
+                let theme: ui.tokens.Theme = if s.colors is .Light { .Light } else { .Dark }
+                sh.window_with(ui.app.MAIN, "fleam", ui.app.WindowSpec { theme, ..ui.app.WindowSpec.standard(args.width.to_f32(), args.height.to_f32()) })
+                clocks(s, waits || ripe < 1.0, mut sh)
+            },
+            { _w, s, mut v => draw(s, got, rough.tree, gauge.at, mut scene, mut v) },
+            { mut s, move msg, mut cmds =>
+                fresh = true
+                if s.still { cmds.focus(ui.Id.none()); return }
+                if msg is .Quit { cmds.quit() }
+                if !guard.stops(s, msg, std.sys.Clock.wall().ns.to_u64()) { s.answer(got, msg, mut cmds) }
+            },
+        )
+        if !more { break }
+
+        for shot in std.mem.replace(mut scene.album.asks, []) { let _ = shots.send(shot.clone()) }
+        // Pixels in a point: of the display, or of the picture that is drawn without one.
+        let (fine, new): (f32, bool) = (1.0, false)
+        let _ = r.with_window(ui.app.MAIN) { mut w =>
+            let (zoom, was) = (s.zoom.to_f32() / 1000.0, w.ui_scale())
+            // The window itself stays as large as it is.
+            if !s.still && zoom != was && w.set_ui_scale(s.zoom) {
+                w.set_logical_size((scene.wide * was / zoom).round().to_u32(), (scene.high * was / zoom).round().to_u32())
+            }
+            fine = if w.window_display() is .Some(d) && d.scale > 0.0 { d.scale * zoom } else { std.num.max(w.pixel_size().w.to_f32() / scene.wide, 1.0) }
+            new = s.colors is .Blood && scene.screens.make(fine, mut w)
+        }
+        scene.album.fit(fine)
+        if new { fresh = true; r.invalidate_all() }
+        if s.drawn(got, scene, r.ringed(ui.app.MAIN)) { r.invalidate_all() }
+        let shape = if s.grip is .Off { ui.PointerCursor.Default } else { ui.PointerCursor.ResizeEW }
+        if shape != cursor && !s.still { cursor = shape; let _ = ui.WindowHost.set_cursor(r.window_handle(ui.app.MAIN), shape.raw()); () }
+    }
+    if move got is .Some(a) { fleam.Answer.release(move a) }
+    Rough.release(move rough)
+}
+
+/// Does what the arguments ask for once the tree is known.
+priv fn begin(mut s: State, args: Args, t: fleam.Tree) {
+    if args.pick is .Some(text) {
+        if hit_by(t, if text.starts_with(s.path) { text.clone() } else { "${s.path}/$text" }) is .Some(hit) { s.on(.Some(t), Msg.Pick { hit }) }
+    }
+    if args.find is .Some(text) { s.on(.Some(t), Msg.Query { text: text.clone() }) }
+    if args.show == .Some("review") { s.on(.Some(t), Msg.Review) }
+}
+
+/// Does what `want` says, or gives it to a worker. `window` is the handle of the window.
+priv fn State.start(
+    mut s: State, want: Want, mut got: Option<fleam.Answer>, mut rough: Rough, mut gauge: Gauge, meter: fleam.Meter, jobs: std.sync.Channel<Job>,
+    errands: std.sync.Channel<Errand>, window: u64,
+) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.os.Libc, fleam.DiskSys } {
+    match want {
+        .Leave => {
+            if std.mem.replace(mut got, .None) is .Some(a) { fleam.Answer.release(move a) }
+            rough.restart(meter.run.load(.Relaxed) + 1u64)
+            gauge.measured = 0u64
+            meter.entries.store(0u64, .Relaxed)
+            meter.stop.store(true, .Relaxed)
+        },
+        .Copy { text } => { let _ = ui.engine.host_clipboard_write(window, text); () },
+        .Visit { path } => s.visit_path(if got is .Some(a) { .Some(a.tree()) } else { .None }, path),
+        // The dialog of Windows belongs to the thread that has the window.
+        .Choose => if std.os.target() is .Windows { s.choose_here() } else { send(errands, Errand.Choose { from: s.path.clone() }) },
+        .Ask => send(errands, Errand.Ask { path: s.path.clone() }),
+        .Show { path } => send(errands, Errand.Show { path: path.clone() }),
+        .View { path } => send(errands, Errand.View { path: path.clone() }),
+        .Remove { app } => if got is .Some(a) {
+            send(errands, Errand.Remove { app: s.known.apps[app].clone(), at: fleam.path_text(a.tree(), s.known.apps[app].dir) })
+        },
+        .Compare { groups } => send(errands, Errand.Compare { groups: groups.clone(), visit: s.visit }),
+        .Judge { paths, repositories } => send(errands, Errand.Judge { paths: paths.clone(), repositories: repositories.clone(), visit: s.visit }),
+        .Look { .. } | .Check | .Go | .Toss | .Undo { .. } | .Empty => {
+            if job_for(mut s, if got is .Some(a) { .Some(a.tree()) } else { .None }, want) is .Some(job) {
+                if s.busy is .Deleting | .Emptying { gauge.before = room(s.path) }
+                let _ = jobs.send(move job)
+            }
+        },
+    }
+}
+
+/// Hands `errand` to who is free. Once the window closes, nobody is.
+priv fn send(errands: std.sync.Channel<Errand>, move errand: Errand) { let _ = errands.send(move errand); () }
+
+/// Goes to the folder at `path`, or says why not.
+priv fn State.visit_path(mut s: State, t: Option<fleam.Tree>, path: str) needs { std.sys.Fs, fleam.DiskSys } {
+    // Empty when there is nothing there.
+    let (to, is_dir) = try {
+        let at = fleam.resolved(fleam.from_home(path, s.home))?
+        let kind = std.sys.Fs.stat(at)?.kind
+        (at, kind is .Dir)
+    } catch {
+        std.sys.IoError { .. } => ("", false),
+    }
+    if is_dir {
+        s.on(t, Msg.Place { path: to })
+    } else {
+        s.wrong = if to == "" { "There is no such folder." } else { "That is a file, not a folder." }
+    }
+}
+
+/// Windows: lets the user choose the folder to go to, and waits for that.
+priv fn State.choose_here(mut s: State) needs { ui.desktop.Host } {
+    let opts = ui.desktop.OpenFileOptions {
+        title: .Some("Choose a folder to look at"),
+        directory: .Some(s.path.replace("/", "\\")),
+        can_choose_files: false,
+        can_choose_directories: true,
+    }
+    s.choosing = false
+    if try { ui.desktop.open_files(opts)? } catch { _ => .None } is .Some(all) && all.len() > 0u64 { s.want.push(.Visit { path: all[0].clone() }) }
+}
+
+/// Sets when the window next wakes by itself; `soon` is for pictures that are on their way, and for the button that fills.
+priv fn clocks(s: State, soon: bool, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    if soon { sh.every("soon", std.time.millis(16), Msg.Tick) }
+    if !(s.busy is .No) || s.asking || s.trees.asked.len() > 0u64 { sh.every("news", std.time.millis(30), Msg.Tick) }
+    if s.word.text != "" { sh.every("word${s.word.no}", std.time.seconds(5), Msg.Hush { no: s.word.no }) }
+    if s.awaits is .Some(_) { sh.every("app", std.time.seconds(15), Msg.Again) }
+    sh.every("clock", std.time.seconds(10), Msg.Tick)
+}
+
+/// Whether a menu or a question lies over the window.
+priv fn State.covered(s: State) -> bool { s.menu || s.dialog is .Some(_) || s.context is .Some(_) }
+
+/// Does what `msg` says, and moves the focus along.
+priv fn State.answer(mut s: State, got: Option<fleam.Answer>, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if msg is .Search { cmds.focus(s.find) }
+    if msg is .Results { cmds.focus(s.list) }
+    // The ring goes along with what the keys move.
+    if !s.typing() && s.rows.lines.len() > 0u64 && msg is .Move { .. } | .Fold | .Unfold { cmds.focus(s.list) }
+    if msg is .Step { .. } | .Reach { .. } { cmds.focus(s.chart) }
+    let menu = s.menu
+    let (over, searched) = (s.covered(), s.search.on)
+    let query = s.search.text.clone()
+    let typed = msg is .Query { .. }
+    s.on(if got is .Some(a) { .Some(a.tree()) } else { .None }, msg)
+    if got is .Some(a) { s.sift(a.tree()) }
+    if s.menu && !menu { cmds.focus(s.field) }
+    // When what lay over the list and the map is closed, the ring goes back to where the keys are.
+    if (over || searched && !s.search.on) && !s.covered() {
+        let at_row = s.rows_have_keys() && s.rows.cursor is .Some(_)
+        cmds.focus(if s.typing() { s.find } else if at_row { s.list } else if s.pick is .Some(_) { s.chart } else { ui.Id.none() })
+    }
+    // A search that was picked from the list can be changed.
+    if s.search.on && s.search.text != query && !typed { cmds.focus(s.find) }
+}
+
+/// Takes in what only a drawn frame can tell: how much room there is, which control is which, and that `ring` has the focus ring. Answers
+/// whether that changes the picture.
+priv fn State.drawn(mut s: State, got: Option<fleam.Answer>, scene: Scene, ring: ui.Id) -> bool {
+    let changed = false
+    // What is said about the picked thing may lie where its row was.
+    let less = scene.pane.room < s.rows.pane.room
+    s.rows.pane = scene.pane
+    if less && s.rows.cursor is .Some(_) { s.see(s.rows.spot); changed = true }
+    s.field = scene.field
+    s.find = scene.find
+    s.list = scene.list
+    s.chart = scene.chart
+    s.tabs = scene.tabs.clone()
+    if scene.roomy != s.roomy { s.roomy = scene.roomy; changed = true }
+    if ring != s.ring {
+        s.ring = ring
+        if got is .Some(a) { s.land(a.tree()) }
+        changed = true
+    }
+    changed
+}

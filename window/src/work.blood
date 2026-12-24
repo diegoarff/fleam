@@ -1,0 +1,293 @@
+/// The workers that find out what the window shows, and that delete, without stopping the window.
+namespace fleamwindow
+
+/// What takes longer to find out than the tree itself.
+struct Found {
+    junk: Vec<fleam.Junk>, locked: Vec<fleam.Junk>, shared: fleam.Joint, apart: fleam.Joint, worktrees: Vec<u32>, sorted: fleam.Sorted, apps: Vec<fleam.App>, grew: Vec<fleam.Growth>
+    /// See [[most_of]] and [[shares]].
+    most: Vec<u8>, all: Shares
+    /// When the scan that growth is measured from was made, or 0.
+    since: u64
+    /// The large things in the trash, and how many things there are with the small ones.
+    thrown: Vec<fleam.Thrown>, thrown_count: u64
+    models: Map<u64, str>
+}
+
+/// A place to look at, and how old what is known about it may be.
+struct Site { path: str, home: str, how: fleam.Ask, visit: u64 }
+
+enum Job {
+    Look { look: Site }
+    /// Rows of tree number `no`. The tree is read again after it, as after an [[Job.Undo]].
+    Go { no: u64, picks: Vec<fleam.Junk>, marks: Vec<fleam.Hit>, look: Site }
+    Check { no: u64, picks: Vec<fleam.Junk>, home: str }
+    Undo { moved: Vec<fleam.Moved>, look: Site }
+}
+
+/// Files of `size` bytes at `paths` that look the same, and the [[print_name]] each.
+struct Twins { names: Vec<u64>, paths: Vec<std.bytes.Bytes>, size: u64 }
+
+/// A job that nothing else waits for.
+enum Errand {
+    Ask { path: str }
+    Show { path: str }
+    View { path: str }
+    Remove { app: fleam.App, at: str }
+    Choose { from: str }
+    Judge { paths: Vec<str>, repositories: Vec<str>, visit: u64 }
+    Compare { groups: Vec<Twins>, visit: u64 }
+}
+
+/// Why there is a new tree.
+enum Cause { Scan, Gone { gone: fleam.Gone }, Back { moved: Vec<fleam.Moved>, left: Vec<fleam.Moved> } }
+
+linear enum News {
+    /// `found` may follow by itself. Each tree has its own number.
+    Tree { got: fleam.Answer, no: u64, found: Option<Found>, disks: Vec<(str, fleam.Volume, bool)>, visit: u64, cause: Cause }
+    Found { found: Found }
+    Copies { groups: Vec<Vec<u64>>, visit: u64 }
+    /// Which files of one of the [[Twins]] have the same bytes, by their names.
+    Compared { groups: Vec<Vec<u64>>, visit: u64 }
+    /// The folders that cannot go now, and why.
+    Checked { holds: Vec<(u32, fleam.CleanRow)> }
+    Asked { how: fleam.Asked }
+    Removing { name: str, path: str, ok: bool }
+    Failed { why: str }
+    /// What git said about a worktree; and after all of them, which ones it lists though they are gone.
+    Judged { tree: fleam.Worktree, visit: u64 }
+    Stale { list: Vec<fleam.Stale>, visit: u64 }
+    /// The folder that the user chose, if any.
+    Chosen { path: Option<str> }
+    /// What nothing on this system could do.
+    Unable { why: str }
+}
+
+/// Does `jobs` one at a time until they are closed. It keeps its own view of the tree the window shows.
+fn work(store: str, meter: fleam.Meter, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, fleam.DiskSys }
+{
+    let tree: Option<fleam.Answer> = .None
+    let at: u64 = 0u64
+    let no: u64 = 0u64
+    // When the user last saw what leaves.
+    let seen: u64 = 0u64
+    loop {
+        let job = try { jobs.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+        try {
+            match move job {
+                .Look { look } => renew(store, meter, news, look, .Scan, mut tree, mut at, mut no)?,
+                // The same row of another tree is something else.
+                .Check { no: of, .. } | .Go { no: of, .. } if of != no => tell(
+                    news, News.Failed { why: "The disk was scanned again meanwhile. Try once more." },
+                ),
+                .Check { picks, home, .. } => if tree is .Some(a) {
+                    seen = std.sys.Clock.wall().ns.to_u64()
+                    let gone = fleam.reclaim(store, a, home, picks, fleam.IDLE_DAYS, [], .None, fleam.WORKERS)?
+                    let holds: Vec<(u32, fleam.CleanRow)> = []
+                    for i in 0..picks.len() { if gone.rows[i].state != .Ready { holds.push((picks[i].dir, gone.rows[i].clone())) } }
+                    tell(news, News.Checked { holds })
+                },
+                .Go { picks, marks, look, .. } => {
+                    let cause: Cause = if tree is .Some(a) {
+                        .Gone { gone: fleam.reclaim(store, a, look.home, picks, fleam.IDLE_DAYS, marks, .Some(seen), fleam.WORKERS)? }
+                    } else {
+                        .Scan
+                    }
+                    renew(store, meter, news, look, move cause, mut tree, mut at, mut no)?
+                },
+                .Undo { moved, look } => {
+                    let left: Vec<fleam.Moved> = if tree is .Some(a) { fleam.restore(store, a, look.home, moved, fleam.WORKERS)? } else { [] }
+                    renew(store, meter, news, look, .Back { moved, left }, mut tree, mut at, mut no)?
+                },
+            }
+        } catch {
+            std.os.Errno { code } => if code != fleam.STOPPED {
+                tell(
+                    news,
+                    News.Failed {
+                        why: if code == std.os.ENOENT {
+                            "There is no such folder"
+                        } else if code == std.os.EACCES {
+                            "fleam may not look in there"
+                        } else if code == std.os.ENOTDIR {
+                            "This is a file. Open the folder that it is in"
+                        } else {
+                            "The system refused (error $code)"
+                        }
+                    },
+                )
+            },
+        }
+    }
+    if move tree is .Some(old) { fleam.Answer.release(move old) }
+}
+
+/// Finds out about the place of `look`, tells the window, and keeps the tree as `tree`, of visit `at` and with number `no`.
+priv fn renew(
+    store: str, meter: fleam.Meter, news: std.sync.Channel<News>, look: Site, move cause: Cause, mut tree: Option<fleam.Answer>, mut at: u64, mut no: u64,
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, fleam.DiskSys } fails { std.os.Errno } {
+    meter.clear()
+    let got = fleam.answer(store, look.path, look.home, look.how, meter)?
+    let visit = look.visit
+    // The first tree of a place is worth showing before everything about it is known.
+    let first = visit != at
+    at = visit
+    no += 1u64
+    if first { tell(news, News.Tree { got: got.twin(store), no, found: .None, disks: fleam.disks(look.path), visit, cause: .Scan }) }
+    let found = find(store, got, look.home)
+    let (taken, sorted) = (dirs_of(found.junk), found.sorted.clone())
+    for j in found.locked { taken.push(j.dir) }
+    tell(
+        news,
+        if first { News.Found { found } } else {
+            News.Tree { got: got.twin(store), no, found: .Some(found), disks: fleam.disks(look.path), visit, cause: move cause }
+        },
+    )
+    tell(news, News.Copies { groups: fleam.copies(got.tree(), sorted, 0u32, taken, false), visit })
+    if std.mem.replace(mut tree, .Some(move got)) is .Some(old) { fleam.Answer.release(move old) }
+}
+
+/// Runs errands one at a time until there are no more, or until `stop` is set.
+fn run_errands(store: str, git: Option<fleam.Git>, errands: std.sync.Channel<Errand>, news: std.sync.Channel<News>, stop: std.sync.Atomic<bool>)
+    needs { std.sys.Fs, std.sys.Process, std.os.Libc, std.tasks.Tasks, fleam.DiskSys }
+{
+    loop {
+        let errand = try { errands.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+        match move errand {
+            .Ask { path } => tell(news, News.Asked { how: fleam.ask_admin(path, store) }),
+            .Show { path } => if !reveal(path) { tell(news, News.Unable { why: "No program on this computer can show it." }) },
+            .View { path } => if !open_file(path) { tell(news, News.Unable { why: "No program on this computer can open it." }) },
+            .Choose { from } => tell(
+                news,
+                match choose(from) {
+                    .Ok(path) => News.Chosen { path },
+                    .Err(_) => News.Unable { why: "No program on this computer lets you choose a folder. Type its path instead." },
+                },
+            ),
+            .Judge { paths, repositories, visit } => {
+                let (out, count) = (std.sync.Channel.new<fleam.Worktree>(0u64), paths.len())
+                scope {
+                    let judges = fork { fleam.judge_all(git, paths, out) }
+                    for _ in 0..count {
+                        let tree = try { out.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+                        repositories.push(tree.repository.clone())
+                        tell(news, News.Judged { tree, visit })
+                        if stop.load(.Relaxed) { std.sync.Channel.close(out); break }
+                    }
+                    std.tasks.Task.join_ok(move judges)
+                }
+                std.sync.Channel.release(move out)
+                tell(news, News.Stale { list: fleam.stale(git, repositories), visit })
+            },
+            .Compare { groups, visit } => for g in groups {
+                let same: Vec<Vec<u64>> = []
+                for part in fleam.verified(g.paths, g.size, stop) {
+                    let names: Vec<u64> = []
+                    for k in part { names.push(g.names[k]) }
+                    same.push(names)
+                }
+                if stop.load(.Relaxed) { break }
+                tell(news, News.Compared { groups: same, visit })
+            },
+            .Remove { app, at } => tell(news, News.Removing { name: app.name.clone(), path: at, ok: uninstall(app) }),
+        }
+    }
+}
+
+priv fn find(store: str, got: fleam.Answer, home: str) -> Found needs { std.sys.Fs, std.os.Libc, fleam.DiskSys, std.tasks.Tasks } {
+    let t = got.tree()
+    let sorted = fleam.sorted(t, home)
+    let apps = fleam.apps(t, home, sorted)
+    let (junk, locked): (Vec<fleam.Junk>, Vec<fleam.Junk>) = ([], [])
+    for j in try { fleam.junk(t, 0u32, home, fleam.JUNK_MIN)? } catch { std.os.Errno { .. } => [] } {
+        if fleam.is_locked(t, j) { locked.push(j) } else { junk.push(j) }
+    }
+    let bins: Vec<u32> = []
+    for j in junk { if is_trash(j) { bins.push(j.dir) } }
+    let (thrown, thrown_count) = fleam.thrown(t, bins)
+    let worktrees = fleam.worktrees(t, 0u32)
+    let f = Found {
+        models: fleam.models(t),
+        shared: fleam.joint(t, dirs_of(junk)),
+        junk,
+        locked,
+        apart: fleam.joint(t, worktrees),
+        worktrees,
+        most: most_of(t, sorted),
+        all: shares(t, sorted, 0u32),
+        sorted,
+        apps,
+        grew: [],
+        since: 0u64,
+        thrown,
+        thrown_count,
+    }
+    if fleam.load(store, t.root(), true) is .Some(map) {
+        let was = fleam.Tree.over(map.view_of())
+        // Until then the new files of the last week say more.
+        if was.scanned() + fleam.DAY / 2u64 * fleam.NS < t.scanned() {
+            f.grew = fleam.grew(t, 0u32, was, 0u32, fleam.JUNK_MIN)
+            f.since = was.scanned()
+        }
+        fleam.drop_map(move map)
+    }
+    f
+}
+
+/// The [[fleam.Sort.index]] of what takes most of each folder.
+fn most_of(t: fleam.Tree, sorted: fleam.Sorted) -> Vec<u8> {
+    let n = fleam.SORTS
+    let out: Vec<u8> = Vec.filled(t.dirs, 0u8)
+    // The folders around the current one, and the bytes of each sort in each of them.
+    let around: Vec<u32> = []
+    let sums: Vec<u64> = []
+    let k: u64 = 0u64
+    for r in 0..t.dirs {
+        let d = r.to_u32()
+        while around.len() > 0u64 && d >= t.end(around[around.len() - 1u64]) { close(sorted, mut around, mut sums, mut out) }
+        // What is in `d` has its sort, until a folder or a file in there has another.
+        let (own, base) = (sorted.sort(d).index(), sums.len())
+        if base > 0u64 { let up = base - n + sorted.sort(around[around.len() - 1u64]).index(); sums[up] = sums[up].saturating_sub(t.disk(d)) }
+        around.push(d)
+        for i in 0..n { sums.push(if i == own { t.disk(d) } else { 0u64 }) }
+        while k < sorted.odd.len() && t.file_dir(sorted.odd[k].0) == d {
+            let disk = t.file_disk(sorted.odd[k].0)
+            sums[base + own] = sums[base + own].saturating_sub(disk)
+            sums[base + sorted.odd[k].1] += disk
+            k += 1u64
+        }
+    }
+    while around.len() > 0u64 { close(sorted, mut around, mut sums, mut out) }
+    out
+}
+
+/// Says what takes most of the innermost of the folders `around`, and counts its bytes in the one it is in.
+priv fn close(sorted: fleam.Sorted, mut around: Vec<u32>, mut sums: Vec<u64>, mut out: Vec<u8>) {
+    let n = fleam.SORTS
+    let d = around[around.len() - 1u64]
+    let base = sums.len() - n
+    let best = sorted.sort(d).index()
+    for i in 0..n {
+        if sums[base + i] > sums[base + best] { best = i }
+        if base > 0u64 { sums[base - n + i] += sums[base + i] }
+    }
+    out[d.to_u64()] = best.to_u8()
+    around.truncate(around.len() - 1u64)
+    sums.truncate(base)
+}
+
+/// Sends `item`, or drops it when the window is gone.
+priv fn tell(news: std.sync.Channel<News>, move item: News) {
+    match news.send(move item) {
+        .Ok(_) => {},
+        .Err(.Closed { item }) | .Err(.Full { item }) => drop_news(move item),
+    }
+}
+
+fn drop_news(move item: News) {
+    match move item {
+        .Tree { got, .. } => fleam.Answer.release(move got),
+        .Found { .. } | .Copies { .. } | .Compared { .. } | .Checked { .. } | .Asked { .. } | .Removing { .. } | .Failed { .. } | .Chosen { .. } | .Unable { .. } | .Judged { .. }
+        | .Stale { .. } => {},
+    }
+}

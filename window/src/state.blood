@@ -1,0 +1,826 @@
+/// What the window knows, and what each message changes in it.
+namespace fleamwindow
+
+/// What the panel is for: choosing, a last look at what leaves, or what could not leave.
+@derive(Copy, Eq)
+enum Stage { Choose, Review, Left }
+
+/// What the colors of the map say.
+@derive(Copy, Eq)
+enum Lens { Kind, Age, Growth }
+
+@derive(Copy, Eq)
+enum Tab { Clean, Tree, Files, Types, Apps, Growth, Worktrees, Trash }
+
+/// A question that has to be answered first, or the list of keys.
+@derive(Copy, Eq)
+enum Dialog { Empty, Uninstall { app: u64 }, Stuck, Hidden, Elsewhere, Keys }
+
+/// What the worker is doing.
+@derive(Copy, Eq)
+enum Busy { No, Updating, Scanning, Looking, Checking, Deleting, Emptying, Tossing, Returning }
+
+fn Busy.says(b: Busy) -> str {
+    match b {
+        .No => "",
+        .Updating => "Updating",
+        .Scanning => "Scanning",
+        .Looking => "Looking around",
+        .Checking => "Checking what is in use",
+        .Deleting => "Deleting",
+        .Emptying => "Emptying the ${bin_name()}",
+        .Tossing => "Moving to the ${bin_name()}",
+        .Returning => "Putting it back",
+    }
+}
+
+/// Where the pointer is with the edge between the map and the panel, which can be dragged.
+@derive(Copy, Eq)
+enum Grip { Off, Over, Held }
+
+/// What stands out on the map while the pointer is at a row about it.
+@derive(Eq)
+enum Shine { Everything, Kind { rule: u64 }, Only { hit: fleam.Hit }, Type { ext: str } }
+
+/// The tile under the pointer, and the pointer; in layers, also the number of the sheet that the tile is on.
+@derive(Copy, Eq)
+struct Over { tile: u64, x: f32, y: f32, floor: u64 = 0u64 }
+
+/// How many things there are, and their bytes.
+@derive(Copy)
+struct Sum { count: u64 = 0u64, disk: u64 = 0u64 }
+
+/// Something said to the user.
+struct Note {
+    text: str = ""
+    /// What else there is to say where there is room.
+    more: str = ""
+    /// Counts the notes, so that only the one that is still there goes away by itself.
+    no: u64 = 0u64
+    /// The bytes that were freed, and what was free on the disk right after it.
+    won: u64 = 0u64
+    free: u64 = 0u64
+    /// Whether it is bad news, and whether it offers to undo what happened.
+    bad: bool = false
+    offers: bool = false
+}
+
+struct State {
+    path: str
+    /// Counts the places the user went to. What the worker finds about an earlier one is dropped.
+    visit: u64 = 1u64
+    home: str
+    /// What [[fleam.disks]] says about `path`.
+    disks: Vec<(str, fleam.Volume, bool)> = []
+    /// Why the place cannot be shown at all, or empty.
+    lost: str = ""
+    /// The number of the tree that is shown: see [[News]]. It is 0 for what a scan that still runs has found so far.
+    no: u64 = 0u64
+    busy: Busy = .No
+    /// Whether the user asked for the scan that runs.
+    asked: bool = false
+    /// Whether Windows is asking for permission.
+    asking: bool = false
+    want: Vec<Want> = []
+    dir: u32 = 0u32
+    /// The path of the folder shown, or of the place that is still being read.
+    folder: str = ""
+    /// The row of the first list that led to the page shown.
+    page: Option<Item> = .None
+    /// How many folders [[State.past]] had when the tab or the page was opened.
+    deep: u64 = 0u64
+    /// The folders shown before this one, and those that the user went back from.
+    past: Vec<u32> = []
+    future: Vec<u32> = []
+    /// The same for the places, each with the folder shown there: the user goes back to them after the folders.
+    before: Vec<str> = []
+    after: Vec<str> = []
+    wheeled: u64 = 0u64
+    colors: Colors = .Dark
+    lens: Lens = .Kind
+    /// Whether the map stands in layers, whether it has the room for that, and how the user turned them.
+    layers: bool = false
+    roomy: bool = true
+    spin: Spin = Spin {}
+    tab: Tab = .Clean
+    /// Counts what can change the colors of the map, and what can change its shape.
+    rev: u64 = 1u64
+    units_rev: u64 = 0u64
+
+    /// What there is, what leaves, and what the panel lists.
+    known: Known = Known {}
+    /// Files of [[fleam.COPY_MIN]] bytes or more that look the same, the oldest of each group first; `None` until they are compared.
+    copies: Option<Vec<Vec<u64>>> = .None
+    proof: Proof = Proof {}
+    trees: Trees = Trees {}
+    load: Load = Load {}
+    rows: Rows = Rows {}
+    search: Search = Search {}
+    filter: Filter = Filter {}
+    /// How the folder shown is shared out, and which folder of which tree that was.
+    here: Shares = Shares {}
+    here_at: Place = Place {}
+    /// What came of the last deletion, and what is said over it for a few seconds.
+    note: Note = Note {}
+    word: Note = Note {}
+
+    stage: Stage = .Choose
+    items: Vec<Leaving> = []
+    left: Vec<fleam.CleanRow> = []
+    /// What each trip to the trash took, the last one at the end.
+    undo: Vec<Vec<fleam.Moved>> = []
+    /// What goes to the trash as soon as the worker is free, and how many of those, the first ones, are on their way there; and what comes back after that.
+    toss: Vec<fleam.Hit> = []
+    flying: u64 = 0u64
+    later: Vec<Want> = []
+    dialog: Option<Dialog> = .None
+    /// Whether the uninstaller that the question is about is about to open.
+    opening: bool = false
+    /// The app whose uninstaller runs, its folder, and how many more scans look whether it is gone.
+    awaits: Option<(str, str, u64)> = .None
+    /// The app whose uninstaller did not open, and its folder.
+    stuck: Option<(str, str)> = .None
+
+    pick: Option<fleam.Hit> = .None
+    /// Whether a low panel shows all about it.
+    full: bool = false
+    over: Option<Over> = .None
+    shine: Shine = .Everything
+    /// The width that the user gave the panel, and whether the views of a folder have the room for all their columns.
+    wide: Option<f32> = .None
+    table: bool = false
+    grip: Grip = .Off
+    context: Option<Context> = .None
+    /// The row of that menu, or of the places, that the keys are at; or the first row of the help that is in sight.
+    choice: u64 = 0u64
+    menu: bool = false
+    /// The path being typed in that menu, and what is wrong with it.
+    typed: str = ""
+    wrong: str = ""
+    /// Whether a dialog of the system is open, in which the user chooses a folder.
+    choosing: bool = false
+    /// The fields for that path and for the search, the list, the map, and the tabs above the list; and which control has the focus ring.
+    field: ui.Id = ui.NO_KEY
+    find: ui.Id = ui.NO_KEY
+    list: ui.Id = ui.NO_KEY
+    chart: ui.Id = ui.NO_KEY
+    tabs: Vec<ui.Id> = []
+    ring: ui.Id = ui.NO_KEY
+    /// Whether this is the first time the window is open here.
+    new: bool = false
+    /// How large everything in the window is, in thousandths.
+    zoom: u64 = 1000u64
+    /// Whether this is a picture, which no pointer or key can touch.
+    still: bool = false
+}
+
+/// What the main loop has to do for the window.
+enum Want {
+    Leave,
+    Look { max_age: u64 },
+    Check,
+    Go,
+    Toss,
+    /// Puts these back, or what the last trip to the trash took.
+    Undo { moved: Vec<fleam.Moved> },
+    Empty,
+    Remove { app: u64 },
+    Visit { path: str },
+    Ask,
+    Show { path: str },
+    View { path: str },
+    Copy { text: str },
+    Choose,
+    Judge { paths: Vec<str>, repositories: Vec<str> },
+    Compare { groups: Vec<Twins> },
+}
+
+fn place(t: fleam.Tree, h: fleam.Hit) -> u32 { match h { .Dir { dir } => dir, .File { file } => t.file_dir(file) } }
+
+fn what_of(h: fleam.Hit) -> What { match h { .Dir { dir } => What.Dir { dir }, .File { file } => What.File { file } } }
+
+/// Whether one of the rows `from..to` is in `all`, which is sorted.
+fn any_in<T: std.Ord + std.Copy>(all: Vec<T>, from: T, to: T) -> bool {
+    let low: u64 = 0u64
+    let high = all.len()
+    while low < high { let mid = (low + high) / 2u64; if all[mid] < from { low = mid + 1u64 } else { high = mid } }
+    low < all.len() && all[low] < to
+}
+
+/// Whether `what` keeps its full color.
+fn State.shines(s: State, t: fleam.Tree, what: What) -> bool {
+    let d = dir_of(t, what)
+    match s.shine {
+        .Everything => if s.filter.by.len() > 0u64 {
+            s.filter.fits(t, what) || s.goes(t, what)
+        } else {
+            s.stage != Stage.Review || s.goes(t, what) || (what is .Dir { dir } && s.part(t, dir) > 0.0)
+        },
+        .Kind { rule } => {
+            let .Some(k) = s.kind(rule) else { return true }
+            for j in s.load.kinds[k].rows { if t.within(d, j.dir) || (what is .Dir { .. } && t.within(j.dir, d)) { return true } }
+            false
+        },
+        .Only { hit } => leads_to(t, hit, what),
+        .Type { .. } => match what {
+            .File { file } => any_in<u64>(s.rows.lit, file, file + 1u64),
+            .Dir { dir } => {
+                let (from, to) = t.files_under(dir)
+                any_in<u64>(s.rows.lit, from, to)
+            },
+            .Rest { dir, .. } => { let (from, to) = t.files_in(dir); any_in<u64>(s.rows.lit, from, to) },
+        },
+    }
+}
+
+/// Whether `what` is `h` or in it.
+fn covers(t: fleam.Tree, h: fleam.Hit, what: What) -> bool {
+    match h { .Dir { dir } => t.within(dir_of(t, what), dir), .File { file } => what == What.File { file } }
+}
+
+/// Whether `what` is `h`, in it, or a folder around it.
+fn leads_to(t: fleam.Tree, h: fleam.Hit, what: What) -> bool { covers(t, h, what) || (what is .Dir { dir } && t.within(place(t, h), dir)) }
+
+/// What the keys are about: the picked thing, or the one that the row at the keys is about.
+fn State.about(s: State) -> Option<fleam.Hit> {
+    if s.pick is .Some(h) { .Some(h) } else if s.rows.focus && s.rows.cursor is .Some(item) { hit_at(item) } else { .None }
+}
+
+/// Forgets how to put back what was at `path` in the trash, or in it.
+fn State.forget(mut s: State, path: str) {
+    let undo: Vec<Vec<fleam.Moved>> = []
+    for all in s.undo {
+        let rest: Vec<fleam.Moved> = []
+        for m in all { if m.now != path && !m.now.starts_with("$path/") { rest.push(m.clone()) } }
+        if rest.len() > 0u64 { undo.push(rest) }
+    }
+    s.undo = undo
+}
+
+/// Says how something went. It stays for a few seconds.
+fn State.say(mut s: State, text: str, bad: bool) { s.word = Note { text: text.clone(), no: s.word.no + 1u64, bad } }
+
+/// Stops saying it.
+priv fn State.hush(mut s: State) {
+    if s.word.text == "" { return }
+    // From now on, Undo is for what the note below it says.
+    if s.note.offers { s.load.cleared = .None }
+    s.word = Note { no: s.word.no }
+}
+
+/// Lets what was said last stay until something else is deleted.
+fn State.keep_word(mut s: State) {
+    s.note = s.word.clone()
+    s.word = Note { no: s.word.no }
+}
+
+/// What the user reads now.
+fn State.told(s: State) -> Note { if s.word.text != "" { s.word.clone() } else { s.note.clone() } }
+
+/// Whether the map stands in layers.
+fn State.in_layers(s: State) -> bool { s.layers && s.roomy }
+/// Whether the last deletion is still what the user looks at.
+fn State.is_won(s: State) -> bool { s.note.won > 0u64 && s.stage is .Choose }
+
+/// Whether something is selected.
+fn State.any(s: State) -> bool { s.load.picks.len() + s.load.binned.len() > 0u64 }
+
+fn name_at(s: State, t: fleam.Tree, h: fleam.Hit) -> str { match h { .Dir { dir } => name_of(s, t, dir), .File { file } => s.file_name(t, file) } }
+
+/// The file `f` by its name, or by that of the AI model it belongs to.
+fn State.file_name(s: State, t: fleam.Tree, f: u64) -> str {
+    if !s.known.models.contains(f) { return shown(t.file_name(f)) }
+    let model = s.known.models.get(f) ?? ""
+    std.path.file_name(model) ?? model
+}
+
+/// Shows `dir`; the user can go back from there.
+fn State.enter(mut s: State, t: fleam.Tree, dir: u32) {
+    if dir != s.dir { s.remember(); s.past.push(s.dir); s.future = []; s.after = [] }
+    s.go(t, dir)
+}
+
+fn State.go(mut s: State, t: fleam.Tree, dir: u32) {
+    let same = dir == s.dir
+    s.dir = dir
+    s.folder = fleam.path_text(t, dir)
+    s.over = .None
+    s.shine = .Everything
+    s.uncover(t, fleam.Hit.Dir { dir })
+    s.rows.opened.insert(dir, true)
+    // The other lists are about the folder shown.
+    if !same && !(s.tab is .Tree) && !s.search.on { s.top() }
+    s.count(t)
+    s.relist(t)
+    if s.tab is .Tree && !s.rows.focus && !s.search.on && s.row_of(.Dir { dir }) is .Some(i) { s.see(i) }
+}
+
+/// Goes back or forward to `dir`, and to where the user was in it, or else to the folder that the user comes from.
+priv fn State.go_back(mut s: State, t: fleam.Tree, dir: u32) {
+    let from = s.dir
+    s.remember()
+    s.pick = .None
+    s.go(t, dir)
+    if !s.resume(t) { s.came_from(t, from) }
+}
+
+/// Picks the folder `from`, which the user comes from, when it is in the one shown.
+priv fn State.came_from(mut s: State, t: fleam.Tree, from: u32) {
+    if from == s.dir || !t.within(from, s.dir) { return }
+    s.pick = .Some(.Dir { dir: from })
+    if s.row_of(.Dir { dir: from }) is .Some(i) { s.stand_at(i) }
+}
+
+/// Goes to where `h` is, when the map shows another place.
+fn State.show_around(mut s: State, t: fleam.Tree, h: fleam.Hit) {
+    let d = place(t, h)
+    if h is .Dir { .. } && d != 0u32 { d = t.parent(d) }
+    if !t.within(d, s.dir) { s.enter(t, d) }
+}
+
+/// Follows a row of `old` into `new`, where the same thing may have another number, or be gone.
+fn follow(old: fleam.Tree, new: fleam.Tree, h: fleam.Hit) -> Option<fleam.Hit> {
+    let rel = std.bytes.Bytes.new()
+    old.push_rel(place(old, h), mut rel)
+    let d = new.find(rel.view_of())?
+    let .File { file } = h else { return .Some(.Dir { dir: d }) }
+    let (from, to) = new.files_in(d)
+    for f in from..to { if new.file_name(f).eq(old.file_name(file)) { return .Some(.File { file: f }) } }
+    .None
+}
+
+/// The thing at the absolute `path`.
+fn hit_by(t: fleam.Tree, path: str) -> Option<fleam.Hit> {
+    if fleam.at_path(t, path) is .Some(dir) { return .Some(.Dir { dir }) }
+    let name = std.path.file_name(path) ?? path
+    let .Some(dir) = fleam.at_path(t, std.path.parent(path) ?? path) else { return .None }
+    let (from, to) = t.files_in(dir)
+    for f in from..to { if t.file_name(f).eq(name) { return .Some(.File { file: f }) } }
+    .None
+}
+
+fn follow_dir(old: fleam.Tree, new: fleam.Tree, d: u32) -> Option<u32> {
+    if follow(old, new, .Dir { dir: d }) is .Some(.Dir { dir }) { .Some(dir) } else { .None }
+}
+
+priv fn follow_item(old: fleam.Tree, new: fleam.Tree, item: Item) -> Option<Item> {
+    if item is .At { what } { .Some(.At { what: what_of(follow(old, new, hit_of(what)?)?) }) } else { .Some(item) }
+}
+
+/// The folder that `d` is in `new`, or else the nearest one around it that is still there.
+priv fn nearest(old: fleam.Tree, new: fleam.Tree, d: u32) -> u32 {
+    let at = d
+    loop {
+        if follow_dir(old, new, at) is .Some(to) { return to }
+        at = old.parent(at)
+    }
+}
+
+/// Moves everything that names a row of `was` to the same thing in `now`.
+fn State.moved(mut s: State, was: fleam.Tree, now: fleam.Tree) {
+    s.dir = nearest(was, now, s.dir)
+    s.search.from = nearest(was, now, s.search.from)
+    if s.pick is .Some(h) { s.pick = follow(was, now, h) }
+    if s.rows.cursor is .Some(item) { s.rows.cursor = follow_item(was, now, item) }
+    let stays: Vec<Stay> = []
+    for y in s.rows.stays {
+        let .Some(dir) = follow_dir(was, now, y.dir) else { continue }
+        let cursor = if y.cursor is .Some(item) { follow_item(was, now, item) } else { Option<Item>.None }
+        let pick = if y.pick is .Some(h) { follow(was, now, h) } else { Option<fleam.Hit>.None }
+        stays.push(Stay { dir, cursor, pick, ..y })
+    }
+    s.rows.stays = stays
+    s.load.marked = marks(was, now, s.load.marked)
+    if s.load.cleared is .Some((chosen, marked, goal)) { s.load.cleared = .Some((kept(was, now, chosen), marks(was, now, marked), goal)) }
+    if s.load.before is .Some((chosen, marked)) { s.load.before = .Some((kept(was, now, chosen), marks(was, now, marked))) }
+    let toss: Vec<fleam.Hit> = []
+    for h in s.toss { if follow(was, now, h) is .Some(hit) { toss.push(hit) } }
+    s.toss = toss
+    if s.context is .Some(on) && on.hit is .Some(h) { s.context = if follow(was, now, h) is .Some(to) { .Some(Context { hit: .Some(to), ..on }) } else { .None } }
+    s.load.chosen = kept(was, now, s.load.chosen)
+    s.rows.opened = kept(was, now, s.rows.opened)
+    s.past = still_there(was, now, s.past)
+    s.future = still_there(was, now, s.future)
+    let items: Vec<Leaving> = []
+    for l in s.items { if follow(was, now, l.hit) is .Some(hit) { items.push(Leaving { hit, junk: l.junk, group: l.group }) } }
+    s.items = items
+    if s.copies is .Some(all) {
+        let groups: Vec<Vec<u64>> = []
+        for g in all {
+            let left: Vec<u64> = []
+            for f in g { if follow(was, now, .File { file: f }) is .Some(.File { file }) { left.push(file) } }
+            if left.len() > 1u64 { groups.push(left) }
+        }
+        s.copies = .Some(groups)
+    }
+    s.trees.follow(was, now)
+    s.load.holds = Map.new()
+    s.load.checked = false
+}
+
+priv fn marks(was: fleam.Tree, now: fleam.Tree, all: Vec<Mark>) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    for m in all { if follow(was, now, m.hit) is .Some(hit) { out.push(Mark { hit, on: m.on }) } }
+    out
+}
+
+fn kept(was: fleam.Tree, now: fleam.Tree, dirs: Map<u32, bool>) -> Map<u32, bool> {
+    let out: Map<u32, bool> = Map.new()
+    for d in dirs.keys() { if follow_dir(was, now, d) is .Some(to) { out.insert(to, true) } }
+    out
+}
+
+priv fn still_there(was: fleam.Tree, now: fleam.Tree, dirs: Vec<u32>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for d in dirs { if follow_dir(was, now, d) is .Some(to) { out.push(to) } }
+    out
+}
+
+/// Goes to the start of a list that is another one from now on.
+fn State.top(mut s: State) { s.rows.cursor = .None; s.rows.spot = 0u64; s.rows.scroll = 0.0; s.rows.leap += 1u64 }
+
+/// The places to go to: each disk, and the home folder.
+fn State.goals(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in s.disks { out.push(d.0.clone()) }
+    if !out.contains(s.home) { out.push(s.home.clone()) }
+    out
+}
+
+@derive(Eq)
+enum Msg {
+    Enter { dir: u32 }, Up, Past, Future, Wheel { into: Option<u32>, at: u64 }, Pick { hit: fleam.Hit }, Open, Over { over: Option<Over> }, Shine { on: Shine }
+    /// Picks a thing on the map by a key. Lets the picked thing go, or another one, or all from the picked one to another.
+    Step { hit: fleam.Hit }, Mark, Mark1 { hit: fleam.Hit }, Reach { hit: fleam.Hit }
+    /// Shows all about the picked thing in a low panel, and closes what is said about it.
+    Full, Drop
+    Flip { rule: u64 }, Clear, Goal { bytes: u64 }, Extra, All, KeepAll, Review, Back, Go, Undo, Restore { hit: fleam.Hit }
+    /// Moves the picked thing to the trash, or adds it to what is selected and reviews that.
+    Toss, Add
+    Dialog { dialog: Dialog }, Yes
+    /// Shows the map in layers, or flat again. Turns the layers. Lets go of them, with what was clicked if they did not turn.
+    Layers, Spin { spin: Spin }, Land { hit: Option<fleam.Hit> }
+    Tab { tab: Tab }, NextLens, List { tab: Tab, idle: u64 }, Idle { days: u64 }, Large, Twins
+    /// Opens the search or goes back to its field; and goes from there into the list.
+    Search, Query { text: str }, Results, Shut
+    /// Puts a part into the search, or takes it out; picks a kind or an age, or lets it go; shows only what fits, or everything again.
+    Narrow { word: str }, Legend { by: Sift }, Only
+    /// A click on a row of the list, and a step to another one.
+    Press { row: u64 }, Move { by: i64, mark: bool }
+    Sort { by: By }, Toggle { dir: u32 }, Spread { rule: u64 }, Fold, Unfold, Type { ext: Option<str> }
+    Scroll { to: f32 }, Hold { by: Option<f32>, to: f32 }, Grip { grip: Grip }, Wide { wide: Option<f32> }, Columns
+    Menu, Typed { text: str }, Visit, Choose, Again, Ask { about: Context }, Choice { by: i64 }, Do, Place { path: str }
+    /// Makes everything in the window larger or smaller by so many thousandths, or by 0 as large as at first.
+    Zoom { by: i64 }
+    Rescan, Admin, Show, View, Copy, Text { text: str }, Paint { colors: Colors }, Hush { no: u64 }, Tick, Quit
+}
+
+fn State.on(mut s: State, t: Option<fleam.Tree>, msg: Msg) {
+    // What only the pointer does leaves the map and an open menu alone.
+    match msg {
+        .Tick | .Again | .Over { .. } | .Spin { .. } | .Scroll { .. } | .Hold { .. } | .Grip { .. } | .Wide { .. } | .Typed { .. } | .Choice { .. } | .Hush { .. } => {},
+        .Shine { .. } => s.rev += 1u64,
+        .Do => {
+            let .Some(on) = s.context else { return }
+            s.context = .None
+            let rows = s.offers(t, on)
+            if s.choice < rows.len() { s.on(t, rows[s.choice].does.clone()) }
+            return
+        },
+        _ => {
+            s.rev += 1u64
+            s.new = false
+            s.shine = .Everything
+            s.over = .None
+            // A click takes the keys along.
+            if msg is .Press { .. } | .Pick { .. } | .Mark1 { .. } { s.search.typing = false }
+            if msg is .Undo { s.word = Note { no: s.word.no } } else { s.hush() }
+            if s.context.is_some() { s.context = .None; if msg is .Shut { return } }
+        },
+    }
+    match msg {
+        .Tick | .Quit | .Do => {},
+        .Hush { no } => if no == s.word.no { s.hush() },
+        .Search => {
+            if !s.search.on {
+                s.remember()
+                s.search.from = s.dir
+                s.search.on = true
+                s.search.all = []
+                s.search.hits = []
+                s.pick = .None
+                s.top()
+                if t is .Some(t) { s.relist(t) }
+            }
+            s.search.typing = true
+            s.rows.focus = false
+        },
+        .Scroll { to } => s.scroll_to(to),
+        .Hold { by, to } => { s.rows.held = by; s.scroll_to(to); s.rows.leap += 1u64 },
+        .Grip { grip } => s.grip = grip,
+        .Wide { wide } => { s.wide = wide; s.table = false },
+        .Columns => s.table = !s.table,
+        .Ask { about } => {
+            if about.hit is .Some(hit) {
+                if t is .Some(t) && s.stage is .Choose { s.on_tree(t, .Pick { hit }) } else { s.pick = .Some(hit) }
+                // The keys stay in the list that it was asked in.
+                s.rows.focus = about.row
+            }
+            s.context = .Some(about)
+            s.choice = 0u64
+        },
+        .Full => s.full = !s.full,
+        .Drop => { s.pick = .None; s.full = false },
+        .Choice { by } => {
+            if s.dialog is .Some(_) { s.choice = std.num.max(s.choice.to_i64() + by, 0i64).to_u64(); return }
+            let n = if s.context is .Some(on) { s.offers(t, on).len().to_i64() } else { s.goals().len().to_i64() }
+            if n > 0i64 { s.choice = ((s.choice.to_i64() + by + n) % n).to_u64() }
+        },
+        .NextLens => {
+            s.lens = s.next_lens()
+            if t is .Some(t) { s.pick_out(t, .None) }
+        },
+        // The keys go along to what changed.
+        .Layers => if s.roomy { s.layers = !s.layers; s.rows.focus = s.rows.focus && !s.layers } else { s.say("Layers need a larger window.", false) },
+        .Spin { spin } => { s.spin = spin; s.over = .None },
+        .Paint { colors } => s.colors = colors,
+        .Zoom { by } => {
+            s.zoom = if by == 0i64 { 1000u64 } else { std.num.clamp(s.zoom.to_i64() + by, 800i64, 1600i64).to_u64() }
+            s.say("Text and buttons are at ${s.zoom / 10u64}%.${if s.zoom == 1000u64 { "" } else { " Ctrl 0 goes back to 100%." }}", false)
+        },
+        .Over { over } => s.over = over,
+        .Shut if s.menu => s.menu = false,
+        .Menu => { s.menu = !s.menu; s.typed = ""; s.wrong = ""; s.choice = 0u64 },
+        .Typed { text } => { s.typed = text.clone(); s.wrong = "" },
+        .Visit => if s.typed != "" {
+            s.want.push(.Visit { path: s.typed.clone() })
+        } else {
+            let all = s.goals()
+            if s.choice < all.len() { s.on(t, .Place { path: all[s.choice].clone() }) }
+        },
+        .Choose => if !s.choosing { s.choosing = true; s.wrong = ""; s.want.push(.Choose) },
+        .Rescan => if s.busy is .No { s.asked = true; s.want.push(.Look { max_age: 0u64 }) },
+        .Again => if s.busy is .No && s.awaits is .Some((name, path, left)) {
+            s.awaits = if left == 0u64 { .None } else { .Some((name.clone(), path.clone(), left - 1u64)) }
+            s.want.push(.Look { max_age: 0u64 })
+        },
+        .Admin => if !s.asking { s.asking = true; s.want.push(.Ask) },
+        .Place { path } => {
+            // What is in the tree already needs no scan, and what is selected stays selected.
+            if t is .Some(t) && fleam.at_path(t, path) is .Some(dir) {
+                s.menu = false
+                s.dialog = .None
+                if dir != s.dir { s.on_tree(t, .Enter { dir }) }
+                return
+            }
+            if path != s.folder { s.before.push(s.folder.clone()); s.after = [] }
+            s.move_to(path)
+        },
+        .Past => if s.is_page() && s.past.len() <= s.deep && t is .Some(t) { s.leave(t) } else if s.past.len() == 0u64 && s.before.try_pop() is .Some(path) {
+            s.after.push(s.folder.clone())
+            s.move_to(path)
+        } else if t is .Some(t) { s.on_tree(t, msg) },
+        .Future => if s.future.len() == 0u64 && s.after.try_pop() is .Some(path) {
+            s.before.push(s.folder.clone())
+            s.move_to(path)
+        } else if t is .Some(t) { s.on_tree(t, msg) },
+        .Undo => {
+            if s.toss.len() > s.flying && t is .Some(t) {
+                s.recall(t, s.toss.len() - 1u64)
+            } else if s.load.cleared is .Some((chosen, marked, goal)) {
+                s.load.chosen = chosen.clone()
+                s.load.marked = marked.clone()
+                s.load.goal = goal
+                s.load.cleared = .None
+                if t is .Some(t) { s.tally(t); s.say("Selected again.", false) }
+            } else if s.undo.len() > 0u64 || s.flying > 0u64 {
+                s.note = Note {}
+                s.want.push(.Undo { moved: [] })
+            } else if s.known.thrown_count > 0u64 {
+                s.say("There is nothing left to undo. What is in the ${bin_name()} can be put back from there.", false)
+            } else {
+                s.say("There is nothing to undo. Undo is for the ${bin_name()} and for Unselect all.", false)
+            }
+        },
+        .Dialog { dialog } => {
+            s.dialog = .Some(dialog)
+            s.choice = 0u64
+            s.opening = false
+            if dialog is .Empty { s.ask_use(); if s.busy is .No { s.want.push(.Check) } }
+        },
+        .Yes => {
+            match s.dialog {
+                .Some(.Empty) => if s.busy is .No && s.load.checked && s.load.holds.len() == 0u64 {
+                    s.note = Note {}
+                    s.want.push(.Empty)
+                } else {
+                    return
+                },
+                // The question stays until the uninstaller is there, so that nothing else is under the pointer meanwhile.
+                .Some(.Uninstall { app }) => { if !s.opening { s.opening = true; s.want.push(.Remove { app }) }; return },
+                .Some(.Stuck) => if t is .Some(t) && s.stuck is .Some((_, path)) && fleam.at_path(t, path) is .Some(dir) {
+                    s.toss.push(fleam.Hit.Dir { dir })
+                    s.want.push(.Toss)
+                },
+                .Some(.Hidden) => if std.os.target() is .Windows {
+                    if !s.asking { s.asking = true; s.want.push(.Ask) }
+                } else if t is .Some(t) { s.on_tree(t, .Text { text: COUNT }) },
+                .Some(.Elsewhere) => if disk_of(s) is .Some(path) { s.on(t, .Place { path }) },
+                _ => {},
+            }
+            s.dialog = .None
+        },
+        _ => if t is .Some(t) { s.on_tree(t, msg) },
+    }
+}
+
+/// The two steps of [[Msg.Zoom]] by their signs, names and keys.
+const ZOOMS: [(Icon, str, str, i64); 2] = [(Icon.Plus, "Larger text", "Ctrl +", 100i64), (Icon.Dash, "Smaller text", "Ctrl -", -100i64)]
+
+/// What the map is colored by after the next change of it.
+fn State.next_lens(s: State) -> Lens { match s.lens { .Kind => .Age, .Age => if s.known.since == 0u64 { .Kind } else { .Growth }, .Growth => .Kind } }
+
+/// Leaves the place that is shown for `path`.
+priv fn State.move_to(mut s: State, path: str) {
+    s.menu = false
+    s.dialog = .None
+    s.stage = .Choose
+    s.load.before = .None
+    s.items = []
+    s.left = []
+    s.awaits = .None
+    if s.any() { s.say("What was selected in ${root_name(s)} is no longer selected.", false) }
+    s.path = path.clone()
+    s.folder = path.clone()
+    s.no = 0u64
+    s.visit += 1u64
+    s.top()
+    s.rows.stays = []
+    s.load = Load {}
+    s.trees = Trees {}
+    s.toss = []
+    s.flying = 0u64
+    s.past = []
+    s.future = []
+    s.pick = .None
+    s.search = Search {}
+    s.filter = Filter {}
+    s.lost = ""
+    s.typed = ""
+    s.want.push(.Leave)
+    s.want.push(.Look { max_age: fleam.ANY_AGE })
+}
+
+/// The messages that are about the tree.
+fn State.on_tree(mut s: State, t: fleam.Tree, msg: Msg) {
+    match msg {
+        .Tab { tab } => {
+            s.remember()
+            s.search = Search { from: s.search.from }
+            s.tab = tab
+            s.note.won = 0u64
+            s.page = .None
+            s.deep = s.past.len()
+            s.full = false
+            s.rows.focus = true
+            s.rows.idle = 0u64
+            s.rows.ext = .None
+            s.rows.twins = false
+            s.rows.large = false
+            s.rows.by = .Size
+            s.rows.back = false
+            s.top()
+            if tab is .Tree && s.pick is .Some(h) { s.uncover(t, h) }
+            if tab is .Worktrees && s.known.sorted is .Some(_) { s.ask_git(t, s.known.worktrees.clone()) }
+            s.relist(t)
+            let row = if s.pick is .Some(h) { s.row_of(h) } else { Option<u64>.None }
+            if row is .None {
+                s.pick = .None
+                if s.resume(t) { s.rows.focus = true } else { row = s.row_of(.Dir { dir: s.dir }) }
+            }
+            if row is .Some(i) { s.stand_at(i) }
+        },
+        .Shine { on } => {
+            s.shine = on.clone()
+            s.rows.lit = []
+            if s.shine is .Type { ext } { for f in 0..t.files { if fleam.ext_of(t.file_name(f)) == ext { s.rows.lit.push(f) } } }
+        },
+        .Enter { dir } => {
+            s.enter(t, dir)
+            s.pick = .None
+            if s.tab is .Tree && s.row_of(.Dir { dir }) is .Some(i) { s.stand_at(i) }
+        },
+        .Open => {
+            if s.stage != Stage.Choose { return }
+            if s.rows.cursor is .Some(.Deed { at }) { s.perform(t, at); return }
+            let found = s.search.on
+            if found {
+                s.search = Search { from: s.search.from }
+                s.dir = s.search.from
+                // What the list was about before the search says nothing about this folder.
+                s.rows.idle = 0u64
+                s.rows.ext = .None
+                s.rows.twins = false
+                s.top()
+            } else if s.rows.focus && !(s.rows.cursor is .None | .Some(.At { .. })) {
+                s.press(t, s.rows.spot)
+                return
+            }
+            match s.pick {
+                // The files of an app say less than its card.
+                .Some(h) if found && s.app_of(t, h) is .Some(i) && s.is_app(i, h) => { s.go(t, s.dir); s.on_tree(t, .Pick { hit: h }) },
+                .Some(.Dir { dir }) => { s.enter(t, dir); s.pick = .None },
+                .Some(.File { file }) => {
+                    s.enter(t, t.file_dir(file))
+                    if found && !(s.tab is .Clean) && s.row_of(.File { file }) is .None { s.on_tree(t, .Tab { tab: .Tree }) }
+                },
+                .None => s.go(t, s.dir),
+            }
+        },
+        .Up => if s.dir != 0u32 { let from = s.dir; s.enter(t, above(t, from)); s.came_from(t, from) },
+        .Past => if s.past.try_pop() is .Some(dir) { s.future.push(s.dir); s.go_back(t, dir) },
+        .Future => if s.future.try_pop() is .Some(dir) { s.past.push(s.dir); s.go_back(t, dir) },
+        // One turn of a wheel is many events.
+        .Wheel { into, at } => if at > s.wheeled + 350_000_000u64 {
+            if into is .Some(dir) {
+                if dir != s.dir { s.wheeled = at; s.enter(t, dir); if !s.in_layers() { s.pick = .None } }
+            } else if s.dir != 0u32 {
+                s.wheeled = at
+                s.enter(t, above(t, s.dir))
+                if !s.in_layers() { s.pick = .None }
+            }
+        },
+        .Land { hit } => { s.spin.held = false; if hit is .Some(hit) { s.on_tree(t, .Pick { hit }) } },
+        .Pick { hit } => {
+            s.rows.focus = false
+            s.pick = .Some(hit)
+            s.show_around(t, hit)
+            if s.tab is .Tree { s.uncover(t, hit); s.relist(t) }
+            if s.row_of(hit) is .Some(i) { s.stand_at(i) } else { s.rows.cursor = .None }
+        },
+        .Step { hit } => s.on_tree(t, .Pick { hit }),
+        .List { tab, idle } => { s.on_tree(t, .Tab { tab }); s.rows.idle = idle; s.rows.large = tab is .Files; s.list_anew(t) },
+        .Large => { s.rows.large = !s.rows.large; s.list_anew(t) },
+        .Idle { days } => {
+            s.rows.idle = if s.rows.idle == days { 0u64 } else { days }
+            s.rows.twins = false
+            s.list_anew(t)
+        },
+        .Twins => { let on = !s.rows.twins || !(s.tab is .Files); s.on_tree(t, .Tab { tab: .Files }); s.rows.twins = on; s.list_anew(t) },
+        .Query { text } => {
+            s.search.text = text.clone()
+            s.search.on = true
+            s.search.typing = true
+            s.rows.focus = false
+            s.pick = .None
+            s.top()
+            s.look_up(t)
+            if s.search.text == "" && s.dir != s.search.from { s.go(t, s.search.from) }
+            s.relist(t)
+            // The first one is what Enter opens or does.
+            if s.search.text != "" && s.rows.lines.len() > 1u64 { s.rows.spot = 1u64; s.rows.cursor = .Some(s.rows.lines[1].item) }
+            if s.search.hits.len() == 0u64 { return }
+            if s.rows.cursor is .Some(.At { .. }) { s.pick = .Some(s.search.hits[0]) }
+            // The map shows where they are, even when that is somewhere else.
+            if !s.found_in(t, s.dir) { s.go(t, if s.found_in(t, s.search.from) { s.search.from } else { 0u32 }) }
+        },
+        .Narrow { word } => s.on_tree(t, .Query { text: narrowed(s.search.text, word) }),
+        .Legend { by } => s.pick_out(t, if s.filter.legend == .Some(by) { .None } else { .Some(by) }),
+        .Only => if s.filter.by.len() > 0u64 {
+            s.filter.only = !s.filter.only
+            s.unpick(t)
+        } else {
+            s.say("Search for something first, or click a name above the map.", false)
+        },
+        .Results => { s.search.typing = false; s.on_list(t, .Move { by: 0i64, mark: false }) },
+        .Shut => {
+            if s.dialog is .Some(_) { s.dialog = .None; return }
+            if s.stage != Stage.Choose { s.on_tree(t, .Back); return }
+            if s.search.on { s.search = Search { from: s.search.from }; s.pick = .None; s.top(); s.go(t, s.search.from); let _ = s.resume(t); return }
+            if s.in_layers() { s.layers = false; return }
+            if s.pick is .Some(_) {
+                s.on(.Some(t), .Drop)
+                s.rows.cursor = .None
+            } else if s.filter.only {
+                s.filter.only = false
+            } else if s.filter.legend is .Some(_) {
+                s.pick_out(t, .None)
+            } else if s.is_page() {
+                s.leave(t)
+            } else {
+                s.on_tree(t, .Up)
+            }
+        },
+        .Show => s.want.push(.Show { path: fleam.hit_path(t, s.about() ?? fleam.Hit.Dir { dir: s.dir }) }),
+        // Only what cannot run.
+        .View => if s.about() is .Some(h) && photo_of(t, h) is .Some(_) {
+            s.want.push(.View { path: fleam.hit_path(t, h) })
+        } else {
+            s.say("O opens pictures, videos and PDFs. E shows any file.", false)
+        },
+        .Copy => { s.want.push(.Copy { text: fleam.hit_path(t, s.about() ?? fleam.Hit.Dir { dir: s.dir }) }); s.say("Path copied.", false) },
+        .Text { text } => { s.want.push(.Copy { text: text.clone() }); s.say("“$text” is copied. Run it in a terminal.", false) },
+        _ => s.on_load(t, msg),
+    }
+}
+

@@ -1,0 +1,468 @@
+/// What well-known folders and files are, and how to shrink them, for whoever meets them as a large number.
+namespace fleam
+
+/// What a folder is for. Every folder has one: its own, or that of the folder around it.
+@derive(Copy, Eq)
+pub enum Sort { Files, Projects, Apps, Games, Machines, Data, System, Trash }
+
+pub const SORTS: u64 = 8u64
+
+pub fn Sort.at(i: u64) -> Sort { [Sort.Files, Sort.Projects, Sort.Apps, Sort.Games, Sort.Machines, Sort.Data, Sort.System, Sort.Trash][i] }
+
+pub fn Sort.index(s: Sort) -> u64 {
+    match s { .Files => 0u64, .Projects => 1u64, .Apps => 2u64, .Games => 3u64, .Machines => 4u64, .Data => 5u64, .System => 6u64, .Trash => 7u64 }
+}
+
+pub fn Sort.name(s: Sort) -> str {
+    match s {
+        .Files => "Your files", .Projects => "Projects", .Apps => "Apps", .Games => "Games", .Data => "App data",
+        .Machines => if std.os.target() is .Windows { "WSL and containers" } else { "Containers and VMs" },
+        .System => if std.os.target() is .Windows { "Windows" } else { "System" },
+        .Trash => if std.os.target() is .Windows { "Recycle Bin" } else { "Trash" },
+    }
+}
+
+/// One well-known place.
+pub struct Known {
+    /// A path from the top of the disk, a path from any home directory after `~/`, or else a bare name
+    /// found anywhere. A `*` at either end of the last name stands for any text.
+    at: str
+    sort: Sort
+    /// What it is; empty when its name says so.
+    what: str
+    /// How to make it smaller, or why not to; empty when there is nothing to say. Backquotes are around commands and nothing else.
+    fix: str
+}
+
+const STORAGE: str = "Settings > System > Storage > Temporary files"
+const COMPACT: str =
+    "delete files in the system on it, shut that down (`wsl --shutdown` for WSL), then compact the file with `Optimize-VHD` or diskpart's `compact vdisk`"
+const PRUNE: str =
+    "`docker system prune` removes stopped containers with all that was changed in them, unnamed images and build cache; with `-a` also every unused image"
+
+pub const KNOWN: [Known; 89] = [
+    Known { at: "/pagefile.sys", sort: .System, what: "memory moved to the disk", fix: "Windows sizes it; restarting often shrinks it" },
+    Known { at: "/swapfile.sys", sort: .System, what: "memory of paused apps", fix: "Windows sizes it" },
+    Known {
+        at: "/hiberfil.sys",
+        sort: .System,
+        what: "memory saved for hibernation; fast startup needs it too",
+        fix: "`powercfg /h off` as administrator removes it and both features",
+    },
+    Known { at: "/Windows", sort: .System, what: "", fix: "" },
+    Known {
+        at: "/Windows/WinSxS",
+        sort: .System,
+        what: "Windows and older versions of its files; System32 shares many of them",
+        fix: "`DISM /Online /Cleanup-Image /StartComponentCleanup` as administrator",
+    },
+    Known {
+        at: "/Windows/Installer",
+        sort: .System,
+        what: "installers that Windows keeps; it needs them to repair or remove programs",
+        fix: "do not delete it: those programs could no longer be removed",
+    },
+    Known {
+        at: "/Windows/SoftwareDistribution",
+        sort: .System,
+        what: "downloaded Windows updates",
+        fix: "as administrator stop the services wuauserv and bits, empty the folder Download in it, and start them again",
+    },
+    Known { at: "/Windows/MEMORY.DMP", sort: .System, what: "memory from the last crash of Windows", fix: STORAGE },
+    Known {
+        at: "/Windows/LiveKernelReports",
+        sort: .System,
+        what: "memory from failed drivers",
+        fix: "delete the .dmp files in it unless you study the crash",
+    },
+    Known { at: "/Windows.old", sort: .System, what: "the Windows before the upgrade", fix: STORAGE },
+    Known {
+        at: "/System Volume Information",
+        sort: .System,
+        what: "restore points; older versions of files are in them too",
+        fix: "System Properties > System Protection > Configure sets how much they may take",
+    },
+    Known { at: "/$$Recycle.Bin", sort: .Trash, what: "files somebody deleted", fix: "empty the Recycle Bin" },
+    Known {
+        at: "/$$Extend",
+        sort: .System,
+        what: "NTFS's own records; they hold the file table, the change journal and folder indexes",
+        fix: "nothing here can be deleted; it grows with the number of files",
+    },
+    Known { at: "/Recovery", sort: .System, what: "the tools that repair Windows", fix: "" },
+    Known { at: "/Program Files", sort: .Apps, what: "", fix: "" },
+    Known { at: "/Program Files (x86)", sort: .Apps, what: "", fix: "" },
+    Known { at: "/ProgramData", sort: .Data, what: "", fix: "" },
+    Known {
+        at: "/ProgramData/Package Cache",
+        sort: .Data,
+        what: "installers that programs keep; they need them to repair or remove themselves",
+        fix: "uninstall the programs instead",
+    },
+    Known { at: "/Riot Games", sort: .Games, what: "", fix: "" },
+    Known { at: "/XboxGames", sort: .Games, what: "", fix: "uninstall games in the Xbox app" },
+    Known { at: "/Games", sort: .Games, what: "", fix: "" },
+    Known { at: "/Program Files/Epic Games", sort: .Games, what: "", fix: "uninstall games in the Epic launcher" },
+    Known { at: "steamapps", sort: .Games, what: "games installed by Steam", fix: "uninstall games in Steam" },
+    Known {
+        at: "docker_data.vhdx",
+        sort: .Machines,
+        what: "Docker images and containers; the volumes are in it too, and it does not shrink by itself",
+        fix: "`docker system prune -a` removes stopped containers with all that was changed in them, and every unused image; then compact the file",
+    },
+    Known { at: "ext4.vhdx", sort: .Machines, what: "the disk of WSL; it holds a whole Linux system and does not shrink by itself", fix: COMPACT },
+    Known { at: "*.vhdx", sort: .Machines, what: "a virtual disk; it does not shrink by itself", fix: COMPACT },
+    Known { at: "*.vmdk", sort: .Machines, what: "the disk of a virtual computer; everything saved in there is on it", fix: "" },
+    Known { at: "*.vdi", sort: .Machines, what: "the disk of a virtual computer; everything saved in there is on it", fix: "" },
+    Known { at: "*.qcow2", sort: .Machines, what: "the disk of a virtual computer; everything saved in there is on it", fix: "" },
+    Known { at: "~/AppData", sort: .Data, what: "", fix: "" },
+    Known { at: "~/AppData/Local", sort: .Data, what: "data and caches of apps", fix: "" },
+    Known { at: "~/AppData/Roaming", sort: .Data, what: "data and settings of apps", fix: "" },
+    Known {
+        at: "~/AppData/Local/wsl",
+        sort: .Machines,
+        what: "Linux systems under WSL",
+        fix: "`wsl --list` names them, `wsl --unregister` deletes one and every file in it",
+    },
+    Known {
+        at: "~/AppData/Local/Docker",
+        sort: .Machines,
+        what: "Docker images and containers; the volumes are in it too",
+        fix: PRUNE,
+    },
+    Known { at: "~/AppData/Local/Packages/CanonicalGroupLimited*", sort: .Machines, what: "an Ubuntu system under WSL", fix: COMPACT },
+    Known { at: "~/AppData/Local/Programs", sort: .Apps, what: "programs installed for one user", fix: "" },
+    Known { at: "~/AppData/Local/Temp", sort: .Data, what: "working files left by programs", fix: STORAGE },
+    Known { at: "~/AppData/Local/CrashDumps", sort: .Data, what: "memory of crashed programs", fix: "delete them unless you study the crash" },
+    Known {
+        at: "~/AppData/Local/Android",
+        sort: .Apps,
+        what: "Android tools and emulators",
+        fix: "remove versions in Android Studio's SDK Manager",
+    },
+    Known { at: "~/AppData/Local/Ollama", sort: .Data, what: "", fix: "" },
+    Known {
+        at: "~/OneDrive*",
+        sort: .Files,
+        what: "files kept here by OneDrive",
+        fix: "right-click > Free up space keeps them only in the cloud",
+    },
+    Known { at: "~/Downloads", sort: .Files, what: "", fix: "" },
+    Known { at: "~/.*", sort: .Data, what: "", fix: "" },
+    Known { at: "~/.cache", sort: .Data, what: "caches of apps", fix: "" },
+    Known { at: "~/.cache/huggingface", sort: .Data, what: "downloaded AI models, and the login for Hugging Face", fix: "" },
+    Known { at: "~/.config", sort: .Data, what: "settings of apps", fix: "" },
+    Known { at: "~/.local/share", sort: .Data, what: "data of apps", fix: "" },
+    Known { at: "~/.var/app", sort: .Data, what: "data of Flatpak apps", fix: "" },
+    Known { at: "~/.ollama", sort: .Data, what: "language models", fix: "`ollama list` names them, `ollama rm` deletes one" },
+    Known { at: "~/.lmstudio", sort: .Data, what: "language models", fix: "delete models in LM Studio" },
+    Known { at: "~/.rustup", sort: .Apps, what: "Rust compilers", fix: "`rustup toolchain list` names them, `rustup toolchain uninstall` deletes one" },
+    Known { at: "~/.cargo", sort: .Data, what: "Rust programs and packages", fix: "" },
+    Known { at: "~/.nvm", sort: .Apps, what: "Node.js versions", fix: "`nvm ls` names them, `nvm uninstall` deletes one" },
+    Known { at: "~/.pyenv", sort: .Apps, what: "Python versions", fix: "`pyenv versions` names them, `pyenv uninstall` deletes one" },
+    Known {
+        at: "~/.local/share/uv",
+        sort: .Apps,
+        what: "Python and tools from uv",
+        fix: "`uv python list` and `uv tool list` name them, `uv python uninstall` and `uv tool uninstall` delete one",
+    },
+    Known {
+        at: "~/miniconda3",
+        sort: .Apps,
+        what: "Python environments and packages of Conda",
+        fix: "`conda env list` names the environments, `conda clean --all` deletes packages that none of them uses",
+    },
+    Known {
+        at: "~/anaconda3",
+        sort: .Apps,
+        what: "Python environments and packages of Conda",
+        fix: "`conda env list` names the environments, `conda clean --all` deletes packages that none of them uses",
+    },
+    Known {
+        at: "~/miniforge3",
+        sort: .Apps,
+        what: "Python environments and packages of Conda",
+        fix: "`conda env list` names the environments, `conda clean --all` deletes packages that none of them uses",
+    },
+    Known {
+        at: "~/.local/share/containers",
+        sort: .Machines,
+        what: "Podman images and containers",
+        fix: "`podman system prune` removes stopped containers, those of Toolbox and Distrobox too, and unnamed images; with `-a` also every unused image",
+    },
+    Known {
+        at: "~/.local/share/docker",
+        sort: .Machines,
+        what: "Docker images and containers; the volumes are in it too",
+        fix: PRUNE,
+    },
+    Known { at: "~/.local/share/Steam", sort: .Games, what: "Steam and its games", fix: "uninstall games in Steam" },
+    Known { at: "~/.local/share/Trash", sort: .Trash, what: "files somebody deleted", fix: "empty the trash" },
+    Known { at: "~/Android", sort: .Apps, what: "Android tools and emulators", fix: "remove versions in Android Studio's SDK Manager" },
+    Known { at: "~/snap", sort: .Data, what: "", fix: "" },
+    Known { at: "/usr", sort: .System, what: "", fix: "" },
+    Known { at: "/var", sort: .System, what: "", fix: "" },
+    Known { at: "/boot", sort: .System, what: "", fix: "" },
+    Known { at: "/etc", sort: .System, what: "", fix: "" },
+    Known { at: "/lib", sort: .System, what: "", fix: "" },
+    Known { at: "/init", sort: .System, what: "", fix: "" },
+    Known {
+        at: "/nix",
+        sort: .System,
+        what: "the Nix store",
+        fix: "`nix-collect-garbage -d` deletes older generations and what only they use, so you cannot go back to them",
+    },
+    Known { at: "/swapfile", sort: .System, what: "memory moved to the disk", fix: "" },
+    Known { at: "/swap.img", sort: .System, what: "memory moved to the disk", fix: "" },
+    Known { at: "/usr/lib/node_modules", sort: .Apps, what: "Node.js programs for everybody", fix: "`npm ls -g` names them" },
+    Known { at: "/opt", sort: .Apps, what: "", fix: "" },
+    Known { at: "/snap", sort: .Apps, what: "", fix: "" },
+    Known {
+        at: "/var/lib/snapd",
+        sort: .Apps,
+        what: "Snap programs and old versions",
+        fix: "`snap list --all` names old versions as disabled, `snap remove NAME --revision=N` deletes one",
+    },
+    Known { at: "/var/lib/flatpak", sort: .Apps, what: "Flatpak programs", fix: "`flatpak uninstall --unused`" },
+    Known {
+        at: "/var/lib/docker",
+        sort: .Machines,
+        what: "Docker containers; the volumes are in it too, and the images unless they are in /var/lib/containerd",
+        fix: PRUNE,
+    },
+    Known { at: "/var/lib/containerd", sort: .Machines, what: "container images; a newly installed Docker keeps its own here", fix: PRUNE },
+    Known { at: "/var/lib/libvirt", sort: .Machines, what: "virtual machines", fix: "" },
+    Known { at: "/var/log/journal", sort: .System, what: "the system's log", fix: "`journalctl --vacuum-size=200M`" },
+    Known { at: "/var/cache/apt", sort: .System, what: "downloaded packages", fix: "`apt clean`" },
+    Known { at: "/var/cache/pacman", sort: .System, what: "downloaded packages", fix: "`paccache -r` keeps the last three versions of each" },
+    Known { at: "/var/cache/dnf", sort: .System, what: "downloaded packages", fix: "`dnf clean packages`" },
+    Known { at: "/var/lib/systemd/coredump", sort: .System, what: "memory of crashed programs", fix: "delete them unless you study the crash" },
+    Known { at: "/home/linuxbrew", sort: .Apps, what: "programs from Homebrew", fix: "`brew cleanup` deletes old versions and downloads" },
+    Known { at: "/lost+found", sort: .System, what: "", fix: "" },
+    Known { at: ".git", sort: .Projects, what: "the saved versions of a project; without them it has only the files of today", fix: "`git gc` packs it" },
+]
+
+@inline fn lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32u8 } else { c } }
+
+/// Whether two names are the same, whatever the case of their ASCII letters.
+fn alike(a: [u8], b: [u8]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len { if lower(a[i]) != lower(b[i]) { return false } }
+    true
+}
+
+/// Whether `name` is `want`, which may start or end with a `*`.
+priv fn fits(name: [u8], want: [u8]) -> bool {
+    if want.len > 0u64 && want[0u64] == '*' { return name.len + 1u64 >= want.len && alike(name[name.len + 1u64 - want.len..], want[1u64..]) }
+    if want.len > 0u64 && want[want.len - 1u64] == '*' { return name.len + 1u64 >= want.len && alike(name[..want.len - 1u64], want[..want.len - 1u64]) }
+    alike(name, want)
+}
+
+/// Row `d` of `t`, to climb from. `home` is the home directory of this user.
+fn Climb.at(t: Tree, home: [u8], d: u32) -> Climb from { t, home } { Climb { t, home, d, above: t.root().len } }
+
+/// A folder on the way up from a row to the top of the disk, through the folders above the tree's root.
+@derive(Copy)
+struct Climb { t: Tree, home: [u8], d: u32, above: u64 }
+
+priv fn Climb.name(c: Climb) -> [u8] from { c } {
+    if c.d != 0u32 { return c.t.name(c.d) }
+    let root = c.t.root()
+    let from = c.above
+    while from > 0u64 && root[from - 1u64] != '/' { from -= 1u64 }
+    root[from..c.above]
+}
+
+priv fn Climb.up(c: Climb) -> Climb from { c } {
+    if c.d != 0u32 { return Climb { d: c.t.parent(c.d), ..c } }
+    Climb { above: c.above.saturating_sub(c.name().len + 1u64), ..c }
+}
+
+/// Whether nothing is above: `/`, or a drive such as `C:`.
+priv fn Climb.top(c: Climb) -> bool {
+    if c.d != 0u32 { return false }
+    c.above <= 1u64 || (c.above == 2u64 && c.t.root()[1u64] == ':')
+}
+
+/// Whether this is a home directory, that of this user or, from where it is, of another one.
+priv fn Climb.home(c: Climb) -> bool {
+    if c.top() { return false }
+    let own = if c.d == 0u32 { c.t.root()[..c.above].eq(c.home) } else { c.t.path(c.d).view_of().eq(c.home) }
+    if own { return true }
+    let up = c.up()
+    if up.top() { return c.name().eq(b"root") }
+    // Not every system keeps `home` at the top.
+    up.name().eq(b"home") || (alike(up.name(), b"Users") && up.up().top())
+}
+
+/// Whether the folder `from` is at the path `at`, less its last `done` bytes, which matched already.
+priv fn leads(from: Climb, at: [u8], done: u64) -> bool {
+    let c = from
+    let end = at.len - done
+    loop {
+        if end == 0u64 { return true }
+        // `at[..end]` ends with the slash before the part that matched.
+        let to = end - 1u64
+        if to == 0u64 { return c.top() }
+        if to == 1u64 && at[0u64] == '~' { return c.home() }
+        let start = to
+        while start > 0u64 && at[start - 1u64] != '/' { start -= 1u64 }
+        if c.top() || !alike(c.name(), at[start..to]) { return false }
+        c = c.up()
+        end = start
+    }
+}
+
+/// Whether row `d` is at the path `at`, which is written as in [[KNOWN]].
+fn is_at(t: Tree, home: [u8], d: u32, at: str) -> bool { let whole = "$at/"; leads(Climb.at(t, home, d), whole, 0u64) }
+
+/// The last name of a path in [[KNOWN]].
+fn leaf(at: [u8]) -> [u8] from { at } {
+    let from = at.len
+    while from > 0u64 && at[from - 1u64] != '/' { from -= 1u64 }
+    at[from..]
+}
+
+/// Entries of [[KNOWN]] by the first and by the last letter of the names they can match, as bits.
+struct Letters { first: Vec<[u64; 2]>, last: Vec<[u64; 2]> }
+
+fn Letters.new() -> Letters {
+    let first: Vec<[u64; 2]> = Vec.filled(256u64, [0u64; 2])
+    let last: Vec<[u64; 2]> = Vec.filled(256u64, [0u64; 2])
+    for i in 0..KNOWN.len {
+        let name = leaf(KNOWN[i].at)
+        let (a, b) = (name[0u64], name[name.len - 1u64])
+        let bit = 1u64 << (i % 64u64)
+        for c in 0..256u64 {
+            if a == '*' || lower(c.to_u8()) == lower(a) { first[c][i / 64u64] |= bit }
+            if b == '*' || lower(c.to_u8()) == lower(b) { last[c][i / 64u64] |= bit }
+        }
+    }
+    Letters { first, last }
+}
+
+/// Entry `i` of [[KNOWN]] when it is about `name` in the folder `dir` and its path is longer than that of `best`; else `best`.
+priv fn closer(best: Option<u64>, i: u64, dir: Climb, name: [u8]) -> Option<u64> {
+    let at: [u8] = KNOWN[i].at
+    let last = leaf(at)
+    if fits(name, last) && leads(dir, at, last.len) && (best is .None || (best is .Some(b) && KNOWN[b].at.len() < at.len)) { .Some(i) } else { best }
+}
+
+/// The entry of [[KNOWN]] for `name` in the folder `dir`; the one with the longest path wins.
+fn Letters.find(l: Letters, dir: Climb, name: [u8]) -> Option<u64> {
+    if name.len == 0u64 { return .None }
+    let best: Option<u64> = .None
+    for w in 0..2u64 {
+        let bits = l.first[name[0u64].to_u64()][w] & l.last[name[name.len - 1u64].to_u64()][w]
+        while bits != 0u64 {
+            let i = w * 64u64 + bits.trailing_zeros()
+            bits &= bits - 1u64
+            best = closer(best, i, dir, name)
+        }
+    }
+    best
+}
+
+/// What each folder of a tree is for.
+pub struct Sorted {
+    /// The [[Sort.index]] of each row.
+    of: Vec<u8>
+    /// Bytes of each sort.
+    disk: Vec<u64>
+    /// Places of [[NOTABLE]] bytes or more that [[KNOWN]] says how to shrink, each with its entry there; largest first.
+    places: Vec<(Hit, u64)>
+    /// Files with a sort that is not their folder's, each with its [[Sort.index]].
+    odd: Vec<(u64, u64)>
+}
+
+/// The bytes of each sort in the folder `top`. A file with names in folders of several sorts counts as the one with the lowest
+/// [[Sort.index]], because the order of the folders is not the same in every scan.
+pub fn Sorted.within(s: Sorted, t: Tree, top: u32) -> Vec<u64> {
+    let disk: Vec<u64> = Vec.filled(SORTS, 0u64)
+    let first: Vec<u8> = Vec.filled(t.inodes(), UNSET)
+    for d in top..t.end(top) {
+        let sort = s.of[d.to_u64()]
+        disk[sort.to_u64()] += t.own(d)
+        if t.links == 0u64 { continue }
+        for l in t.links_in(d).0..t.links_in(d).1 {
+            let i = t.link(l).to_u64()
+            if sort < first[i] { first[i] = sort }
+        }
+    }
+    for i in 0..first.len() { if first[i] != UNSET { disk[first[i].to_u64()] += t.inode_disk(i.to_u32()) } }
+    for o in s.odd { if t.file_nlink(o.0) < 2u16 && t.within(t.file_dir(o.0), top) { shift(mut disk, s.sort(t.file_dir(o.0)).index(), o.1, t.file_disk(o.0)) } }
+    disk
+}
+
+const NOTABLE: u64 = 536_870_912u64
+
+pub fn Sorted.sort(s: Sorted, d: u32) -> Sort { Sort.at(s.of[d.to_u64()].to_u64()) }
+
+const UNSET: u8 = 255u8
+
+pub fn sorted(t: Tree, home: [u8]) -> Sorted {
+    let l = Letters.new()
+    let of: Vec<u8> = Vec.filled(t.dirs, UNSET)
+    let places: Vec<(Hit, u64)> = []
+    let odd: Vec<(u64, u64)> = []
+    for r in 0..t.dirs {
+        let d = r.to_u32()
+        if d == 0u32 { of[0u64] = root_sort(t, home, l).index().to_u8(); continue }
+        let name = t.name(d)
+        if l.find(Climb.at(t, home, t.parent(d)), name) is .Some(i) {
+            if name.eq(b".git") {
+                let up = t.parent(d).to_u64()
+                if up != 0u64 { of[up] = Sort.Projects.index().to_u8() }
+            } else { of[r] = KNOWN[i].sort.index().to_u8() }
+            if t.disk(d) >= NOTABLE && KNOWN[i].fix != "" { places.push((Hit.Dir { dir: d }, i)) }
+        } else if (t.flags(d) & LINKED) != 0u16 { of[r] = Sort.Projects.index().to_u8() }
+    }
+    for r in 1..t.dirs {
+        let up = of[t.parent(r.to_u32()).to_u64()]
+        // A repository inside a program or a package is part of it; a linked worktree is somebody's work anywhere.
+        let theirs = of[r].to_u64() == Sort.Projects.index() && up.to_u64() != Sort.Files.index() && (t.flags(r.to_u32()) & LINKED) == 0u16
+        // Whatever it was, in the trash it is trash.
+        if of[r] == UNSET || theirs || up.to_u64() == Sort.Trash.index() { of[r] = up }
+    }
+    for f in 0..t.files {
+        let from = of[t.file_dir(f).to_u64()].to_u64()
+        if from == Sort.Trash.index() { continue }
+        let .Some(i) = l.find(Climb.at(t, home, t.file_dir(f)), t.file_name(f)) else { continue }
+        let to = KNOWN[i].sort.index()
+        if to != from { odd.push((f, to)) }
+        if t.file_disk(f) >= NOTABLE && KNOWN[i].fix != "" { places.push((Hit.File { file: f }, i)) }
+    }
+    places.sort_unstable_by(|a: (Hit, u64), b: (Hit, u64)| -> std.Ordering { t.hit_disk(b.0).cmp(t.hit_disk(a.0)).then(a.0.cmp(b.0)) })
+    let s = Sorted { of, disk: [], places, odd }
+    s.disk = s.within(t, 0u32)
+    s
+}
+
+/// Counts `bytes` as `to` instead of `from`.
+priv fn shift(mut disk: Vec<u64>, from: u64, to: u64, bytes: u64) {
+    disk[from] = disk[from].saturating_sub(bytes)
+    disk[to] += bytes
+}
+
+/// The sort of the tree's root, which may be a well-known place or inside one.
+priv fn root_sort(t: Tree, home: [u8], l: Letters) -> Sort {
+    let c = Climb.at(t, home, 0u32)
+    while !c.top() {
+        if l.find(c.up(), c.name()) is .Some(i) { return KNOWN[i].sort }
+        c = c.up()
+    }
+    .Files
+}
+
+/// What [[KNOWN]] says about the folder `d`.
+pub fn known_dir(t: Tree, home: [u8], d: u32) -> Option<u64> { let c = Climb.at(t, home, d); if c.top() { .None } else { known(c.up(), c.name()) } }
+
+/// What [[KNOWN]] says about the large file `f`.
+pub fn known_file(t: Tree, home: [u8], f: u64) -> Option<u64> { known(Climb.at(t, home, t.file_dir(f)), t.file_name(f)) }
+
+/// What [[Letters.find]] answers, without the work of making [[Letters]] for one name.
+fn known(dir: Climb, name: [u8]) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..KNOWN.len { best = closer(best, i, dir, name) }
+    best
+}

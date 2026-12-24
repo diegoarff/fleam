@@ -1,0 +1,239 @@
+/// The scanned tree: one flat byte image that is the same in memory and on disk.
+///
+/// Directories are fixed-size rows in depth-first order, so a directory's whole subtree is the row
+/// range `d..end(d)`, and its large files and hard links are contiguous ranges of their own tables.
+/// Nothing is decoded on load: a snapshot is mapped and read in place.
+namespace fleam
+
+pub const MAGIC: u64 = 0x3131_4D41_454C_4600u64
+const HEAD: u64 = 136u64
+/// Where the head keeps the sum of everything after it and of the head before it.
+const SUM: u64 = 128u64
+const DIR: u64 = 88u64
+const FILE: u64 = 40u64
+/// A name of a hard-linked file: the index of its inode.
+const LINK: u64 = 4u64
+const INODE: u64 = 14u64
+/// The bits of an inode's size that count sectors, and the one that says a scan took it from the
+/// last one, so its link count may be out of date until the build settles it.
+pub const SECTORS: u32 = 0x7FFF_FFFFu32
+pub const REUSED: u32 = 0x8000_0000u32
+
+/// `Dir` flags.
+pub const UNREADABLE: u16 = 1u16
+/// Holds a file that may grow without changing the directory's own times, so a refresh lists it again.
+pub const HOT: u16 = 2u16
+/// Holds a `CACHEDIR.TAG`: a tool marked it as a cache it can rebuild.
+pub const TAGGED: u16 = 4u16
+/// Holds a `.git` file: a linked git worktree, or a submodule.
+pub const LINKED: u16 = 8u16
+
+/// The root of a whole filesystem.
+pub const WHOLE: u16 = 16u16
+/// Belongs to the filesystem itself, and no listing of its parent shows it.
+pub const HIDDEN: u16 = 32u16
+
+pub const NO_DIR: u32 = 0xFFFF_FFFFu32
+/// Nanoseconds in a second.
+pub const NS: u64 = 1_000_000_000u64
+/// Seconds in a day.
+pub const DAY: u64 = 86_400u64
+
+/// A read view over a tree image. Every accessor is one bounds-checked load.
+@derive(Copy)
+pub struct Tree {
+    b: [u8]
+    dirs: u64
+    files: u64
+    links: u64
+    files_at: u64
+    links_at: u64
+    inodes_at: u64
+    names_at: u64
+    skips_at: u64
+    root_at: u64
+}
+
+@inline priv fn r32(b: [u8], at: u64) -> u32 { std.bytes.load_u32_le(b, at) }
+@inline priv fn r64(b: [u8], at: u64) -> u64 { std.bytes.load_u64_le(b, at) }
+
+/// Opens an image, or `None` when the bytes are not a complete tree of this version.
+pub fn Tree.open(b: [u8]) -> Option<Tree> from { b } {
+    if b.len < HEAD || r64(b, 0u64) != MAGIC { return .None }
+    // Counts, and a time, that cannot be true would overflow.
+    for at in [8u64, 16u64, 24u64, 32u64, 40u64, 48u64, 112u64] { if r64(b, at) > b.len { return .None } }
+    if r64(b, 56u64) >= 1u64 << 62u32 { return .None }
+    let t = Tree.over(b)
+    if t.dirs == 0u64 || t.root_at + r64(b, 48u64) != b.len { return .None }
+    .Some(t)
+}
+
+/// Whether the bytes are as [[build]] wrote them. A saved tree can be damaged by a crash, a bad disk or another program.
+pub fn Tree.is_whole(t: Tree) -> bool needs { std.tasks.Tasks } { r64(t.b, SUM) == sum_of(t.b) }
+
+/// How many bytes of an image are summed as one.
+priv const SUMMED: u64 = 1u64 << 20u32
+
+/// The sum of an image, but for the bytes that hold it. Each piece is hashed with its place, so that they can be added in any order.
+fn sum_of(b: [u8]) -> u64 needs { std.tasks.Tasks } {
+    let sum = std.sync.Atomic.new<u64>(std.hash.wyhash(b[..SUM], 0u64))
+    let next = std.sync.Atomic.new<u64>(HEAD)
+    std.tasks.parallel_for(std.num.min(b.len / SUMMED + 1u64, WORKERS)) { _ =>
+        loop {
+            let from = next.fetch_add(SUMMED, .Relaxed)
+            if from >= b.len { break }
+            let _ = sum.fetch_add(std.hash.wyhash(b[from..std.num.min(from + SUMMED, b.len)], from), .Relaxed)
+        }
+    }
+    sum.load(.Relaxed)
+}
+
+/// The tree in bytes that [[Tree.open]] accepted, or that [[build]] made.
+pub fn Tree.over(b: [u8]) -> Tree from { b } {
+    let dirs = r64(b, 8u64)
+    let files = r64(b, 16u64)
+    let links = r64(b, 24u64)
+    let files_at = HEAD + dirs * DIR
+    let links_at = files_at + files * FILE
+    let inodes_at = links_at + links * LINK
+    let names_at = inodes_at + r64(b, 112u64) * INODE
+    let skips_at = names_at + r64(b, 32u64)
+    Tree { b, dirs, files, links, files_at, links_at, inodes_at, names_at, skips_at, root_at: skips_at + r64(b, 40u64) }
+}
+
+/// Nanoseconds since the epoch when the scan began.
+pub fn Tree.scanned(t: Tree) -> u64 { r64(t.b, 56u64) }
+/// When every file was last measured; older than [[Tree.scanned]] after a refresh.
+pub fn Tree.measured(t: Tree) -> u64 { r64(t.b, 64u64) }
+pub fn Tree.dev(t: Tree) -> u64 { r64(t.b, 72u64) }
+/// Bytes in use on the whole filesystem when every file was last measured, with what the tree gained or lost since. A refresh never says more than are in use then.
+pub fn Tree.used(t: Tree) -> u64 { r64(t.b, 88u64) }
+/// Bytes in use on the whole filesystem at the scan.
+pub fn Tree.in_use(t: Tree) -> u64 { r64(t.b, 120u64) }
+/// Where the drive's change journal stood when the scan began; zeros when there is none.
+pub fn Tree.journal(t: Tree) -> Journal { Journal { id: r64(t.b, 96u64), next: r64(t.b, 104u64) } }
+pub fn Tree.errors(t: Tree) -> u64 { r64(t.b, 80u64) }
+pub fn Tree.root(t: Tree) -> [u8] from { t } { t.b[t.root_at..] }
+/// Mount points and subvolumes the scan did not enter, each ended by a NUL.
+pub fn Tree.skips(t: Tree) -> [u8] from { t } { t.b[t.skips_at..t.root_at] }
+
+@inline priv fn row(d: u32) -> u64 { HEAD + d.to_u64() * DIR }
+@inline pub fn Tree.parent(t: Tree, d: u32) -> u32 { r32(t.b, row(d)) }
+/// One past the last row of `d`'s subtree.
+@inline pub fn Tree.end(t: Tree, d: u32) -> u32 { r32(t.b, row(d) + 4u64) }
+@inline pub fn Tree.flags(t: Tree, d: u32) -> u16 { std.bytes.load_u16_le(t.b, row(d) + 14u64) }
+/// Non-directory entries directly in `d`.
+@inline pub fn Tree.direct(t: Tree, d: u32) -> u32 { r32(t.b, row(d) + 16u64) }
+/// Every entry in the subtree, `d` included.
+@inline pub fn Tree.entries(t: Tree, d: u32) -> u32 { r32(t.b, row(d) + 20u64) }
+@inline pub fn Tree.mtime(t: Tree, d: u32) -> u64 { r64(t.b, row(d) + 32u64) }
+@inline pub fn Tree.ctime(t: Tree, d: u32) -> u64 { r64(t.b, row(d) + 40u64) }
+/// Bytes of `d` itself and the files directly in it that have one name.
+@inline pub fn Tree.own(t: Tree, d: u32) -> u64 { r64(t.b, row(d) + 48u64) }
+/// The number of its inode on Windows, and on Linux its [[number_of]].
+@inline pub fn Tree.ino(t: Tree, d: u32) -> u64 { r64(t.b, row(d) + 80u64) }
+/// Allocated bytes under `d`, each inode once: what `du -s` prints for it.
+@inline pub fn Tree.disk(t: Tree, d: u32) -> u64 { r64(t.b, row(d) + 56u64) }
+/// Bytes the disk gets back when `d` is deleted: [[Tree.disk]] less files also linked from elsewhere.
+@inline pub fn Tree.frees(t: Tree, d: u32) -> u64 { r64(t.b, row(d) + 64u64) }
+/// Seconds since the epoch of the newest file change in the subtree.
+@inline pub fn Tree.newest(t: Tree, d: u32) -> u32 { r32(t.b, row(d) + 72u64) }
+@inline pub fn Tree.newest_direct(t: Tree, d: u32) -> u32 { r32(t.b, row(d) + 76u64) }
+
+@inline priv fn span(t: Tree, at: u64) -> [u8] from { t } {
+    let from = t.names_at + r32(t.b, at).to_u64()
+    t.b[from..from + std.bytes.load_u16_le(t.b, at + 4u64).to_u64()]
+}
+
+/// Whether `part` is in the name of any folder or large file.
+pub fn Tree.has_name(t: Tree, part: [u8]) -> bool { std.bytes.find(t.b, t.names_at, t.skips_at, part) < t.skips_at }
+
+pub fn Tree.name(t: Tree, d: u32) -> [u8] from { t } { span(t, row(d) + 8u64) }
+
+/// The `[from, to)` rows of the large-file table directly in `d`.
+pub fn Tree.files_in(t: Tree, d: u32) -> (u64, u64) { (t.files_from(d), t.files_from(d + 1u32)) }
+/// The `[from, to)` rows of the large-file table anywhere under `d`.
+pub fn Tree.files_under(t: Tree, d: u32) -> (u64, u64) { (t.files_from(d), t.files_from(t.end(d))) }
+priv fn Tree.files_from(t: Tree, d: u32) -> u64 { if d.to_u64() >= t.dirs { t.files } else { r32(t.b, row(d) + 24u64).to_u64() } }
+pub fn Tree.links_in(t: Tree, d: u32) -> (u64, u64) {
+    let to = if d.to_u64() + 1u64 >= t.dirs { t.links } else { r32(t.b, row(d + 1u32) + 28u64).to_u64() }
+    (r32(t.b, row(d) + 28u64).to_u64(), to)
+}
+
+@inline priv fn frow(t: Tree, f: u64) -> u64 { t.files_at + f * FILE }
+pub fn Tree.file_dir(t: Tree, f: u64) -> u32 { r32(t.b, frow(t, f)) }
+pub fn Tree.file_name(t: Tree, f: u64) -> [u8] from { t } { span(t, frow(t, f) + 4u64) }
+/// Names the file has on this filesystem; above 1, deleting one frees nothing.
+pub fn Tree.file_nlink(t: Tree, f: u64) -> u16 { std.bytes.load_u16_le(t.b, frow(t, f) + 10u64) }
+pub fn Tree.file_disk(t: Tree, f: u64) -> u64 { r64(t.b, frow(t, f) + 16u64) }
+/// Length in bytes; above [[Tree.file_disk]] for a sparse file.
+pub fn Tree.file_size(t: Tree, f: u64) -> u64 { r64(t.b, frow(t, f) + 24u64) }
+/// The number of its inode as in [[Tree.ino]], by which other names of it are known.
+pub fn Tree.file_ino(t: Tree, f: u64) -> u64 { r64(t.b, frow(t, f) + 32u64) }
+pub fn Tree.file_mtime(t: Tree, f: u64) -> u32 { r32(t.b, frow(t, f) + 12u64) }
+
+/// The inode that link row `l` names.
+@inline pub fn Tree.link(t: Tree, l: u64) -> u32 { r32(t.b, t.links_at + l * LINK) }
+pub fn Tree.inodes(t: Tree) -> u64 { r64(t.b, 112u64) }
+@inline priv fn irow(t: Tree, i: u32) -> u64 { t.inodes_at + i.to_u64() * INODE }
+pub fn Tree.inode_ino(t: Tree, i: u32) -> u64 { r64(t.b, irow(t, i)) }
+/// Names the inode has on this filesystem.
+pub fn Tree.inode_nlink(t: Tree, i: u32) -> u16 { std.bytes.load_u16_le(t.b, irow(t, i) + 8u64) }
+pub fn Tree.inode_sectors(t: Tree, i: u32) -> u32 { r32(t.b, irow(t, i) + 10u64) }
+pub fn Tree.inode_disk(t: Tree, i: u32) -> u64 { (t.inode_sectors(i) & SECTORS).to_u64() * 512u64 }
+
+/// Whether `d` is `top` or inside it.
+@inline pub fn Tree.within(t: Tree, d: u32, top: u32) -> bool { d >= top && d < t.end(top) }
+
+/// Appends `d`'s path below the root, without a leading slash; nothing for the root itself.
+pub fn Tree.push_rel(t: Tree, d: u32, mut out: std.bytes.Bytes) {
+    let chain: Vec<u32> = []
+    let at = d
+    while at != 0u32 { chain.push(at); at = t.parent(at) }
+    for i in 0..chain.len() {
+        if i > 0u64 { out.push_byte('/') }
+        out.push_bytes(t.name(chain[chain.len() - 1u64 - i]))
+    }
+}
+
+/// Appends `d`'s absolute path.
+pub fn Tree.push_path(t: Tree, d: u32, mut out: std.bytes.Bytes) {
+    let root = t.root()
+    out.push_bytes(root)
+    if d != 0u32 {
+        if root.len > 1u64 { out.push_byte('/') }
+        t.push_rel(d, mut out)
+    } else if root.len == 2u64 && root[1u64] == ':' { out.push_byte('/') }
+}
+
+pub fn Tree.path(t: Tree, d: u32) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    t.push_path(d, mut out)
+    out
+}
+
+/// The directory at `rel` (slash-separated, below the root), or `None`.
+pub fn Tree.find(t: Tree, rel: [u8]) -> Option<u32> { t.find_from(0u32, rel) }
+
+/// The directory at `rel` below `d`.
+pub fn Tree.find_from(t: Tree, d: u32, rel: [u8]) -> Option<u32> {
+    let at = d
+    let from: u64 = 0u64
+    while from < rel.len {
+        let to = std.bytes.find_byte(rel, from, rel.len, '/')
+        if to > from { at = t.child(at, rel[from..to])? }
+        from = to + 1u64
+    }
+    .Some(at)
+}
+
+/// The subdirectory of `d` called `name`.
+pub fn Tree.child(t: Tree, d: u32, name: [u8]) -> Option<u32> {
+    let end = t.end(d)
+    let c = d + 1u32
+    while c < end {
+        if t.name(c).eq(name) { return .Some(c) }
+        c = t.end(c)
+    }
+    .None
+}

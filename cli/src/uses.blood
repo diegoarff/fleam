@@ -1,0 +1,256 @@
+/// What uses a folder that is about to be deleted: running programs, as far as `/proc` says, and commands and jobs that lead to it.
+namespace fleam
+
+/// What the file at `path` holds, which in `/proc` is not always text, or nothing when it does not open.
+fn contents(path: str) -> std.bytes.Bytes needs { std.sys.Fs } {
+    let b = std.bytes.Bytes.new()
+    let _ = try { std.sys.Fs.read_into(path, mut b)? } catch { _ => {} }
+    b
+}
+
+/// The value of the variable `key` of the process at `at` in `/proc`, or nothing.
+priv fn variable(at: str, key: str) -> std.bytes.Bytes needs { std.sys.Fs } {
+    let (all, head, out) = (contents("$at/environ"), std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    head.push_str("$key=")
+    let (b, from) = (all.view_of(), 0u64)
+    while from < b.len {
+        let end = std.bytes.find_byte(b, from, b.len, 0u8)
+        if b[from..end].starts_with(head.view_of()) { out.push_bytes(b[from + head.len()..end]); break }
+        from = end + 1u64
+    }
+    out
+}
+
+/// The value of one line of `/proc/<pid>/status`.
+priv fn status_of(status: str, key: str) -> str {
+    for line in status.lines() { if line.starts_with("$key:\t") { return line.replace("$key:\t", "").trim().clone() } }
+    ""
+}
+
+/// The program `by` uses the folder whose path has the [[fnv]] `dir`: something in it is open, mapped or running, or the program `works` in it.
+struct Use { dir: u64, works: bool, by: str }
+
+/// Notes that `by` uses `path`, for each folder of `wanted` that is `path` or holds it.
+priv fn note(mut into: Vec<Use>, wanted: Map<u64, bool>, path: [u8], works: bool, by: str) {
+    let dir = fnv(b"")
+    for c in path {
+        if c == '/' && wanted.contains(dir) { into.push(Use { dir, works, by: by.clone() }) }
+        dir = fnv_on(dir, c)
+    }
+    if wanted.contains(dir) { into.push(Use { dir, works, by: by.clone() }) }
+}
+
+/// The same for a `path` as a process sees it that has the first folder of each of `places` where the second one is here.
+priv fn note_at(mut into: Vec<Use>, wanted: Map<u64, bool>, places: Vec<(str, str)>, path: [u8], works: bool, by: str) {
+    note(mut into, wanted, path, works, by)
+    for (there, here) in places {
+        let len = if there == "/" { 0u64 } else { there.len() }
+        let top: [u8] = there
+        if path.len < len || !path[..len].eq(top[..len]) || (path.len > len && path[len] != '/') { continue }
+        let own = joined(b"", here)
+        note(mut into, wanted, joined(own.view_of(), path[len..]).view_of(), works, by)
+    }
+}
+
+/// The mounts of a process in a container say which folders of this system it was given.
+priv struct Ours { info: std.bytes.Bytes, mounts: Vec<Mount> }
+
+/// What running programs use of the folders in `picks` and of their projects.
+///
+/// The shell that started this program, or a program that reads its answer from a pipe, may well sit in the folder to be cleaned, and
+/// name it in its arguments. So neither counts for this process, the ones above it and the other ends of its pipes.
+fn uses(t: Tree, picks: Vec<Junk>, workers: u64) -> Vec<Use> needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } {
+    let out: Vec<Use> = []
+    if picks.len() == 0u64 { return out }
+    let wanted: Map<u64, bool> = Map.new()
+    for j in picks {
+        let path = t.path(j.dir)
+        wanted.insert(fnv(path.view_of()), true)
+        if j.project != 0u32 { wanted.insert(fnv(path.view_range(0u64, j.project.to_u64())), true) }
+    }
+    let mine = std.text.from_utf8_lossy(contents("/proc/self/status").view_of())
+    let above: Vec<str> = [status_of(mine, "Pid")]
+    let up = status_of(mine, "PPid")
+    while up != "0" && up != "" {
+        above.push(up.clone())
+        up = status_of(std.text.from_utf8_lossy(contents("/proc/$up/status").view_of()), "PPid")
+    }
+    let pipes: Vec<(std.bytes.Bytes, bool)> = []
+    for l in links_of("/proc/self", ["fd/0", "fd/1", "fd/2"]) { if l.to.view_of().starts_with(b"pipe:") { pipes.push((l.to.clone(), !l.reads)) } }
+    let pids: Vec<str> = []
+    for p in try { std.sys.Fs.list("/proc")? } catch { _ => [] } {
+        let name: [u8] = p.name
+        if std.text.is_ascii_digit(name[0u64]) { pids.push(p.name.clone()) }
+    }
+    let info = contents("/proc/self/mountinfo")
+    let ours = Ours { mounts: mounts_in(info.view_of()), info }
+    let next = std.sync.Atomic.new<u64>(0u64)
+    let found = std.tasks.run_workers<Vec<Use>>(workers) { _ =>
+        let own: Vec<Use> = []
+        loop {
+            let i = next.fetch_add(1u64, .Relaxed)
+            if i >= pids.len() { break }
+            look_at(mut own, wanted, ours, pids[i], above, pipes)
+        }
+        own
+    }
+    for list in found { for u in list { out.push(Use { by: u.by.clone(), ..u }) } }
+    out
+}
+
+/// A link of a process in `/proc`: its name, what it leads to, and whether the process can read from that, if it is a pipe.
+priv struct Link { name: str, to: std.bytes.Bytes, reads: bool }
+
+/// The links called `names` of the process at `at`, as far as this user may see them.
+priv fn links_of(at: str, names: Vec<str>) -> Vec<Link> needs { std.os.Libc } {
+    let out: Vec<Link> = []
+    let dir = try { std.os.DirFd.open_path_bytes(at, true)? } catch { std.os.Errno { .. } => return out }
+    let (buf, stx) = (std.bytes.Bytes.zeroed(4096u64), std.os.zero_statx())
+    for name in names {
+        let _ = try {
+            let into = buf.slice_mut(0u64, 4096u64)
+            let len = std.os.readlinkat(dir, name, mut into)?
+            let to = std.bytes.Bytes.new()
+            to.push_bytes(buf.view_range(0u64, len))
+            if to.view_of().starts_with(b"pipe:") {
+                let own = std.bytes.Bytes.new()
+                own.push_str(name)
+                own.push_byte(0u8)
+                dir.statx_in(own, 0u64, name.len(), std.os.AT_SYMLINK_NOFOLLOW, 0x7FFu32, mut stx)?
+            }
+            out.push(Link { name: name.clone(), to: move to, reads: (stx.mode & 0o400u16) != 0u16 })
+        } catch { std.os.Errno { .. } => {} }
+    }
+    std.os.DirFd.close_quiet(move dir)
+    out
+}
+
+/// Adds what the process `pid` uses. `pipes` are the pipes of this program, each with whether the program at its other end reads it.
+priv fn look_at(mut out: Vec<Use>, wanted: Map<u64, bool>, ours: Ours, pid: str, above: Vec<str>, pipes: Vec<(std.bytes.Bytes, bool)>) needs { std.sys.Fs, std.os.Libc } {
+    let at = "/proc/$pid"
+    let by = "${status_of(std.text.from_utf8_lossy(contents("$at/status").view_of()), "Name")} (pid $pid)"
+    let names: Vec<str> = ["exe", "cwd"]
+    for f in try { std.sys.Fs.list("$at/fd")? } catch { _ => [] } { names.push("fd/${f.name}") }
+    let links = links_of(at, names)
+    let caller = above.contains(pid)
+    for l in links { for p in pipes { caller = caller || (l.reads == p.1 && l.to.view_of().eq(p.0.view_of())) } }
+    let info = contents("$at/mountinfo")
+    // Folders that have another path for this process: that one, and the one here.
+    let places: Vec<(str, str)> = []
+    if !caller && !info.view_of().eq(ours.info.view_of()) {
+        for m in mounts_in(info.view_of()) {
+            for o in ours.mounts {
+                if o.dev != m.dev || !under(m.root, o.root) { continue }
+                let path = "${if o.at == "/" { "" } else { o.at }}${m.root[if o.root == "/" { 0u64 } else { o.root.len() }..]}"
+                if m.root != "/" { note(mut out, wanted, path, true, by) }
+                if m.at != path { places.push((m.at.clone(), path)) }
+            }
+        }
+    }
+    let cwd = std.bytes.Bytes.new()
+    for l in links {
+        if l.name == "cwd" { cwd.push_bytes(l.to.view_of()); if caller { continue } }
+        note_at(mut out, wanted, places, l.to.view_of(), l.name == "cwd", by)
+    }
+    // A library stays mapped when it is no longer open.
+    let maps = contents("$at/maps")
+    let b = maps.view_of()
+    let (from, last): (u64, (u64, u64)) = (0u64, (0u64, 0u64))
+    while from < b.len {
+        let end = std.bytes.find_byte(b, from, b.len, '\n')
+        let path = std.bytes.find_byte(b, from, end, '/')
+        if path < end && !b[path..end].eq(b[last.0..last.1]) { note_at(mut out, wanted, places, b[path..end], false, by); last = (path, end) }
+        from = end + 1u64
+    }
+    // A script is not open while it runs, but the interpreter was given its name.
+    let args = contents("$at/cmdline")
+    let a = args.view_of()
+    from = 0u64
+    while from < a.len {
+        let end = std.bytes.find_byte(a, from, a.len, 0u8)
+        if a[from] == '/' {
+            let path = joined(b"", a[from..end])
+            if !caller { note_at(mut out, wanted, places, path.view_of(), true, by) }
+            // This program was given the folder itself.
+            if path.len() > 0u64 { note(mut out, wanted, path.view_range(0u64, above_of(path.view_of(), path.len())), false, by) }
+        } else if !caller && end > from && cwd.len() > 0u64 && (from > 0u64 || std.bytes.find_byte(a, 0u64, end, '/') < end) {
+            // A program that was started by its bare name is not in the folder where it works.
+            let path = joined(cwd.view_of(), a[from..end])
+            note_at(mut out, wanted, places, path.view_of(), true, by)
+        }
+        from = end + 1u64
+    }
+    if caller { return }
+    // Python loads what is in a virtual environment as late as it needs it, and may itself be the one of the system.
+    let python = variable(at, "VIRTUAL_ENV")
+    if python.len() > 0u64 { note_at(mut out, wanted, places, python.view_of(), false, by) }
+}
+
+/// Something that starts programs of this user while nobody works in their project: where it is, what to call it, and a text with the paths
+/// of what it starts. That of a compiled program is what is written in it.
+struct Starter { at: str, by: str, text: str, compiled: bool }
+
+/// The commands that this user installed as links or scripts, and what the system starts by itself.
+fn starters(home: str) -> Vec<Starter> needs { std.sys.Fs, std.sys.Process, DiskSys } {
+    let out: Vec<Starter> = []
+    let dirs: Vec<str> = [
+        "$home/.local/bin", "$home/bin", "/usr/local/bin", "$home/.config/systemd/user", "$home/.local/share/systemd/user", "/etc/systemd/user",
+        "/etc/systemd/system", "$home/.config/autostart", "$home/.local/share/applications", "/etc/cron.d", "/etc/cron.hourly", "/etc/cron.daily",
+        "/etc/cron.weekly", "/etc/cron.monthly",
+    ]
+    for dir in std.text.from_utf8_lossy(variable("/proc/self", "PATH").view_of()).split(":") { if under(dir, home) && dir != home && !dirs.contains(dir) { dirs.push(dir.clone()) } }
+    let files: Vec<str> = ["/etc/crontab"]
+    for dir in dirs {
+        for f in try { std.sys.Fs.list(dir)? } catch { _ => [] } {
+            let at = "$dir/${f.name}"
+            // What somebody changed in a unit of systemd is in a folder beside it.
+            if f.name.ends_with(".d") { for own in try { std.sys.Fs.list(at)? } catch { _ => [] } { files.push("$at/${own.name}") } } else { files.push(at) }
+        }
+    }
+    for at in files {
+        let to = try { resolved(at)? } catch { std.sys.IoError { .. } => continue }
+        let (by, text) = (word(at, home), text_at(to))
+        let compiled = text.starts_with("\u{7f}ELF")
+        if compiled { out.push(Starter { at: at.clone(), by: by.clone(), text: unquoted(text), compiled }) }
+        out.push(Starter { at: at.clone(), by, text: unquoted(if compiled { to } else { "$to\n$text" }), compiled: false })
+    }
+    if std.os.target() is .Linux {
+        let cmd = std.sys.command("crontab")
+        std.sys.arg(mut cmd, "-l")
+        std.sys.timeout(mut cmd, 5u64 * NS)
+        let _ = try { out.push(Starter { at: "", by: "your crontab", text: unquoted(std.sys.Process.run_status(cmd)?.stdout), compiled: false }) } catch { std.sys.IoError { .. } => {} }
+    }
+    out
+}
+
+/// `text` without what a shell or systemd writes around or before the letters of a name.
+priv fn unquoted(text: str) -> str { text.replace("\\x20", " ").replace("\\", "").replace("\"", "").replace("'", "") }
+
+/// Whether the text of `s` names `path` or something in it. A text can write the home directory in several ways.
+fn Starter.names(s: Starter, path: [u8], home: [u8]) -> bool {
+    let text: [u8] = s.text
+    let below = at_home_of(path, home)
+    let own = unquoted(std.text.from_utf8_lossy(if below.len > 0u64 { path[path.len - below.len - 1u64..] } else { path }))
+    let rel: [u8] = own
+    let owner = "/${std.text.from_utf8_lossy(leaf_of(home))}"
+    let at = std.bytes.find(text, 0u64, text.len, rel)
+    while at < text.len {
+        let end = at + rel.len
+        let whole = end == text.len || !(std.text.is_ascii_alnum(text[end]) || text[end] == '-' || text[end] == '_' || text[end] == '.')
+        if whole && below.len == 0u64 { return true }
+        for h in [owner.clone(), "~", "$$HOME", "$${HOME}", "%h"] {
+            let own: [u8] = h
+            if whole && text[..at].ends_with(own) { return true }
+        }
+        at = std.bytes.find(text, at + 1u64, text.len, rel)
+    }
+    false
+}
+
+/// The program among `used` that uses `j`. One that works in the project uses what was built or installed there.
+fn user_of(t: Tree, j: Junk, used: Vec<Use>) -> Option<str> {
+    let path = t.path(j.dir)
+    let (own, project) = (fnv(path.view_of()), fnv(path.view_range(0u64, j.project.to_u64())))
+    for u in used { if u.dir == own || (u.works && u.dir == project) { return .Some(u.by.clone()) } }
+    .None
+}

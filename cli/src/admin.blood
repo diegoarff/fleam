@@ -1,0 +1,111 @@
+/// Windows: runs this program once more with administrator rights, for the one scan that needs them.
+///
+/// Only that second run may read the drive itself. It saves its snapshot where this one looks for
+/// snapshots, and ends; everything after that works without the rights.
+namespace fleam
+
+/// The first argument of the run that has the rights. The drive and the snapshot directory follow.
+const ROLE: str = "--read-file-table"
+
+@derive(Copy, Eq)
+pub enum Asked {
+    /// The snapshot of the whole drive is saved.
+    Scanned
+    /// The person at the computer said no.
+    Declined
+    /// The drive has no NTFS file table, or it could not be read, or the snapshot not saved.
+    Failed
+}
+
+const VERB_AT: u64 = 16u64
+const FILE_AT: u64 = 24u64
+const ARGUMENTS_AT: u64 = 32u64
+const FOLDER_AT: u64 = 40u64
+const SHOW_AT: u64 = 48u64
+const PROCESS_AT: u64 = 104u64
+/// The length of `SHELLEXECUTEINFOW`.
+const INFO: u64 = 112u64
+/// `SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI`.
+const KEEP_PROCESS: u32 = 0x540u32
+/// `ERROR_CANCELLED`: the person at the computer did not let Windows start it.
+pub const CANCELLED: u32 = 1223u32
+
+/// Appends `s` as NUL-ended UTF-16 and notes at `slot` where it went.
+fn put_wide(mut b: std.bytes.Bytes, s: str, slot: u64) {
+    b.put_u64_le(slot, b.len())
+    let units: Vec<u16> = []
+    utf16(s, mut units)
+    for u in units { b.push_u16_le(u) }
+    b.push_u16_le(0u16)
+}
+
+/// Has the desktop start `file` and answers its process, which the caller closes. `show` is a `SW_` number.
+fn launch(verb: str, file: str, arguments: str, show: u32) -> Option<u64> needs { std.os.Libc, DiskSys } {
+    if !(std.os.target() is .Windows) { return .None }
+    let info = std.bytes.Bytes.zeroed(INFO)
+    info.put_u32_le(0u64, INFO.to_u32())
+    info.put_u32_le(4u64, KEEP_PROCESS)
+    info.put_u32_le(SHOW_AT, show)
+    put_wide(mut info, verb, VERB_AT)
+    put_wide(mut info, file, FILE_AT)
+    put_wide(mut info, arguments, ARGUMENTS_AT)
+    // Without a folder of its own, a `file` that is only a name would first be looked for in the current one, where anything can be.
+    put_wide(mut info, setting(MACHINE, "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "SystemRoot"), FOLDER_AT)
+    let base = DiskSys.address(info.view_of(), INFO.to_i32(), INFO)
+    for at in [VERB_AT, FILE_AT, ARGUMENTS_AT, FOLDER_AT] { info.put_u64_le(at, base + std.bytes.load_u64_le(info.view_of(), at)) }
+    let whole = info.len()
+    let into = info.slice_mut(0u64, whole)
+    if DiskSys.shell_execute(mut into) == 0i32 { return .None }
+    .Some(std.bytes.load_u64_le(info.view_of(), PROCESS_AT))
+}
+
+/// Windows: has the desktop open `file`, with `arguments` when it is a program, and answers whether it did.
+pub fn shell_open(file: str, arguments: str) -> bool needs { std.os.Libc, DiskSys } {
+    let .Some(process) = launch("open", file, arguments, 1u32) else { return false }
+    // An address or a document can open in a program that runs already.
+    if process != 0u64 { shut(process) }
+    true
+}
+
+/// Has the drive that holds `path` measured from its file table, after Windows asked for permission.
+pub fn ask_admin(path: [u8], store: str) -> Asked needs { std.sys.Fs, std.os.Libc, DiskSys } {
+    if !(std.os.target() is .Windows) || path.len < 2u64 || path[1u64] != ':' { return .Failed }
+    let me = try { std.os.self_path()? } catch { std.os.Errno { .. } => return .Failed }
+    // The other run starts in another folder.
+    let whole = try { std.sys.Fs.make_dir_all(store)?; resolved(store)? } catch { _ => return .Failed }
+    let arguments = "$ROLE ${std.text.from_utf8_lossy(path[..2u64])} \"$whole\""
+    let .Some(process) = launch("runas", me, arguments, 0u32) else { return if DiskSys.last_error() == CANCELLED { .Declined } else { .Failed } }
+    let _ = DiskSys.wait(process, 0xFFFF_FFFFu32)
+    let code: u32 = 1u32
+    let _ = DiskSys.exit_code(process, mut code)
+    shut(process)
+    if code == 0u32 { .Scanned } else { .Failed }
+}
+
+/// Does the work of the second run and answers its exit code; `None` when this is not that run.
+pub fn admin_role(args: Vec<std.bytes.Bytes>) -> Option<u8>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, DiskSys }
+{
+    if args.len() != 3u64 || !args[0u64].view_of().eq(ROLE) { return .None }
+    let drive = args[1u64].view_of()
+    let meter = Meter.new(false)
+    defer Meter.release(move meter)
+    let (store, now) = (std.text.from_utf8_lossy(args[2u64].view_of()), std.sys.Clock.wall().ns.to_u64())
+    let done = try {
+        match scan_drive(drive, WORKERS, now, meter)? {
+            .Some(image) => {
+                Answer.release(keep(store, move image, drive, .Measured, space(drive)))
+                // Nobody reads what this run says about a full disk.
+                if opened_tree(store, drive, false) is .Some(map) {
+                    let saved = Tree.over(map.view_of()).scanned() == now
+                    drop_map(move map)
+                    saved
+                } else {
+                    false
+                }
+            },
+            .None => false,
+        }
+    } catch { std.os.Errno { .. } => false }
+    .Some(if done { 0u8 } else { 1u8 })
+}

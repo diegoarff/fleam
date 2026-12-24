@@ -1,0 +1,330 @@
+/// Small pictures of files: made from the photo itself, or the one that the desktop keeps of a video or a document.
+namespace fleamwindow
+
+/// A picture to make of a file of `size` bytes. It fills `w` by `h` pixels, or is the largest that fits into them.
+/// Words can be read on the upper half of the first `shade` rows, which get darker.
+pub struct Shot { key: u64, path: std.bytes.Bytes, size: u64, w: u32, h: u32, fills: bool, shade: u32, gray: bool }
+
+/// RGBA pixels. A file that shows nothing has none.
+pub struct Print { key: u64, w: u32, h: u32, pixels: Vec<u8> }
+
+shareable extern service Shell { fn fleam_photo(@ptr path: [u8], len: u64, size: i32, @ptr mut out: [u8], room: u64) -> u64 = "fleam_photo"; }
+
+/// How much is read to find the pictures that a camera stores in a photo.
+priv const START: u64 = 262_144u64
+/// A larger file is not read whole.
+priv const MOST: u64 = 80_000_000u64
+/// A picture this much smaller than its place still looks sharp enough.
+priv const BLUR: f64 = 1.35
+
+/// What a camera stores in a photo besides the photo: how it was turned, as EXIF counts it, and where smaller pictures are.
+struct Inner { turn: u64, parts: Vec<(u64, u64)> }
+
+/// The number of `n` bytes at `at`, or 0 past the end.
+priv fn number_at(b: [u8], at: u64, n: u64, little: bool) -> u64 {
+    if at + n > b.len { return 0u64 }
+    let out: u64 = 0u64
+    for i in 0..n { out = (out << 8u64) | b[at + if little { n - 1u64 - i } else { i }].to_u64() }
+    out
+}
+
+/// Reads the start of a JPEG file, or of one of the camera formats that are TIFF files.
+fn inner(b: [u8]) -> Inner {
+    let out = Inner { turn: 1u64, parts: [] }
+    let base: u64 = 0u64
+    if number_at(b, 0u64, 2u64, false) == 0xFFD8u64 {
+        let at: u64 = 2u64
+        while number_at(b, at, 2u64, false) != 0xFFE1u64 || number_at(b, at + 4u64, 4u64, false) != 0x4578_6966u64 {
+            // The photo itself starts, or this is no JPEG.
+            if at + 4u64 > b.len || b[at] != 0xFFu8 || b[at + 1u64] == 0xDAu8 { return out }
+            at += 2u64 + number_at(b, at + 2u64, 2u64, false)
+        }
+        base = at + 10u64
+    }
+    let order = number_at(b, base, 2u64, false)
+    if order != 0x4949u64 && order != 0x4D4Du64 { return out }
+    let little = order == 0x4949u64
+    let todo: Vec<u64> = [number_at(b, base + 4u64, 4u64, little)]
+    let i: u64 = 0u64
+    // Tables that name each other must not go on forever.
+    while i < todo.len() && i < 16u64 {
+        let dir = base + todo[i]
+        let count = std.num.min(number_at(b, dir, 2u64, little), 512u64)
+        let (from, len, strip, strip_len, packed): (u64, u64, u64, u64, u64) = (0u64, 0u64, 0u64, 0u64, 0u64)
+        for k in 0..count {
+            let e = dir + 2u64 + 12u64 * k
+            let many = number_at(b, e + 4u64, 4u64, little)
+            let value = number_at(b, e + 8u64, if number_at(b, e + 2u64, 2u64, little) == 3u64 { 2u64 } else { 4u64 }, little)
+            match number_at(b, e, 2u64, little) {
+                0x0112u64 => if i == 0u64 { out.turn = value },
+                0x0201u64 => from = value,
+                0x0202u64 => len = value,
+                0x0103u64 => packed = value,
+                0x0111u64 => if many == 1u64 { strip = value },
+                0x0117u64 => if many == 1u64 { strip_len = value },
+                0x014Au64 => for n in 0..std.num.min(many, 8u64) {
+                    todo.push(if many == 1u64 { value } else { number_at(b, base + value + 4u64 * n, 4u64, little) })
+                },
+                _ => {},
+            }
+        }
+        // Compressed as a JPEG.
+        if from == 0u64 && (packed == 6u64 || packed == 7u64) { from = strip; len = strip_len }
+        if from > 0u64 && len > 0u64 { out.parts.push((base + from, len)) }
+        let next = number_at(b, dir + 2u64 + 12u64 * count, 4u64, little)
+        if next != 0u64 { todo.push(next) }
+        i += 1u64
+    }
+    out.parts.sort_by(|a: (u64, u64), b: (u64, u64)| -> std.Ordering { a.1.cmp(b.1) })
+    out
+}
+
+/// How much larger than `w` by `h` its place is.
+priv fn lacks(s: Shot, w: u32, h: u32) -> f64 {
+    let (x, y) = (s.w.to_f64() / std.num.max(w, 1u32).to_f64(), s.h.to_f64() / std.num.max(h, 1u32).to_f64())
+    if s.fills { std.num.max(x, y) } else { std.num.min(x, y) }
+}
+
+/// Decodes `b`, a JPEG only as large as `s` needs it.
+priv fn read(b: [u8], head: image.Header, s: Shot) -> image.Image fails { image.Error } {
+    if !(head.format is .Jpeg) { return image.png_decode(b, image.Caps {}, .Pillow)? }
+    let scale: u32 = 8u32
+    for k in [4u32, 2u32, 1u32] { if lacks(s, head.w * k / 8u32, head.h * k / 8u32) <= 1.0 { scale = k } }
+    image.jpeg_decode_with(b, image.Caps { max_pixels: 120_000_000u64 }, image.JpegOptions { scale })?
+}
+
+/// The part of `p` at `x`, `y`, `w` by `h`.
+priv fn cut(move p: image.Image, x: u32, y: u32, w: u32, h: u32) -> image.Image {
+    if w == p.w && h == p.h { return p }
+    let out: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4u64)
+    for r in y..y + h {
+        let at = (r.to_u64() * p.w.to_u64() + x.to_u64()) * 4u64
+        out.push_bytes(p.pixels[at..at + w.to_u64() * 4u64])
+    }
+    image.Image { w, h, pixels: out }
+}
+
+/// The middle of `p` with the proportions of `w` to `h`.
+priv fn middle(move p: image.Image, w: f64, h: f64) -> image.Image {
+    let shape = w / h
+    let (pw, ph) = (p.w.to_f64(), p.h.to_f64())
+    let (cw, ch) = if pw / ph > shape { (ph * shape, ph) } else { (pw, pw / shape) }
+    let (cw, ch) = (std.num.clamp((cw + 0.5).to_u32(), 1u32, p.w), std.num.clamp((ch + 0.5).to_u32(), 1u32, p.h))
+    let (x, y) = ((p.w - cw) / 2u32, (p.h - ch) / 2u32)
+    cut(p, x, y, cw, ch)
+}
+
+/// Turns `p` upright. `turn` is what EXIF calls its orientation.
+priv fn upright(move p: image.Image, turn: u64) -> image.Image {
+    if turn < 2u64 || turn > 8u64 { return p }
+    let (w, h) = if turn >= 5u64 { (p.h, p.w) } else { (p.w, p.h) }
+    let out: Vec<u8> = Vec.with_capacity(p.pixels.len())
+    for y in 0..h {
+        for x in 0..w {
+            let (px, py) = match turn {
+                2u64 => (w - 1u32 - x, y), 3u64 => (w - 1u32 - x, h - 1u32 - y), 4u64 => (x, h - 1u32 - y),
+                5u64 => (y, x), 6u64 => (y, w - 1u32 - x), 7u64 => (h - 1u32 - y, w - 1u32 - x), _ => (h - 1u32 - y, x),
+            }
+            let at = (py.to_u64() * p.w.to_u64() + px.to_u64()) * 4u64
+            out.push_bytes(p.pixels[at..at + 4u64])
+        }
+    }
+    image.Image { w, h, pixels: out }
+}
+
+/// Makes `p` as large as `s` says.
+priv fn finish(s: Shot, move p: image.Image) -> Print fails { image.Error } {
+    let (w, h) = (s.w, s.h)
+    if s.fills { p = middle(p, w.to_f64(), h.to_f64()) } else {
+        let k = std.num.min(lacks(s, p.w, p.h), 1.0)
+        w = std.num.max((p.w.to_f64() * k + 0.5).to_u32(), 1u32)
+        h = std.num.max((p.h.to_f64() * k + 0.5).to_u32(), 1u32)
+    }
+    let small = image.resize(p, w, h)?
+    let row = w.to_u64() * 4u64
+    for y in 0..std.num.min(s.shade, h) {
+        let light = 256u32 - std.num.min(370u32 * (s.shade - y) / s.shade, 140u32)
+        for i in 0..row {
+            let at = y.to_u64() * row + i
+            if i % 4u64 != 3u64 { small.pixels[at] = (small.pixels[at].to_u32() * light / 256u32).to_u8() }
+        }
+    }
+    if s.gray {
+        for i in 0..w.to_u64() * h.to_u64() {
+            let p = small.pixels[i * 4u64..i * 4u64 + 3u64]
+            let y = ((p[0].to_u32() * 54u32 + p[1].to_u32() * 183u32 + p[2].to_u32() * 19u32) / 256u32).to_u8()
+            for k in 0..3u64 { small.pixels[i * 4u64 + k] = y }
+        }
+    }
+    Print { key: s.key, w, h, pixels: small.pixels }
+}
+
+/// The picture that desktops on Linux keep of the file at `path`, for all programs.
+priv fn desktop_has(cache: str, path: [u8]) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let uri = std.bytes.Bytes.new()
+    uri.push_bytes(b"file://")
+    for x in path {
+        // Those that programs with GLib leave as they are.
+        let plain = (x >= '@' && x <= 'Z') || x == '_' || (x >= 'a' && x <= 'z') || x == '~' || x == '!' || (x >= '$' && x <= ':' && x != '%') || x == '='
+        if plain { uri.push_byte(x) } else { uri.push_byte('%'); uri.push_hex(x.to_u64(), 2u64, .Upper) }
+    }
+    let name = std.bytes.Bytes.new()
+    for x in std.crypto.md5(uri.view_of()) { name.push_hex(x.to_u64(), 2u64, .Lower) }
+    let file = "${std.text.from_utf8_lossy(name.view_of())}.png"
+    for size in ["x-large", "large"] {
+        let at = std.path.join(cache, "thumbnails/$size/$file")
+        if std.sys.Fs.exists(at)? { return std.sys.Fs.read(at)? }
+    }
+    std.sys.Fs.read(std.path.join(cache, "thumbnails/normal/$file"))?
+}
+
+/// Makes the picture that `s` asks for.
+fn develop(s: Shot, cache: str) -> Print needs { std.sys.Fs, Shell } {
+    try { developed(s, cache)? } catch { _ => Print { key: s.key, w: 0u32, h: 0u32, pixels: [] } }
+}
+
+priv fn developed(s: Shot, cache: str) -> Print needs { std.sys.Fs, Shell } fails { std.sys.IoError, image.Error } {
+    if std.os.target() is .Windows {
+        // Wide enough to fill a square from a wide picture.
+        let size = std.num.max(s.w, s.h) * if s.fills { 3u32 } else { 2u32 } / 2u32
+        let room = size.to_u64() * size.to_u64() * 4u64
+        let pixels: Vec<u8> = Vec.filled(room, 0u8)
+        let made = Shell.fleam_photo(s.path.view_of(), s.path.len(), size.to_i32(), mut pixels[0u64..room], room)
+        if made == 0u64 { fail image.Error.Unsupported }
+        let (w, h) = ((made >> 32u64).to_u32(), (made & 0xFFFF_FFFFu64).to_u32())
+        pixels.truncate(w.to_u64() * h.to_u64() * 4u64)
+        return finish(s, image.Image { w, h, pixels })?
+    }
+    // By now it may be a pipe, and to open one would wait for its other end.
+    let fd = std.sys.Fs.open_os(std.path.OsPath.from_bytes(s.path.view_of()), .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let start = std.sys.Fs.read_exact_at(fd, 0u64, std.num.min(s.size, START))?
+    let known = inner(start.view_of())
+    let whole = image.probe(start.view_of(), image.Caps { max_pixels: 120_000_000u64 })
+    // For the others there is only what the desktop has.
+    if whole is .Some(head) && !(head.format is .Jpeg | .Png) { whole = .None }
+    // The file holds the picture as the camera was held.
+    let lying = known.turn >= 5u64 && known.turn <= 8u64
+    let look = if lying { Shot { w: s.h, h: s.w, path: s.path.clone(), ..s } } else { Shot { path: s.path.clone(), ..s } }
+    for i in 0..known.parts.len() {
+        let (at, len) = known.parts[i]
+        if at + len > s.size || len > MOST { continue }
+        let part = std.sys.Fs.read_exact_at(fd, at, len)?
+        let Some(head) = image.probe(part.view_of(), image.Caps {}) else { continue }
+        if !(head.format is .Jpeg) { continue }
+        if lacks(look, head.w, head.h) > BLUR && (whole is .Some(_) || i + 1u64 < known.parts.len()) { continue }
+        let p = try { read(part.view_of(), head, look)? } catch { _ => continue }
+        // Cameras put black bars around a small picture to get the same proportions in all.
+        if whole is .Some(full) { p = middle(p, full.w.to_f64(), full.h.to_f64()) }
+        return turned(s, look, p, known.turn)?
+    }
+    let Some(full) = whole else {
+        // For a file in the trash, there is the one from before.
+        let b = try { desktop_has(cache, s.path.view_of())? } catch {
+            std.sys.IoError { .. } => { let was: [u8] = fleam.before_trash(std.text.from_utf8_lossy(s.path.view_of())); desktop_has(cache, was)? },
+        }
+        return finish(s, image.png_decode(b.view_of(), image.Caps {}, .Pillow)?)?
+    }
+    if s.size > MOST { fail image.Error.Unsupported }
+    let b = std.sys.Fs.read_exact_at(fd, 0u64, s.size)?
+    turned(s, look, read(b.view_of(), full, look)?, known.turn)?
+}
+
+/// Turning few pixels is quicker than turning all of them.
+priv fn turned(s: Shot, look: Shot, move p: image.Image, turn: u64) -> Print fails { image.Error } {
+    let small = finish(Shot { shade: 0u32, gray: false, path: look.path.clone(), ..look }, p)?
+    finish(s, upright(image.Image { w: small.w, h: small.h, pixels: small.pixels }, turn))?
+}
+
+/// One picture that the window has, `pw` by `ph` pixels, or waits for: for a place of `w` by `h` pixels.
+@derive(Copy)
+priv struct Held { image: ui.ImageId = ui.ImageId.none(), pw: u32 = 0u32, ph: u32 = 0u32, w: u32, h: u32, seen: u64, waits: bool = true }
+
+/// How many are made at a time, and how many the window keeps. It has room for 2048.
+const MAKERS: u64 = 4u64
+priv const KEPT: u64 = 2000u64
+
+/// The pictures of the window.
+pub struct Album {
+    priv held: Map<u64, Held> = Map.new()
+    /// What to make next, and how much is being made.
+    asks: Vec<Shot> = []
+    waiting: u64 = 0u64
+    /// The number of the frame that is drawn.
+    frame: u64 = 0u64
+    /// Pixels in a point.
+    priv scale: f32 = 1.0
+    /// Whether the pictures have no colors.
+    gray: bool = false
+}
+
+/// Set in the key of a picture without colors.
+priv const GRAY: u64 = 0x8000_0000_0000_0000u64
+
+/// A screen has `scale` pixels in a point. A quarter is near enough, so that a window that changes its size does not make every picture anew.
+fn Album.fit(mut a: Album, scale: f32) { a.scale = std.num.max((scale * 4.0).round(), 4.0) / 4.0 }
+
+/// `key` for the look that the window has now.
+priv fn Album.key(a: Album, key: u64) -> u64 { if a.gray { key ^ GRAY } else { key } }
+
+/// The picture of `file` for a place of `w` by `h` points, once there is one. `key` stands for the file and the kind of place.
+fn Album.get(mut a: Album, t: fleam.Tree, file: u64, key: u64, w: f32, h: f32, fills: bool, shade: f32) -> ui.ImageId {
+    let key = a.key(key)
+    let (pw, ph) = (std.num.max((w * a.scale).to_u32(), 1u32), std.num.max((h * a.scale).to_u32(), 1u32))
+    let was = a.held.lookup(key) ?? Held { w: 0u32, h: 0u32, seen: 0u64, waits: false }
+    was.seen = a.frame
+    let same = was.w > 0u32 && pw * 5u32 <= was.w * 6u32 && ph * 5u32 <= was.h * 6u32 && std.f32.abs(pw.to_f32() * was.h.to_f32() / (ph.to_f32() * was.w.to_f32()) - 1.0) < 0.08
+    if !was.waits && !same {
+        a.asks.push(Shot { key, path: fleam.file_path(t, file), size: t.file_size(file), w: pw, h: ph, fills, shade: (shade * a.scale).to_u32(), gray: a.gray })
+        a.waiting += 1u64
+        was = Held { w: pw, h: ph, waits: true, ..was }
+    }
+    a.held.insert(key, was)
+    was.image
+}
+
+/// The picture `key` among others as it is, without asking for one.
+fn Album.held(mut a: Album, key: u64) -> ui.ImageId {
+    let key = a.key(key)
+    let .Some(was) = a.held.lookup(key) else { return ui.ImageId.none() }
+    a.held.insert(key, Held { seen: a.frame, ..was })
+    was.image
+}
+
+/// How large the picture `key` is, in points.
+fn Album.size(a: Album, key: u64) -> ui.Size {
+    if a.held.lookup(a.key(key)) is .Some(p) { ui.Size { w: p.pw.to_f32() / a.scale, h: p.ph.to_f32() / a.scale } } else { ui.Size { w: 0.0, h: 0.0 } }
+}
+
+/// Hands `p` to the window `w`. When there is no more room, the picture goes that nobody has looked at for longest.
+fn Album.keep(mut a: Album, p: Print, mut w: ui.Window) needs { ui.WindowHost } {
+    a.waiting -= 1u64
+    let .Some(was) = a.held.lookup(p.key) else { return }
+    if p.w == 0u32 { w.release_image(was.image); a.held.insert(p.key, Held { image: ui.ImageId.none(), waits: false, ..was }); return }
+    if was.image.is_none() {
+        let (many, oldest, seen) = (0u64, p.key, a.frame)
+        for k in a.held.keys() {
+            let .Some(x) = a.held.lookup(k) else { continue }
+            if x.image.is_none() { continue }
+            many += 1u64
+            if x.seen < seen { oldest = k; seen = x.seen }
+        }
+        if many >= KEPT && a.held.remove(oldest) is .Some(x) { w.release_image(x.image) }
+    }
+    let image = w.replace_image(was.image, p.pixels, p.w.to_u64(), p.h.to_u64())
+    a.held.insert(p.key, Held { image, pw: p.w, ph: p.h, waits: false, ..was })
+}
+
+/// Makes what `shots` asks for until there is no more.
+pub fn make_photos(cache: str, shots: std.sync.Channel<Shot>, prints: std.sync.Channel<Print>) needs { std.sys.Fs, Shell } {
+    loop {
+        let shot = try { shots.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+        let _ = prints.send(develop(shot, cache))
+    }
+}
+
+/// The key of the picture of `file` as it is now, for one kind of place: a tile, a row or the card.
+fn key_at(t: fleam.Tree, file: u64, place: u64) -> u64 { id_at(t, What.File { file }) ^ (t.file_mtime(file).to_u64() << 20u64) ^ place }
+
+/// Whether the desktop, or fleam itself, can show what is in a file with this name.
+fn has_photo(name: [u8]) -> bool { let ext = fleam.ext_of(name); let form = form_of(ext); form == "A picture" || form == "A video" || ext == "pdf" }

@@ -1,0 +1,438 @@
+/// Saved trees: one image per scanned root, so a question can be answered from the last scan.
+namespace fleam
+
+/// How the numbers in an answer were obtained.
+@derive(Copy, Eq)
+pub enum Source {
+    /// Read from a snapshot younger than the caller's limit.
+    Saved
+    /// Every directory checked, and the changed ones measured again.
+    Refreshed
+    /// Every file measured.
+    Measured
+}
+
+/// A tree that covers the directory asked about, and that directory's row in it.
+pub linear struct Answer { image: std.ReadMap, dir: u32, source: Source, volume: Volume }
+
+@derive(Copy)
+pub struct Ask {
+    /// Seconds a snapshot stays good enough to answer without looking at the disk. With [[ANY_AGE]],
+    /// it stays so whatever happened since.
+    max_age: u64
+    /// Measure every file, whatever the snapshots say.
+    full: bool
+    workers: u64
+}
+
+pub const ANY_AGE: u64 = 0xFFFF_FFFFu64
+
+/// Bytes the disk's used space may move without a snapshot knowing why.
+const DRIFT: u64 = 1_073_741_824u64
+/// Bytes of files with names that a refresh did not see, above what the last scan had, that make it
+/// measure everything. A new hard link does not change the directory of the name it was made from,
+/// which would then still count the file as its own.
+const LOOSE: u64 = 16_777_216u64
+
+pub fn fnv(b: [u8]) -> u64 {
+    let h: u64 = 0xCBF2_9CE4_8422_2325u64
+    for c in b { h = fnv_on(h, c) }
+    h
+}
+
+/// The [[fnv]] of what `h` is that of, with `c` after it.
+@inline fn fnv_on(h: u64, c: u8) -> u64 { (h ^ c.to_u64()).wrapping_mul(0x0000_0100_0000_01B3u64) }
+
+/// `path` as trees spell it. On Windows that is `C:/a/b`, and `C:` for the drive itself.
+priv fn spelled(path: str) -> str {
+    if !(std.os.target() is .Windows) { return path.clone() }
+    let p = path.replace("\\\\?\\UNC\\", "\\\\").replace("\\\\?\\", "").replace("\\", "/")
+    if p.len() > 1u64 && p.ends_with("/") { p[..p.len() - 1u64].clone() } else { p }
+}
+
+/// The user's home directory without symlinks, as trees have it.
+pub fn home_dir() -> str needs { std.sys.Env, std.sys.Fs, DiskSys } {
+    let given = std.sys.Env.var(if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }) ?? "/"
+    try { resolved(given)? } catch { std.sys.IoError { .. } => spelled(given) }
+}
+
+/// The absolute path that `given` names, without symlinks.
+pub fn resolved(given: str) -> str needs { std.sys.Fs, DiskSys } fails { std.sys.IoError } {
+    try {
+        let path = spelled(std.sys.Fs.resolve(given)?)
+        if !(std.os.target() is .Windows) { return path }
+        if true_path(path) is .Some(own) { spelled(own) } else { fail std.sys.io(.NotFound, given) }
+    } catch { e => if closed_folder(given) is .Some(path) { path } else { fail e } }
+}
+
+/// `given` with the folder `home` for a `~` at its start, which the shells of Windows leave to the program.
+pub fn from_home(given: str, home: str) -> str {
+    let b: [u8] = given
+    if b.len > 0u64 && b[0u64] == '~' && (b.len == 1u64 || b[1u64] == '/' || b[1u64] == '\\') {
+        "$home${std.text.from_utf8_lossy(b[1u64..])}"
+    } else {
+        given.clone()
+    }
+}
+
+/// The absolute path of `given`, which could not be opened, when that is because only an administrator of Windows may.
+/// An earlier scan with those rights may know what is in it.
+priv fn closed_folder(given: str) -> Option<str> needs { std.sys.Fs, DiskSys } {
+    if !(std.os.target() is .Windows) { return .None }
+    let path = spelled(given)
+    let (name, up) = (std.path.file_name(path) ?? "", std.path.parent(path) ?? "")
+    if name == "" { return .None }
+    let above = try { resolved(if up == "" { "." } else if up.ends_with(":") { "$up/" } else { up })? } catch { std.sys.IoError { .. } => return .None }
+    let at = "$above/$name"
+    if stands_closed(at) { .Some(at) } else { .None }
+}
+
+/// The directory that holds snapshots.
+pub fn store_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("FLEAM_CACHE") is .Some(d) && d.len() > 0u64 { return d }
+    if std.os.target() is .Windows && std.sys.Env.var("LOCALAPPDATA") is .Some(d) && d.len() > 0u64 { return std.path.join(d, "fleam") }
+    if std.sys.Env.var("XDG_CACHE_HOME") is .Some(d) && d.len() > 0u64 { return std.path.join(d, "fleam") }
+    std.path.join(std.sys.Env.var("HOME") ?? "/tmp", ".cache/fleam")
+}
+
+/// The snapshot file for `root`, named by a hash of its path; the image repeats the path so a load
+/// can check it. `kind` is `tree` for the last one, and `base` for the older one that growth is measured from.
+priv fn snapshot_path(store: str, root: [u8], kind: str) -> str {
+    let hex = std.bytes.Bytes.new()
+    hex.push_hex(fnv(root), 16u64, .Lower)
+    std.path.join(store, "${std.text.from_utf8_lossy(hex.view_of())}.$kind")
+}
+
+pub fn load(store: str, root: [u8], base: bool) -> Option<std.ReadMap> needs { std.sys.Fs, std.tasks.Tasks } {
+    let map = opened_tree(store, root, base)?
+    if Tree.over(map.view_of()).is_whole() { return .Some(move map) }
+    drop_map(move map)
+    .None
+}
+
+/// A saved tree of which only the head is known to be right.
+priv fn opened_tree(store: str, root: [u8], base: bool) -> Option<std.ReadMap> needs { std.sys.Fs } {
+    let path = snapshot_path(store, root, if base { "base" } else { "tree" })
+    let map = try { std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))? } catch { std.sys.IoError { .. } => return .None }
+    let good = if Tree.open(map.view_of()) is .Some(t) { t.root().eq(root) } else { false }
+    if good { return .Some(move map) }
+    drop_map(move map)
+    .None
+}
+
+pub fn drop_map(move map: std.ReadMap) { let _ = try std.ReadMap.close(move map); () }
+
+pub fn Answer.release(move a: Answer) { let Answer { image, .. } = move a; drop_map(move image) }
+
+/// The same answer again, for a second owner. It maps the saved file, or copies the tree when that is another one.
+pub fn Answer.twin(a: Answer, store: str) -> Answer needs { std.sys.Fs } {
+    let image = match opened_tree(store, a.tree().root(), false) {
+        .Some(map) => if Tree.over(map.view_of()).scanned() == a.tree().scanned() && map.view_of().len == a.image.view_of().len {
+            move map
+        } else {
+            drop_map(move map)
+            copy(a)
+        },
+        .None => copy(a),
+    }
+    Answer { image: move image, dir: a.dir, source: a.source, volume: a.volume }
+}
+
+priv fn copy(a: Answer) -> std.ReadMap {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(a.image.view_of())
+    std.ReadMap.from_bytes(move b)
+}
+
+pub fn Answer.tree(a: Answer) -> Tree from { a } { Tree.over(a.image.view_of()) }
+
+/// The length of the path of the folder that holds `path[..len]`, which is not `/`.
+fn above_of(path: [u8], len: u64) -> u64 {
+    let up = len - 1u64
+    while up > 1u64 && path[up] != '/' { up -= 1u64 }
+    std.num.max(up, 1u64)
+}
+
+/// Whether all that is saved about `path` and the directories above it is too new for [[base_for]] at the time `now`.
+pub fn is_young(store: str, path: [u8], now: u64) -> bool needs { std.sys.Fs } {
+    let (len, some) = (path.len, false)
+    loop {
+        for base in [true, false] {
+            let .Some(map) = opened_tree(store, path[..len], base) else { continue }
+            some = true
+            let old = Tree.over(map.view_of()).scanned() + 600u64 * NS < now
+            drop_map(move map)
+            if old { return false }
+        }
+        if len <= 1u64 { return some }
+        len = above_of(path, len)
+    }
+}
+
+/// The older tree to compare `path` with, which is row `top` of `now`: that of `path` or of a directory above it. One of the last minutes says nothing yet.
+pub fn base_for(store: str, path: [u8], now: Tree, top: u32) -> Option<std.ReadMap> needs { std.sys.Fs, std.tasks.Tasks } {
+    let len = path.len
+    loop {
+        for base in [true, false] {
+            let .Some(map) = load(store, path[..len], base) else { continue }
+            let was = Tree.over(map.view_of())
+            // The scan of a folder above says nothing about another disk that is or was mounted at `path`. The subvolumes that it went into are
+            // known by [[number_of]].
+            let same = len == path.len || was.dev() == now.dev() || (was.find(path[len..]) is .Some(d) && was.ino(d) == now.ino(top))
+            if same && was.scanned() + 600u64 * NS < now.scanned() { return .Some(move map) }
+            drop_map(move map)
+        }
+        if len <= 1u64 { return .None }
+        len = above_of(path, len)
+    }
+}
+
+/// The file for what `clean` last showed for `path` with the options `kinds`, in their order, and `idle_days`.
+priv fn plan_path(store: str, path: [u8], kinds: Vec<str>, idle_days: u64) -> str {
+    let key = std.bytes.Bytes.new()
+    key.push_bytes(path)
+    // No path has this in it.
+    key.push_byte(0u8)
+    key.push_str("$idle_days")
+    for k in kinds { key.push_byte(' '); key.push_str(k) }
+    snapshot_path(store, key.view_of(), "plan")
+}
+
+/// Whether `plan` would delete anything. For `--yes`, one that would not is as good as none.
+fn is_ready(plan: Planned) -> bool { plan.rows.any(|r: CleanRow| -> bool { r.state == .Ready }) }
+
+/// Whether the directory at `path`, or else the nearest one above it that exists, is on the device `dev`.
+priv fn is_on(path: [u8], dev: u64) -> bool needs { std.os.Libc, DiskSys } {
+    let at: Option<u64> = try { .Some(place_of(path)?.0) } catch { std.os.Errno { .. } => .None }
+    if at is .Some(own) { own == dev } else { path.len > 1u64 && is_on(path[..above_of(path, path.len)], dev) }
+}
+
+/// Saves the plan that `clean` shows for `path`, which is on the device `dev`, with these options, for `--yes` to keep to. Answers what that does when it could
+/// not be saved, and whether that disk is too full for a plan.
+pub fn keep_plan(store: str, path: [u8], kinds: Vec<str>, idle_days: u64, plan: Planned, dev: u64) -> (str, bool)
+    needs { std.sys.Fs, std.os.Libc, DiskSys }
+{
+    let file = plan_path(store, path, kinds, idle_days)
+    let full = try { std.sys.Fs.make_dir_all(store)?; std.os.replace_file(file, std.json.encode(plan), .RenameOnly)?; return ("", false) } catch {
+        std.os.Errno { code } => code == std.os.ENOSPC,
+        std.sys.IoError { kind, .. } => kind == std.sys.IoKind.Other { code: std.os.ENOSPC },
+    } && is_on(store, dev)
+    // The one before must not stand in for it.
+    let _ = try { std.sys.Fs.remove(file)? } catch { _ => {} }
+    let stays = try { std.sys.Fs.exists(file)? } catch { _ => false }
+    ("This plan could not be saved in $store, so --yes ${
+        if stays {
+            "keeps to the plan before it"
+        } else if full {
+            "looks again and may delete more"
+        } else {
+            "deletes nothing. Set FLEAM_CACHE to a folder with room that you may write to"
+        }
+    }.", full && !stays && is_ready(plan))
+}
+
+/// Takes the rows out of the plan in `file` whose paths have an [[fnv]] in `gone`.
+pub fn cross_out(file: str, plan: Planned, gone: Map<u64, bool>) needs { std.sys.Fs, std.os.Libc } {
+    let rest = Planned { id: plan.id.clone(), made: plan.made, scanned: plan.scanned, rows: [], paths: [], seals: [] }
+    for i in 0..plan.rows.len() {
+        if gone.contains(plan.paths[i]) { continue }
+        rest.rows.push(plan.rows[i].clone())
+        rest.paths.push(plan.paths[i])
+        rest.seals.push(plan.seals[i])
+    }
+    let _ = try { std.os.replace_file(file, std.json.encode(rest), .RenameOnly)? } catch { std.os.Errno { .. } => {} }
+}
+
+/// The last plan that was made with these options for `path` or for a directory above it, with its file, if it would delete anything in `path`. One from after
+/// `now` is from a clock that was wrong, and would stay the last one.
+pub fn last_plan(store: str, path: [u8], kinds: Vec<str>, idle_days: u64, now: u64) -> Option<(str, Planned)> needs { std.sys.Fs } {
+    let last: Option<(str, Planned)> = .None
+    let len = path.len
+    loop {
+        let file = plan_path(store, path[..len], kinds, idle_days)
+        let plan: Option<Planned> = try {
+            .Some(std.json.decode<Planned>(std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded(file, 268_435_456u64)?.view_of()))?)
+        } catch { _ =>
+            .None
+        }
+        if plan is .Some(p) {
+            let whole = p.paths.len() == p.rows.len() && p.seals.len() == p.rows.len()
+            if whole && p.made <= now && p.made > (if last is .Some(l) { l.1.made } else { 0u64 }) { last = .Some((file, p.clone())) }
+        }
+        if len <= 1u64 { break }
+        len = above_of(path, len)
+    }
+    let top = std.text.from_utf8_lossy(path)
+    if last is .Some(l) && l.1.rows.any(|r: CleanRow| -> bool { r.state == .Ready && under(r.path, top) }) { last } else { .None }
+}
+
+/// The latest whole snapshot of `path` or of a directory above it. One from a clock that was ahead comes after all others.
+priv fn nearest(store: str, path: [u8], dev: u64, volume: Volume) -> Option<Answer> needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks, DiskSys } {
+    let best: Option<Answer> = .None
+    let latest: u64 = 0u64
+    let len = path.len
+    loop {
+        if load(store, path[..len], false) is .Some(map) {
+            let t = Tree.over(map.view_of())
+            let hit = t.find(path[len..])
+            // A subvolume that the scan went into is on a device of its own.
+            if hit is .Some(dir) && t.dev() != dev && (dir == 0u32 || !is_same(t, dir)) { hit = .None }
+            let at = if t.scanned() <= std.sys.Clock.wall().ns.to_u64() { t.scanned() } else { 0u64 }
+            if hit is .Some(dir) && (best is .None || latest < at) {
+                latest = at
+                if move best is .Some(old) { Answer.release(move old) }
+                best = .Some(Answer { image: move map, dir, source: .Saved, volume })
+            } else { drop_map(move map) }
+        }
+        if len <= 1u64 { return move best }
+        len = above_of(path, len)
+    }
+}
+
+/// Answers for the directory `path`, an absolute path without symlinks, from a tree of all that [[reach]] says about it.
+pub fn answer(store: str, path: [u8], home: [u8], how: Ask, meter: Meter) -> Answer
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, DiskSys } fails { std.os.Errno }
+{
+    let len = reach(path, home)
+    // What a saved scan does not know may be new.
+    for max_age in [how.max_age, 0u64] {
+        if len == path.len { break }
+        // What holds it may be closed to this user, or on another disk.
+        let around: Option<Answer> = try { .Some(tree_of(store, path[..len], Ask { max_age, ..how }, meter)?) } catch {
+            std.os.Errno { code } => if code == STOPPED { fail std.os.Errno { code } } else { .None },
+        }
+        let .Some(got) = move around else { break }
+        if got.tree().find_from(got.dir, path[len..]) is .Some(dir) { got.dir = dir; return move got }
+        let saved = got.source is .Saved
+        Answer.release(move got)
+        if !saved { break }
+    }
+    tree_of(store, path, how, meter)?
+}
+
+/// A tree with the directory `path` in it.
+///
+/// A snapshot answers while it is no older than `how.max_age` and the disk's used space did not move more than [[DRIFT]] since. When a whole
+/// disk holds that much more than a refresh found, a file may have grown in a directory that did not change, and every file is measured. With
+/// less than a disk, what filled it is most often elsewhere.
+priv fn tree_of(store: str, path: [u8], how: Ask, meter: Meter) -> Answer
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, DiskSys } fails { std.os.Errno }
+{
+    let asked = std.sys.Clock.wall().ns.to_u64()
+    let (dev, before) = place_of(path)?
+    if !how.full && nearest(store, path, dev, before) is .Some(near) {
+        let used = near.tree().in_use()
+        // The clock may have been ahead at the scan. It is read again here, because another fleam may have made the scan just now.
+        let past = near.tree().scanned() <= std.sys.Clock.wall().ns.to_u64()
+        let moved = std.num.max(before.used, used) - std.num.min(before.used, used)
+        let good = how.max_age == ANY_AGE || (past && near.tree().scanned() + how.max_age * NS >= asked && moved < DRIFT)
+        if good { return move near }
+        let fresh: Result<std.bytes.Bytes, i32> = try { .Ok(scan(path, how.workers, asked, .Some(near.tree()), near.dir, meter)?) } catch {
+            std.os.Errno { code } => .Err(code),
+        }
+        // What the part that is scanned again holds of files with names elsewhere.
+        let loose = near.tree().disk(near.dir) - near.tree().frees(near.dir)
+        Answer.release(move near)
+        match move fresh {
+            .Ok(image) => {
+                let t = Tree.over(image.view_of())
+                let known = (t.flags(0u32) & WHOLE) == 0u16 || before.used.saturating_sub(t.used()) < DRIFT
+                if known && t.disk(0u32) - t.frees(0u32) < loose + LOOSE { return keep(store, move image, path, .Refreshed, before) }
+            },
+            .Err(code) => fail std.os.Errno { code },
+        }
+    }
+    let now = std.sys.Clock.wall().ns.to_u64()
+    let (_, volume) = place_of(path)?
+    if scan_drive(path, how.workers, now, meter)? is .Some(image) {
+        let got = keep(store, move image, path[..2u64], .Measured, volume)
+        if got.tree().find(path[2u64..]) is .Some(dir) { got.dir = dir; return move got }
+        Answer.release(move got)
+    }
+    keep(store, scan(path, how.workers, now, .None, NO_DIR, meter)?, path, .Measured, volume)
+}
+
+/// The saved tree that is about to be replaced, when it should become the base for growth: there is no base,
+/// or the base is a week old and this one is from an earlier session.
+priv fn outgoing(store: str, root: [u8], now: u64) -> Option<std.ReadMap> needs { std.sys.Fs, std.tasks.Tasks } {
+    let map = opened_tree(store, root, false)?
+    let t = Tree.over(map.view_of())
+    let last = t.scanned()
+    // None, and one from after `now`, for that clock was wrong, count alike.
+    let base = 0xFFFF_FFFF_FFFF_FFFFu64
+    if load(store, root, true) is .Some(map) { base = Tree.over(map.view_of()).scanned(); drop_map(move map) }
+    if last < now && (base > now || (base + 7u64 * DAY * NS < now && last + DAY / 2u64 * NS < now)) && t.is_whole() { return .Some(move map) }
+    drop_map(move map)
+    .None
+}
+
+/// The days that a saved file stays when nobody asks about its folder.
+const STALE: u64 = 90u64
+
+/// Deletes what was saved for folders that are gone, and what is [[STALE]]. The disk of a folder that is not there may come back.
+/// What a killed fleam was still writing goes after an hour.
+priv fn tidy(store: str, now: u64) needs { std.sys.Fs, std.os.Libc, DiskSys } {
+    for f in try { std.sys.Fs.list(store)? } catch { _ => return } {
+        let parts = f.name.split(".")
+        // What is still being written has a dot before the name that it will have, and `blood-tmp-` and a number after it.
+        let cut = parts.len() == 4u64 && parts[0] == "" && parts[3].starts_with("blood-tmp-")
+        if !cut && parts.len() != 2u64 { continue }
+        let (hash, kind) = if cut { (parts[1].clone(), parts[2].clone()) } else { (parts[0].clone(), parts[1].clone()) }
+        if hash.len() != 16u64 || !(kind == "tree" || kind == "base" || kind == "plan") { continue }
+        let file = std.path.join(store, f.name)
+        let old = try { std.sys.Fs.stat(file)?.modified.ns.to_u64() + if cut { 3600u64 } else { STALE * DAY } * NS < now } catch { _ => false }
+        if old || (!cut && kind != "plan" && is_orphan(file)) { let _ = try { std.sys.Fs.remove(file)? } catch { _ => {} } }
+    }
+}
+
+/// Whether the folder of the saved tree in `file` is gone from a disk that is there.
+priv fn is_orphan(file: str) -> bool needs { std.sys.Fs, std.os.Libc, DiskSys } {
+    let map = try { std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(file))? } catch { std.sys.IoError { .. } => return false }
+    defer drop_map(move map)
+    let .Some(t) = Tree.open(map.view_of()) else { return false }
+    let root = t.root()
+    if root.len <= 3u64 { return false }
+    // The nearest folder around it that is there says whether the disk is.
+    let len = root.len
+    loop {
+        try {
+            return place_of(root[..len])?.0 == t.dev() && len < root.len
+        } catch {
+            std.os.Errno { code } => if code != std.os.ENOENT || len <= 1u64 { return false }
+        }
+        len = above_of(root, len)
+    }
+}
+
+/// Puts `image` in the place of `file` in one step; when that fails, `file` stays as it was. ext4 writes a file that takes the name of another one to the disk
+/// at once, which can take longer than the scan, but not when its room was reserved before.
+priv fn put(store: str, file: str, image: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
+    if !(std.os.target() is .Linux) { std.os.replace_file(file, image, .RenameOnly)?; return }
+    let new = std.os.temp_name(store, std.path.file_name(file) ?? "", std.os.current_pid().to_i32(), Tree.over(image).scanned())
+    let fd = std.os.open(new, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL, 0o600u32)?
+    defer std.os.close_quiet(move fd)
+    try {
+        // Some filesystems cannot reserve, and without enough room the write says so.
+        let _ = try std.os.preallocate(fd, image.len)
+        std.os.write_all(fd, image)?
+        std.os.rename(new, file)?
+    } catch {
+        std.os.Errno { code } => { let _ = try std.os.unlink(new); fail std.os.Errno { code } },
+    }
+}
+
+/// Saves a fresh image. A full disk is a normal reason to run this program, so failing to save is
+/// not an error. Nor is it waited for until the disk has it: [[load]] rejects an image that a crash cut short.
+pub fn keep(store: str, move image: std.bytes.Bytes, path: [u8], source: Source, volume: Volume) -> Answer needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, DiskSys } {
+    try {
+        std.sys.Fs.make_dir_all(store)?
+        // A copy and not a rename: when the disk is full, or another fleam saves the same tree, the last one stays readable.
+        if outgoing(store, path, Tree.over(image.view_of()).scanned()) is .Some(old) {
+            defer drop_map(move old)
+            put(store, snapshot_path(store, path, "base"), old.view_of())?
+        }
+        put(store, snapshot_path(store, path, "tree"), image.view_of())?
+        if source is .Measured { tidy(store, Tree.over(image.view_of()).scanned()) }
+    } catch { _ => std.sys.Stdio.eprintln("fleam: this scan could not be saved in $store, so the next answer needs a new scan or comes from an older one") }
+    Answer { image: std.ReadMap.from_bytes(move image), dir: 0u32, source, volume }
+}

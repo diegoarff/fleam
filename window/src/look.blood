@@ -1,0 +1,636 @@
+/// Colors, type, icons, and the small parts the window is made of.
+///
+/// Red means one thing everywhere: this leaves the disk.
+namespace fleamwindow
+
+/// The colors that the window can have.
+@derive(Copy, Eq)
+pub enum Colors { Light, Dark, Blood }
+
+fn Colors.name(k: Colors) -> str { match k { .Light => "light", .Dark => "dark", .Blood => "blood" } }
+
+/// The colors with that name.
+fn colors_of(name: str) -> Option<Colors> {
+    for k in COLORS { if k.name() == name { return .Some(k) } }
+    .None
+}
+
+const COLORS: [Colors; 3] = [Colors.Light, Colors.Dark, Colors.Blood]
+
+/// What these colors are called, and their sign.
+fn Colors.deed(k: Colors) -> (str, Icon) { match k { .Light => ("Light theme", .Sun), .Dark => ("Dark theme", .Moon), .Blood => ("Blood theme", .Drop) } }
+
+@derive(Copy)
+struct Look {
+    /// Whether the ground is dark, and whether the window looks printed: grays, screens of dots and lines, and one red.
+    dark: bool, print: bool
+    canvas: ui.Color, panel: ui.Color, raised: ui.Color, line: ui.Color, ink: ui.Color, dim: ui.Color, faint: ui.Color
+    /// What leaves, as an area, as text, and the text on that area.
+    red: ui.Color, blood: ui.Color, on_red: ui.Color
+    /// What grew, or wants a second look; and what is safe, or was gained.
+    grew: ui.Color, good: ui.Color
+    /// What is on the disk but not in here. No sort and no age is as cool.
+    away: ui.Color
+    /// In layers, the path from sheet to sheet, and the edge of what leads on.
+    vein: ui.Color, lit: ui.Color
+    /// For each [[fleam.Sort]]: a dot, a rectangle, and the folder around rectangles. Those that have a hue are equally bright.
+    dots: [ui.Color; 8], leaf: [ui.Color; 8], frame: [ui.Color; 8]
+    /// The sizes of the type, from what a row says to the one large figure.
+    small: ui.Font, text: ui.Font, title: ui.Font, head: ui.Font, big: ui.Font, huge: ui.Font
+    /// The printed screens, once the window has them.
+    screens: Screens = Screens {}
+}
+
+/// The radius of a corner that is `r` elsewhere. What is printed has nearly square ones.
+fn Look.corner(c: Look, r: f32) -> f32 { if c.print { 0.0 } else { r } }
+
+fn hex(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+fn mix(a: ui.Color, b: ui.Color, t: f32) -> ui.Color { ui.Color.mix_srgb(a, b, t) }
+
+fn look(colors: Colors) -> Look {
+    match colors {
+        .Light => Look {
+            dark: false, print: false, canvas: hex(0xF5F2EDu32), panel: hex(0xFDFCF9u32), raised: hex(0xE9E6E0u32), line: hex(0xDAD7D1u32), ink: hex(0x1C1916u32), dim: hex(0x4F4A45u32), faint: hex(0x5F5954u32),
+            red: hex(0xC8232Bu32), blood: hex(0xBE222Au32), on_red: hex(0xFFFFFFu32), grew: hex(0x9A4D12u32), good: hex(0x1A6E3Du32), away: hex(0xB4BBC4u32), vein: hex(0x1C1916u32), lit: hex(0x1C1916u32),
+            dots: [hex(0x3E84C8u32), hex(0x32965Eu32), hex(0xA27900u32), hex(0x866FC2u32), hex(0x0093A1u32), hex(0xAD619Eu32), hex(0x857F76u32), hex(0x6F8B22u32)],
+            leaf: [hex(0xA6CDF7u32), hex(0xA4D7B5u32), hex(0xDFC693u32), hex(0xCCC0F4u32), hex(0x95D6DDu32), hex(0xE7B8DCu32), hex(0xCCC8C3u32), hex(0xC4D49Bu32)],
+            frame: [hex(0xE5EEF7u32), hex(0xE5F0E8u32), hex(0xF2ECE1u32), hex(0xEDEBF7u32), hex(0xE2F0F1u32), hex(0xF4E9F1u32), hex(0xEDEDEBu32), hex(0xEDF0E3u32)],
+            small: SANS[0], text: SANS[1], title: SANS[2], head: SANS[3], big: SANS[4], huge: SANS[5],
+        },
+        .Dark => Look {
+            dark: true, print: false, canvas: hex(0x0E0C0Bu32), panel: hex(0x161412u32), raised: hex(0x252220u32), line: hex(0x2F2C2Au32), ink: hex(0xF1EEE7u32), dim: hex(0xB6B2ACu32), faint: hex(0x94908Au32),
+            red: hex(0xCB2A30u32), blood: hex(0xF97770u32), on_red: hex(0xFFFFFFu32), grew: hex(0xEE9138u32), good: hex(0x6CC48Au32), away: hex(0x4E596Au32), vein: hex(0xF1EEE7u32), lit: hex(0xF1EEE7u32),
+            dots: [hex(0x5DA3E9u32), hex(0x55B57Cu32), hex(0xC29733u32), hex(0xA48EE4u32), hex(0x1DB2C0u32), hex(0xCE7FBDu32), hex(0xA39E94u32), hex(0x8FAB48u32)],
+            leaf: [hex(0x2D68A0u32), hex(0x227649u32), hex(0x7F5F03u32), hex(0x6A579Cu32), hex(0x01737Cu32), hex(0x894B7Du32), hex(0x68645Du32), hex(0x596E1Eu32)],
+            frame: [hex(0x1A2530u32), hex(0x1A281Eu32), hex(0x2A2315u32), hex(0x25222Fu32), hex(0x162729u32), hex(0x2C1F29u32), hex(0x252422u32), hex(0x212617u32)],
+            small: SANS[0], text: SANS[1], title: SANS[2], head: SANS[3], big: SANS[4], huge: SANS[5],
+        },
+        // The red is the darkest on which near black text has a contrast of 4.5:1.
+        .Blood => Look {
+            dark: true, print: true, canvas: hex(0x0A0A0Au32), panel: hex(0x111111u32), raised: hex(0x222222u32), line: hex(0x303030u32), ink: hex(0xE6E6E6u32), dim: hex(0xA2A2A2u32), faint: hex(0x898989u32),
+            red: hex(0xF2384Fu32), blood: hex(0xFF4258u32), on_red: hex(0x0A0A0Au32), grew: hex(0xFFFFFFu32), good: hex(0xE6E6E6u32), away: hex(0x363636u32), vein: hex(0xE6E6E6u32), lit: hex(0xE6E6E6u32),
+            dots: [hex(0xE6E6E6u32), hex(0xB4B4B4u32), hex(0x8A8A8Au32), hex(0xCCCCCCu32), hex(0xD8D8D8u32), hex(0xA8A8A8u32), hex(0x747474u32), hex(0x969696u32)],
+            leaf: [hex(0x4C4C4Cu32), hex(0x1D1D1Du32), hex(0x2C2C2Cu32), hex(0x343434u32), hex(0x171717u32), hex(0x262626u32), hex(0x202020u32), hex(0x141414u32)],
+            frame: [hex(0x121212u32); 8],
+            small: MONO[0], text: MONO[1], title: MONO[2], head: MONO[3], big: MONO[4], huge: MONO[5],
+        },
+    }
+}
+
+/// The window's own typefaces, a plain and a bold one that write names and figures equally wide, and two of which every letter is as wide.
+const PLAIN: u8 = ui.FACE_USER
+const BOLD: u8 = ui.FACE_USER + 1u8
+const FIXED: u8 = ui.FACE_USER + 2u8
+const FIXED_BOLD: u8 = ui.FACE_USER + 3u8
+const FACES: [(u8, str); 4] = [(PLAIN, "regular.ttf"), (BOLD, "semibold.ttf"), (FIXED, "mono.ttf"), (FIXED_BOLD, "monobold.ttf")]
+
+/// The sizes in [[Look]], in their order there.
+priv const SANS: [ui.Font; 6] = [ui.Font.sized(12.0, PLAIN), ui.Font.sized(13.0, PLAIN), ui.Font.sized(13.0, BOLD), ui.Font.sized(16.0, BOLD), ui.Font.sized(22.0, BOLD), ui.Font.sized(32.0, BOLD)]
+priv const MONO: [ui.Font; 6] = [ui.Font.sized(11.0, FIXED), ui.Font.sized(12.0, FIXED), ui.Font.sized(12.0, FIXED_BOLD), ui.Font.sized(14.0, FIXED_BOLD), ui.Font.sized(20.0, FIXED_BOLD), ui.Font.sized(30.0, FIXED_BOLD)]
+
+shareable extern service Typeface { fn fleam_font(which: i32, @ptr mut out: [u8], room: u64) -> u64 = "fleam_font"; }
+
+/// The path of number `which` of [[FACES]] in `store`, where it is written first unless it is there.
+fn typeface(store: str, which: u64) -> str needs { std.sys.Fs, Typeface } {
+    let path = std.path.join(store, FACES[which].1)
+    let none = std.bytes.Bytes.new()
+    let len = Typeface.fleam_font(which.to_i32(), mut none.slice_mut(0u64, 0u64), 0u64)
+    let there = try { std.sys.Fs.stat(path)?.len == len } catch { _ => false }
+    if there { return path }
+    let b = std.bytes.Bytes.zeroed(len)
+    let _ = Typeface.fleam_font(which.to_i32(), mut b.slice_mut(0u64, len), len)
+    // Without it the window uses a typeface of the system.
+    let _ = try { std.sys.Fs.make_dir_all(store)?; std.sys.Fs.write_atomic(path, b)? } catch { _ => {} }
+    path
+}
+
+fn px(pt: f32) -> ui.Sizing { ui.Sizing.Fixed { pt } }
+fn ink(font: ui.Font, color: ui.Color) -> ui.Style { ui.Style { font, color: .Some(color) } }
+
+/// `n` bytes for people: `15.5 GB`.
+fn bytes(n: u64) -> str {
+    let text = fleam.size(n)
+    let b: [u8] = text
+    let unit = b[b.len - 1u64]
+    let number = std.text.from_utf8_lossy(b[..b.len - 1u64])
+    if unit == 'B' { "$number B" } else { "$number ${std.text.from_utf8_lossy(b[b.len - 1u64..])}B" }
+}
+
+/// `n` in at most four letters.
+fn number(n: u64) -> str {
+    if n >= 1000u64 && n < 10_000u64 { "${n / 1000u64}.${n % 1000u64 / 100u64}k" } else { fleam.count(n) }
+}
+
+fn many(n: u64, one: str) -> str { if n == 1u64 { "1 $one" } else { "${number(n)} ${one}s" } }
+
+fn ago(days: u64) -> str {
+    if days == 0u64 {
+        "today"
+    } else if days == 1u64 {
+        "yesterday"
+    } else if days < 60u64 {
+        "$days days ago"
+    } else if days < 730u64 {
+        "${days / 30u64} months ago"
+    } else {
+        "${days / 365u64} years ago"
+    }
+}
+
+fn bin_name() -> str { if std.os.target() is .Windows { "Recycle Bin" } else { "trash" } }
+
+/// The sign for a character that would not show, or that would reorder the ones around it.
+priv const ODD: str = "\u{fffd}"
+
+/// The name of a file or folder as the window shows it. Any byte can be in one.
+fn shown(name: [u8]) -> str {
+    let text = std.text.from_utf8_lossy(name)
+    let b: [u8] = text
+    // Whether it is in a script that runs from right to left.
+    let (odd, back) = (false, false)
+    for x in b { odd = odd || x < 0x20u8 || x == 0x7Fu8 || x == 0xC2u8 || x == 0xE2u8; back = back || (x >= 0xD6u8 && x <= 0xDFu8) }
+    if !odd && !back { return text }
+    let out = std.bytes.Bytes.new()
+    // The line it is on keeps running from left to right.
+    if back { out.push_str("\u{200e}") }
+    let i: u64 = 0u64
+    while i < b.len {
+        let width = fleam.odd_at(b, i)
+        if width > 0u64 { out.push_str(ODD) } else { out.push_byte(b[i]) }
+        i += std.num.max(width, 1u64)
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// How wide the characters from the space to `~` are in the plain and the bold typeface, in thousandths of the size.
+priv const PLAIN_WIDTHS: [u16; 95] = [
+    236, 284, 419, 713, 598, 927, 694, 242, 335, 335, 450, 600, 272, 399, 272, 383, 600, 600, 600, 600, 600, 600, 600,
+    600, 600, 600, 292, 292, 600, 600, 600, 477, 891, 641, 653, 621, 671, 583, 559, 695, 707, 400, 510, 634, 501, 812,
+    707, 708, 606, 708, 640, 581, 572, 678, 609, 891, 613, 593, 580, 317, 383, 317, 600, 565, 600, 534, 580, 503, 580,
+    549, 324, 528, 568, 250, 250, 527, 272, 873, 568, 560, 580, 580, 367, 487, 351, 568, 492, 768, 507, 499, 464, 343,
+    314, 343, 600,
+]
+priv const BOLD_WIDTHS: [u16; 95] = [
+    236, 309, 471, 656, 600, 960, 713, 260, 337, 337, 556, 600, 299, 402, 299, 437, 600, 600, 600, 600, 600, 600, 600,
+    600, 600, 600, 319, 319, 600, 600, 600, 493, 899, 672, 663, 642, 689, 600, 577, 712, 719, 423, 545, 678, 521, 817,
+    719, 712, 641, 712, 664, 611, 580, 689, 638, 949, 655, 632, 599, 329, 437, 329, 600, 559, 600, 559, 600, 513, 600,
+    558, 350, 545, 588, 275, 275, 562, 294, 888, 588, 563, 600, 600, 393, 499, 374, 588, 524, 819, 544, 524, 502, 363,
+    376, 363, 600,
+]
+
+/// How wide the character that starts with byte `b` is, and 0 for the bytes after it. Past `~` it depends on the script alone.
+priv fn letter(b: u8, font: ui.Font) -> f32 {
+    let at = if b < 0x20u8 {
+        0u16
+    } else if font.face >= FIXED && (b < 0x7Fu8 || b == 0xE2u8) {
+        // A little more than it is, or a line that fits exactly could break.
+        601u16
+    } else if b < 0x7Fu8 {
+        let i = b.to_u64() - 32u64
+        if font.face == BOLD { BOLD_WIDTHS[i] } else { PLAIN_WIDTHS[i] }
+    } else if b < 0xC0u8 {
+        0u16
+    } else if b < 0xE0u8 {
+        600u16
+    } else if b == 0xE2u8 {
+        860u16
+    } else if b < 0xF0u8 {
+        1000u16
+    } else {
+        1300u16
+    }
+    at.to_f32() * font.effective_pt() / 1000.0
+}
+
+/// How wide `text` is.
+fn wide(text: str, font: ui.Font) -> f32 {
+    let b: [u8] = text
+    let sum: f32 = 0.0
+    for i in 0..b.len { sum += letter(b[i], font) }
+    sum
+}
+
+/// How many bytes of the start of `b`, or of its end, fit into `w`.
+priv fn fits(b: [u8], font: ui.Font, w: f32, tail: bool) -> u64 {
+    let (sum, keep): (f32, u64) = (0.0, 0u64)
+    for i in 0..b.len {
+        let c = b[if tail { b.len - 1u64 - i } else { i }]
+        sum += letter(c, font)
+        if sum > w { break }
+        // The end of a character is before the next one starts, and its start is its first byte.
+        if tail { if (c & 0xC0u8) != 0x80u8 { keep = i + 1u64 } } else if i + 1u64 == b.len || (b[i + 1u64] & 0xC0u8) != 0x80u8 { keep = i + 1u64 }
+    }
+    // The dots that follow stand for the ones here.
+    while !tail && keep < b.len && keep > 0u64 && b[keep - 1u64] == '.' { keep -= 1u64 }
+    keep
+}
+
+/// `text` cut to `w` points; `tail` keeps its end, which is what tells two paths apart. A path keeps whole names; when only its last one fits,
+/// the start of the one before it.
+fn fit(text: str, font: ui.Font, w: f32, tail: bool) -> str {
+    if wide(text, font) <= w { return text.clone() }
+    let b: [u8] = text
+    let keep = fits(b, font, w - wide("…", font), tail)
+    if tail && keep > 0u64 {
+        let last = b.len
+        while last > 0u64 && b[last - 1u64] != '/' { last -= 1u64 }
+        let from = b.len - keep
+        while from < last && b[from] != '/' { from += 1u64 }
+        if from + 1u64 < last { return "…${std.text.from_utf8_lossy(b[from..])}" }
+        if from + 1u64 == last {
+            let up = from
+            while up > 0u64 && b[up - 1u64] != '/' { up -= 1u64 }
+            let end = std.text.from_utf8_lossy(b[from..])
+            let start = fits(b[up..from], font, w - wide("……/", font) - wide(end, font), false)
+            return if start > 3u64 { "…/${std.text.from_utf8_lossy(b[up..up + start])}…$end" } else { "…$end" }
+        }
+    }
+    if keep == 0u64 { "" } else if tail { "…${std.text.from_utf8_lossy(b[b.len - keep..])}" } else { "${std.text.from_utf8_lossy(b[..keep])}…" }
+}
+
+/// A file name cut to `w` points in its middle, so that its start and its type stay, or else a number before the type. With less than `least` letters of its
+/// start it is empty. When `least` is 0, it is cut at its end instead, if fewer than four are left, or fewer than eight of a name without a type.
+fn fit_name(name: str, font: ui.Font, w: f32, least: u64) -> str {
+    if wide(name, font) <= w { return name.clone() }
+    let b: [u8] = name
+    let dot = b.len
+    while dot > 1u64 && b[dot - 1u64] != '.' { dot -= 1u64 }
+    // The type with the two letters before it, or the last four letters.
+    let typed = dot > 3u64 && b.len - dot <= 5u64
+    let end = if typed { dot - 3u64 } else { b.len - std.num.min(b.len, 4u64) }
+    while end > 0u64 && (b[end] & 0xC0u8) == 0x80u8 { end -= 1u64 }
+    let tail = "…${std.text.from_utf8_lossy(b[end..])}"
+    let keep = fits(b[..end], font, w - wide(tail, font), false)
+    // The number is what tells pictures and copies apart.
+    if keep < 4u64 && dot > 5u64 && (b[dot - 2u64] == ')' || (b[dot - 2u64] >= '0' && b[dot - 2u64] <= '9')) {
+        end = dot - 4u64
+        while end > 0u64 && (b[end] & 0xC0u8) == 0x80u8 { end -= 1u64 }
+        tail = "…${std.text.from_utf8_lossy(b[end..dot - 1u64])}"
+        keep = fits(b[..end], font, w - wide(tail, font), false)
+    }
+    // Without a type, the end says little beside a short start.
+    let enough = if least > 0u64 || typed { std.num.max(least, 4u64) } else { 8u64 }
+    if keep >= enough { return "${std.text.from_utf8_lossy(b[..keep])}$tail" }
+    if least == 0u64 { fit(name, font, w, false) } else { "" }
+}
+
+@derive(Copy, Eq)
+enum Icon {
+    Search,
+    Refresh,
+    Moon,
+    Sun,
+    Drop,
+    Half,
+    Left,
+    Right,
+    Down,
+    Up,
+    Check,
+    Plus,
+    Dash,
+    Cross,
+    Copy,
+    Folder,
+    Shield,
+    Lock,
+    Disk,
+    Bin,
+    Out,
+    Undo,
+    More,
+    Help,
+    Clock,
+    Game,
+    Rise,
+    Branch,
+    Play,
+    Layers,
+    Alert,
+}
+
+fn icon(mut v: ui.View<Msg>, key: str, what: Icon, side: f32, color: ui.Color) {
+    v.canvas(key, ui.Size { w: side, h: side }, |mut c, _| { strokes(what, side / 16.0, color, mut c) })
+    v.decorative()
+}
+
+/// Draws `what`, which is designed on a square of 16 points.
+priv fn strokes(what: Icon, k: f32, color: ui.Color, mut c: ui.canvas.Ctx) {
+    let st = ui.canvas.StrokeStyle { width: std.num.max(1.5 * k, 1.15), ink: color, caps: ui.CAP_ROUND }
+    match what {
+        .Search => { arc(mut c, k, 7.0, 7.0, 4.5, 0.0, ui.motion.TAU, st); path(mut c, k, [10.4, 10.4, 13.6, 13.6], st) },
+        .Refresh => { arc(mut c, k, 8.0, 8.0, 5.2, 0.35, 5.35, st); path(mut c, k, [11.4, 0.9, 11.2, 3.9, 8.2, 3.9], st) },
+        .Play => path(mut c, k, [5.0, 3.2, 12.6, 8.0, 5.0, 12.8, 5.0, 3.2], st),
+        .Layers => {
+            path(mut c, k, [8.0, 2.4, 14.0, 5.4, 8.0, 8.4, 2.0, 5.4, 8.0, 2.4], st)
+            path(mut c, k, [2.0, 8.4, 8.0, 11.4, 14.0, 8.4], st)
+            path(mut c, k, [2.0, 11.2, 8.0, 14.2, 14.0, 11.2], st)
+        },
+        .Undo => {
+            path(mut c, k, [5.6, 2.8, 2.8, 5.6, 5.6, 8.4], st)
+            path(mut c, k, [3.0, 5.6, 9.6, 5.6], st)
+            arc(mut c, k, 9.6, 9.2, 3.6, -1.57, 1.57, st)
+            path(mut c, k, [9.6, 12.8, 5.4, 12.8], st)
+        },
+        .Moon => { arc(mut c, k, 8.0, 8.0, 5.4, -0.11, 4.82, st); arc(mut c, k, 12.2, 3.8, 3.8, 1.25, 3.46, st) },
+        .Sun => {
+            arc(mut c, k, 8.0, 8.0, 2.9, 0.0, ui.motion.TAU, st)
+            for i in 0..8u64 {
+                let a = i.to_f32() * ui.motion.TAU / 8.0
+                path(mut c, k, [8.0 + 5.2 * std.f32.cos(a), 8.0 + 5.2 * std.f32.sin(a), 8.0 + 6.4 * std.f32.cos(a), 8.0 + 6.4 * std.f32.sin(a)], st)
+            }
+        },
+        .Half => {
+            arc(mut c, k, 8.0, 8.0, 5.6, 0.0, ui.motion.TAU, st)
+            for x in [8.7f32, 9.9, 11.1, 12.2] { let h: f32 = std.f32.sqrt(31.0 - (x - 8.0) * (x - 8.0)); path(mut c, k, [x, 8.0 - h, x, 8.0 + h], st) }
+        },
+        .Drop => { path(mut c, k, [8.0, 1.8, 4.4, 8.0], st); path(mut c, k, [8.0, 1.8, 11.6, 8.0], st); arc(mut c, k, 8.0, 10.1, 4.17, -0.53, 3.67, st) },
+        .Left => path(mut c, k, [9.8, 4.2, 6.0, 8.0, 9.8, 11.8], st),
+        .Right => path(mut c, k, [6.2, 4.2, 10.0, 8.0, 6.2, 11.8], st),
+        .Down => path(mut c, k, [4.2, 6.2, 8.0, 10.0, 11.8, 6.2], st),
+        .Up => path(mut c, k, [4.2, 9.8, 8.0, 6.0, 11.8, 9.8], st),
+        .Check => path(mut c, k, [3.4, 8.6, 6.5, 11.6, 12.6, 4.8], st),
+        .Plus => { path(mut c, k, [4.0, 8.0, 12.0, 8.0], st); path(mut c, k, [8.0, 4.0, 8.0, 12.0], st) },
+        .Dash => path(mut c, k, [4.0, 8.0, 12.0, 8.0], st),
+        .Cross => { path(mut c, k, [4.4, 4.4, 11.6, 11.6], st); path(mut c, k, [11.6, 4.4, 4.4, 11.6], st) },
+        .Copy => { path(mut c, k, [5.5, 5.5, 13.5, 5.5, 13.5, 13.5, 5.5, 13.5, 5.5, 5.5], st); path(mut c, k, [10.5, 2.5, 2.5, 2.5, 2.5, 10.5], st) },
+        .Folder => path(mut c, k, [2.0, 12.6, 2.0, 3.8, 6.0, 3.8, 7.6, 5.6, 14.0, 5.6, 14.0, 12.6, 2.0, 12.6], st),
+        .Out => {
+            path(mut c, k, [7.0, 3.6, 3.2, 3.6, 3.2, 12.8, 12.4, 12.8, 12.4, 9.0], st)
+            path(mut c, k, [9.6, 2.8, 13.2, 2.8, 13.2, 6.4], st)
+            path(mut c, k, [13.0, 3.0, 7.6, 8.4], st)
+        },
+        .Lock => {
+            path(mut c, k, [3.6, 7.4, 12.4, 7.4, 12.4, 13.4, 3.6, 13.4, 3.6, 7.4], st)
+            path(mut c, k, [5.4, 7.2, 5.4, 5.2], st)
+            arc(mut c, k, 8.0, 5.2, 2.6, ui.motion.TAU / 2.0, ui.motion.TAU, st)
+            path(mut c, k, [10.6, 5.2, 10.6, 7.2], st)
+        },
+        .Shield => path(mut c, k, [8.0, 1.8, 13.0, 3.8, 12.6, 9.0, 8.0, 14.2, 3.4, 9.0, 3.0, 3.8, 8.0, 1.8], st),
+        .Disk => { path(mut c, k, [2.0, 4.6, 14.0, 4.6, 14.0, 11.4, 2.0, 11.4, 2.0, 4.6], st); path(mut c, k, [11.0, 8.0, 11.2, 8.0], st) },
+        .Bin => {
+            path(mut c, k, [2.8, 4.4, 13.2, 4.4], st)
+            path(mut c, k, [6.0, 4.2, 6.4, 2.4, 9.6, 2.4, 10.0, 4.2], st)
+            path(mut c, k, [4.2, 4.6, 5.0, 13.6, 11.0, 13.6, 11.8, 4.6], st)
+        },
+        .Clock => { arc(mut c, k, 8.0, 8.0, 5.6, 0.0, ui.motion.TAU, st); path(mut c, k, [8.0, 4.9, 8.0, 8.2, 10.3, 9.6], st) },
+        .Game => {
+            path(mut c, k, [4.6, 4.8, 11.4, 4.8, 13.4, 6.6, 14.2, 11.4, 12.4, 12.0, 10.4, 9.8, 5.6, 9.8, 3.6, 12.0, 1.8, 11.4, 2.6, 6.6, 4.6, 4.8], st)
+            path(mut c, k, [5.6, 6.4, 5.6, 8.2], st)
+            path(mut c, k, [4.7, 7.3, 6.5, 7.3], st)
+            path(mut c, k, [10.6, 7.3, 10.7, 7.3], st)
+        },
+        .Rise => { path(mut c, k, [2.4, 11.8, 6.2, 8.0, 8.8, 10.2, 13.4, 5.2], st); path(mut c, k, [9.8, 4.8, 13.6, 4.8, 13.6, 8.6], st) },
+        .Branch => {
+            arc(mut c, k, 4.6, 3.6, 1.5, 0.0, ui.motion.TAU, st)
+            arc(mut c, k, 4.6, 12.4, 1.5, 0.0, ui.motion.TAU, st)
+            arc(mut c, k, 11.6, 5.6, 1.5, 0.0, ui.motion.TAU, st)
+            path(mut c, k, [4.6, 5.2, 4.6, 10.8], st)
+            path(mut c, k, [11.6, 7.2, 11.2, 8.4, 4.8, 9.6], st)
+        },
+        .More => for x in [3.4f32, 8.0, 12.6] { path(mut c, k, [x, 8.0, x + 0.1, 8.0], ui.canvas.StrokeStyle { width: 2.0 * k, ..st }) },
+        .Alert => {
+            path(mut c, k, [8.0, 2.4, 14.2, 13.2, 1.8, 13.2, 8.0, 2.4], st)
+            path(mut c, k, [8.0, 6.4, 8.0, 9.4], st)
+            path(mut c, k, [8.0, 11.3, 8.1, 11.3], st)
+        },
+        .Help => {
+            arc(mut c, k, 8.0, 5.9, 2.7, -3.0, 1.1, st)
+            path(mut c, k, [9.2, 8.3, 8.0, 9.6, 8.0, 10.4], st)
+            path(mut c, k, [8.0, 13.2, 8.1, 13.2], st)
+        },
+    }
+}
+
+/// A line through `at`, which holds an x and a y for each point.
+priv fn path(mut c: ui.canvas.Ctx, k: f32, at: [f32], st: ui.canvas.StrokeStyle) {
+    let i: u64 = 0u64
+    while i + 3u64 < at.len {
+        c.line(ui.canvas.Pt.new(at[i] * k, at[i + 1u64] * k), ui.canvas.Pt.new(at[i + 2u64] * k, at[i + 3u64] * k), st)
+        i += 2u64
+    }
+}
+
+priv fn arc(mut c: ui.canvas.Ctx, k: f32, x: f32, y: f32, r: f32, from: f32, to: f32, st: ui.canvas.StrokeStyle) {
+    c.arc(ui.canvas.Pt.new(x * k, y * k), r * k, from, to, st)
+}
+
+/// Takes a bite of radius `r` out of a top right corner, by painting it in the color behind. A large one shows the marks of three teeth.
+fn bite(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, behind: ui.Color) {
+    let quarter = ui.motion.TAU / 4.0
+    let teeth = r >= 10.0
+    // A band as wide as its circle is large fills the circle up to the center.
+    let whole = if teeth { r * 0.72 } else { r }
+    c.arc(ui.canvas.Pt.new(x, y), whole / 2.0, quarter, 2.0 * quarter, ui.canvas.StrokeStyle { width: whole, ink: behind })
+    if !teeth { return }
+    let (tooth, out) = (r * 0.36, r * 0.64)
+    let st = ui.canvas.StrokeStyle { width: tooth, ink: behind }
+    // Those at the edges are cut in half, so as not to bite into what is beside the corner.
+    c.arc(ui.canvas.Pt.new(x - out, y), tooth / 2.0, 0.0, 2.0 * quarter, st)
+    c.arc(ui.canvas.Pt.new(x - out * 0.707, y + out * 0.707), tooth / 2.0, 0.0, 4.0 * quarter, st)
+    c.arc(ui.canvas.Pt.new(x, y + out), tooth / 2.0, quarter, 3.0 * quarter, st)
+}
+
+/// The mark of fleam: a rectangle with a bite taken out.
+fn logo(mut v: ui.View<Msg>, side: f32, color: ui.Color, behind: ui.Color) {
+    v.stack("logo", ui.Box { w: px(side), h: px(side) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, side, side), fill: color, radius: side * 0.2 })
+        v.canvas("bite", ui.Size { w: side, h: side }, |mut c, _| { bite(mut c, side + 0.5, -0.5, side * 0.56, behind) })
+        v.decorative()
+    }
+}
+
+/// How something is painted: its color, and in print the kind whose screen lies over it.
+@derive(Copy)
+struct Paint { color: ui.Color, screen: Option<u64> = .None }
+
+/// A small sample of `p`. A screen needs more room to be told from another.
+fn swatch(mut v: ui.View<Msg>, c: Look, p: Paint) {
+    let (w, h): (f32, f32) = if c.print { (14.0, 12.0) } else { (9.0, 9.0) }
+    v.stack("swatch", ui.Box {
+        style: v.style(ui.Style { bg: .Some(p.color), border_w: 1.0, border: .Some(mix(p.color, c.ink, if c.print { 0.4 } else { 0.25 })), radius: c.corner(3.0) }),
+        w: px(w),
+        h: px(h),
+    }) { mut v =>
+        if p.screen is .Some(k) { c.screen(k, ui.Rect.new(1.0, 1.0, w - 2.0, h - 2.0), 1.0, 0u64, mut v) }
+    }
+}
+
+/// A square button that is only an icon; `off` when there is nothing it could do.
+fn icon_button(mut v: ui.View<Msg>, c: Look, key: str, what: Icon, label: str, cap: str, off: bool, move msg: Msg) {
+    let style = v.style(ui.Style { hover_bg: if off { .None } else { .Some(c.raised) }, radius: c.corner(7.0), focus_for: v.scope_id().child(key) })
+    v.stack(key, ui.Box { style, w: px(30.0), h: px(30.0) }) { mut v =>
+        if !off { v.on_click(move msg); v.describe(0u8, label) }
+        v.row("middle", ui.Box { w: px(30.0), h: px(30.0), align: .Center, justify: .Center }) { mut v =>
+            icon(mut v, "icon", what, 16.0, if off { mix(c.canvas, c.dim, 0.32) } else { c.dim })
+        }
+        // Those that point back and forward stand at the left edge of the window, and the others near the right one. The one with the dots is at
+        // the lower edge of the panel.
+        let near = if what is .More { Near.Above } else { Near.Below }
+        if !off { hint(mut v, c, label, cap, if what is .Left | .Right { 0.0 } else { 1.0 }, 30.0, near) }
+    }
+}
+
+/// Where a hint stands, seen from what it is about.
+@derive(Copy)
+enum Near { Below, Above }
+
+/// The room that a hint of two lines needs below or above.
+const HINT: f32 = 50.0
+
+/// `text` in lines of up to `w` points.
+fn wrapped(text: str, font: ui.Font, w: f32) -> Vec<str> {
+    let out: Vec<str> = [""]
+    for next in text.split(" ") {
+        let last = out.len() - 1u64
+        let longer = if out[last] == "" { next.clone() } else { "${out[last]} $next" }
+        if out[last] != "" && wide(longer, font) > w { out.push(next.clone()) } else { out[last] = longer }
+    }
+    out
+}
+
+/// `text` cut to `most` lines of `w` points.
+fn in_lines(text: str, font: ui.Font, w: f32, most: u64) -> str {
+    let lines = wrapped(text, font, w)
+    // What follows the last line that is kept gives it something to cut.
+    if lines.len() > most { lines[most - 1u64] = "${lines[most - 1u64]} ${lines[most]}"; lines.truncate(most) }
+    for i in 0..lines.len() { lines[i] = fit(lines[i], font, w, false) }
+    std.text.join(lines, " ")
+}
+
+/// Says beside the stack that is being drawn, `side` tall, what it is and which key does the same, once the pointer has rested on it for a
+/// moment. The words below or above start at its left edge when `from` is 0, and end `side` further when it is 1.
+fn hint(mut v: ui.View<Msg>, c: Look, says: str, cap: str, from: f32, side: f32, near: Near) {
+    let over = v.is_hovered(v.scope_id())
+    let rest = v.spring("rest", if over { 1.0 } else { 0.0 }, ui.motion.DRIFT)
+    if !over || rest < 0.7 { return }
+    let much = std.num.min((rest - 0.7) * 5.0, 1.0)
+    let lines = wrapped(says, c.small, 270.0)
+    let long: f32 = 0.0
+    for l in lines { long = std.num.max(long, wide(l, c.small)) }
+    let w = long + 18.0 + if cap == "" { 0.0 } else { wide(cap, c.small) + 9.0 }
+    let h = 8.0 + 18.0 * lines.len().to_f32()
+    // A layer over the page takes the pointer from what is under it, so this one is only a line below the square.
+    v.col("hint", ui.Box { w: px(side), h: px(side + 6.0), pad: ui.Insets { top: side + 5.0 } }) { mut v => v.stack("line", ui.Box {
+        style: v.style(ui.Style { overlay: true }),
+        w: px(side),
+        h: px(1.0),
+    }) { mut v =>
+        let (x, y): (f32, f32) = match near {
+            .Below => ((side - w) * from, 0.0),
+            .Above => ((side - w) * from, 0.0 - side - 10.0 - h),
+        }
+        let at = ui.Rect.new(x, y, w, h)
+        let _ = v.paint_rect(ui.PaintRect {
+            at,
+            fill: (if c.dark { c.raised } else { c.panel }).with_alpha(much),
+            radius: c.corner(6.0),
+            border_w: 1.0,
+            border_color: mix(c.line, c.dim, 0.2).with_alpha(much),
+        })
+        for i in 0..lines.len() {
+            let _ = v.paint_text(lines[i], ui.PaintText {
+                at: ui.Rect.new(x + 9.0, y + 4.0 + 18.0 * i.to_f32(), w, 18.0),
+                color: c.ink.with_alpha(much),
+                font: c.small,
+            })
+        }
+        if cap != "" {
+            let _ = v.paint_text(cap, ui.PaintText {
+                at: ui.Rect.new(x + 18.0 + long, y + 4.0, w, 18.0),
+                color: c.faint.with_alpha(much),
+                font: c.small,
+            })
+        }
+    } }
+}
+
+@derive(Copy)
+enum Push {
+    Main, Danger, Quiet
+    /// Nothing happens yet.
+    Off
+    /// Turns into `Danger` once red has filled it, which has come `far` points.
+    Wait { far: f32 }
+}
+
+/// A button with a label, an optional icon before it, and the key that does the same after it.
+fn push(mut v: ui.View<Msg>, c: Look, key: str, label: str, how: Push, what: Option<Icon>, cap: str, w: ui.Sizing, move msg: Msg) {
+    let (bg, fg) = match how {
+        .Main => (c.ink, c.canvas),
+        .Danger => (c.red, c.on_red),
+        .Quiet => (c.raised, c.ink),
+        .Off => (mix(c.canvas, c.raised, 0.6), c.dim),
+        .Wait { .. } => if c.dark { (mix(c.canvas, c.raised, 0.6), c.ink) } else { (mix(c.red, hex(0x000000u32), 0.45), c.on_red) },
+    }
+    // Red goes away from the color of its text, which would be hard to read otherwise.
+    let over = match how {
+        .Main => mix(bg, fg, 0.14),
+        .Danger => mix(bg, if c.print { hex(0xFFFFFFu32) } else { hex(0x000000u32) }, 0.14),
+        .Quiet => mix(bg, fg, 0.08),
+        .Off | .Wait { .. } => bg,
+    }
+    let style = v.style(ui.Style {
+        bg: .Some(bg),
+        hover_bg: .Some(over),
+        radius: c.corner(7.0),
+        pad: ui.Insets.xy(12.0, 0.0),
+        clip_children: how is .Wait { .. },
+        focus_for: v.scope_id().child(key),
+    })
+    v.row(key, ui.Box { style, w, h: px(32.0), align: .Center, justify: .Center, gap: 7.0 }) { mut v =>
+        if how is .Wait { far } { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, far, 32.0), fill: if c.dark { mix(bg, c.red, 0.5) } else { c.red } }) }
+        if !(how is .Off | .Wait { .. }) { v.on_click(move msg) }
+        if what is .Some(i) { icon(mut v, "icon", i, 14.0, fg) }
+        v.text("label", label, v.style(ink(c.title, fg)))
+        if cap != "" { v.text("cap", cap, v.style(ink(c.small, if how is .Danger { fg } else { mix(bg, fg, 0.66) }))) }
+    }
+}
+
+/// How much of something is chosen.
+@derive(Copy, Eq)
+enum Chosen { No, Some, All }
+
+/// A box to tick.
+fn tick_box(mut v: ui.View<Msg>, c: Look, on: Chosen) {
+    let color = if on is .No { c.faint } else { c.red }
+    v.row("tick", ui.Box {
+        style: v.style(ui.Style { bg: .Some(if on is .No { ui.Color.clear() } else { c.red }), border_w: 1.5, border: .Some(color), radius: c.corner(4.0) }),
+        w: px(16.0),
+        h: px(16.0),
+        align: .Center,
+        justify: .Center,
+    }) { mut v =>
+        if !(on is .No) { icon(mut v, "is", if on is .All { .Check } else { .Dash }, 12.0, c.on_red) }
+    }
+}
+
+/// The look of a menu that lies over the window. When Tab is at `away`, what lies behind it, the ring is around the menu.
+fn floating(c: Look, pad: f32, away: ui.Id, mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        focus_for: away,
+        overlay: true,
+        blocks_input: true,
+        bg: .Some(c.panel),
+        border_w: 1.0,
+        border: .Some(mix(c.line, c.dim, 0.2)),
+        radius: c.corner(12.0),
+        pad: ui.Insets.all(pad),
+        shadow_blur: 28.0,
+        shadow_dy: 10.0,
+        shadow_alpha: 0.35,
+        fade_enter: true,
+    })
+}
+
+/// A key, drawn as one.
+fn cap(mut v: ui.View<Msg>, c: Look, text: str) {
+    v.row(text, ui.Box {
+        style: v.style(ui.Style { border_w: 1.0, border: .Some(c.line), radius: c.corner(4.0), pad: ui.Insets.xy(5.0, 0.0) }),
+        w: .Hug,
+        h: px(19.0),
+        align: .Center,
+    }) { mut v =>
+        v.text("key", text, v.style(ink(c.small, c.dim)))
+    }
+}
