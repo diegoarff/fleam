@@ -73,4 +73,4 @@ $ blood build fleamwindow.main -o bin/fleam-window
 
 [MIT](LICENSE). `pkg` holds Blood's packages, also [MIT](pkg/LICENSE). Bundled fonts use the SIL Open Font License: [IBM Plex Sans](window/font/OFL.txt), renamed as its license requires, and [OpenMono](window/font/OFL-OpenMono.txt). The Linux desktop app contains [wgpu-native](https://github.com/gfx-rs/wgpu-native), under MIT or Apache 2.0.
 
-Music in the film: "My Luck" by [Broke For Free](https://freemusicarchive.org/music/Broke_For_Free/), [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). Shortened, with sound effects added.
+Music in the film: "The Narrative Changes" by [Revolution Void](https://freemusicarchive.org/music/Revolution_Void/), [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). Shortened and sped up by 0.5%, with sound effects added.
