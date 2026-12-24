@@ -6,7 +6,7 @@ fleam deletes for good only what a tool can rebuild, and only after you confirm 
 
 [![Map of a home folder beside the list of what can go](docs/window.png)](docs/fleam.mp4)
 
-[Watch fleam at work](docs/fleam.mp4) (90 seconds, no sound).
+[Watch fleam at work](docs/fleam.mp4) (90 seconds, with sound).
 
 ## What you can do
 
@@ -72,3 +72,5 @@ $ blood build fleamwindow.main -o bin/fleam-window
 ## License
 
 [MIT](LICENSE). `pkg` holds Blood's packages, also [MIT](pkg/LICENSE). Bundled fonts use the SIL Open Font License: [IBM Plex Sans](window/font/OFL.txt), renamed as its license requires, and [OpenMono](window/font/OFL-OpenMono.txt). The Linux desktop app contains [wgpu-native](https://github.com/gfx-rs/wgpu-native), under MIT or Apache 2.0.
+
+Music in the film: "My Luck" by [Broke For Free](https://freemusicarchive.org/music/Broke_For_Free/), [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). Shortened, with sound effects added.
