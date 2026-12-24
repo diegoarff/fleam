@@ -174,7 +174,7 @@ pub fn before_trash(path: str) -> str needs { std.sys.Fs } {
 
 /// Puts things back where they were, brings the saved tree up to date, and answers which of them had to stay in the trash.
 pub fn restore(store: str, got: Answer, home: str, moved: Vec<Moved>, workers: u64) -> Vec<Moved>
-    needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, DiskSys } fails { std.os.Errno }
+    needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, DiskSys }
 {
     let t = got.tree()
     let touched = bins(t, home)

@@ -489,7 +489,6 @@ priv fn line(s: State, c: Look, t: fleam.Tree, ix: u64, what: What, k: Columns, 
     let w = k.tick + k.name + k.place + k.share + k.size + k.count + k.changed + 16.0
     let hit = hit_of(what)
     let rest = what is .Rest { .. }
-    let goes = s.goes(t, what)
     let hue = s.tint(c, t, what)
     let tree = s.tab is .Tree
     v.row_at("line", ix, ui.Box {

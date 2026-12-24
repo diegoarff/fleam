@@ -109,7 +109,7 @@ fn State.grown_before(s: State, d: u32) -> u64 {
 
 /// What `what` is; a folder is what most of it is.
 fn State.sort_of(s: State, t: fleam.Tree, what: What) -> fleam.Sort {
-    if what is .File { file } && s.known.odd.contains(file) { return fleam.Sort.at(s.known.odd.get(file) ?? 0u64) }
+    if what is .File { file } && s.known.odd.get_view(file) is .Some(sort) { return fleam.Sort.at(sort) }
     let .Some(all) = s.known.sorted else { return .System }
     if what is .Dir { dir } { fleam.Sort.at(s.known.most[dir.to_u64()].to_u64()) } else { all.sort(dir_of(t, what)) }
 }

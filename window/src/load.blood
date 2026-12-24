@@ -160,7 +160,7 @@ fn State.count(mut s: State, t: fleam.Tree) {
         if on { kinds[at].chosen += 1u64 }
     }
     if safe.rows.len() > 0u64 { kinds.push(safe) }
-    for i in 0..kinds.len() { kinds[i].frees = s.known.shared.freed(t, dirs_of(kinds[i].rows)) }
+    for k in mut kinds { k.frees = s.known.shared.freed(t, dirs_of(k.rows)) }
     kinds.sort_unstable_by(|a: Kind, b: Kind| -> std.Ordering { b.frees.cmp(a.frees) })
     s.load.kinds = kinds
     let deleted: Map<u32, bool> = Map.new()

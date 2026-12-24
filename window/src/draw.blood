@@ -276,7 +276,7 @@ priv fn header(s: State, c: Look, t: fleam.Tree, now: u64, w: f32, narrow: bool,
             if narrow && s.search.on { return }
             v.spacer("after", px(8.0), px(1.0))
             if !narrow {
-                v.text("fleam", "fleam", v.style(ink(c.head, c.ink)))
+                v.text("fleam", "fleam", v.style(ink(c.head, c.mark)))
                 v.spacer("then", px(10.0), px(1.0))
                 icon_button(mut v, c, "past", .Left, "Back", "Alt Left", s.past.len() + s.before.len() == 0u64 && !s.is_page(), Msg.Past)
                 icon_button(mut v, c, "future", .Right, "Forward", "Alt Right", s.future.len() + s.after.len() == 0u64, Msg.Future)
@@ -603,8 +603,8 @@ priv fn ribbon(s: State, c: Look, t: fleam.Tree, volume: fleam.Volume, free: str
         let two = narrow && h > 60.0
         let first = if two { named(c, parts, 0u64, true, w) } else { 0u64 }
         if named(c, parts, first, narrow, w - set - only - 24.0) < parts.len() {
-            for i in 0..parts.len() {
-                parts[i].name = match parts[i].name { "Containers and VMs" => "VMs", "Elsewhere on this disk" => "Elsewhere", name => name.clone() }
+            for p in mut parts {
+                p.name = match p.name { "Containers and VMs" => "VMs", "Elsewhere on this disk" => "Elsewhere", name => name.clone() }
             }
             if two { first = named(c, parts, 0u64, true, w) }
         }
@@ -711,7 +711,7 @@ priv fn legend(s: State, c: Look, parts: Vec<Part>, from: u64, to: u64, narrow: 
 }
 
 priv fn Part.click(p: Part) -> Option<Msg> {
-    if p.does is .Some(does) { .Some(does.clone()) } else if p.sift is .Some(by) { .Some(Msg.Legend { by: by.clone() }) } else { .None }
+    if p.does is .Some(does) { .Some(does.clone()) } else if p.sift is .Some(by) { .Some(Msg.Legend { by }) } else { .None }
 }
 
 priv fn part_click(p: Part, mut v: ui.View<Msg>) { if p.click() is .Some(msg) { v.on_click(msg) } }

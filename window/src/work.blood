@@ -82,21 +82,21 @@ fn work(store: str, meter: fleam.Meter, jobs: std.sync.Channel<Job>, news: std.s
                 ),
                 .Check { picks, home, .. } => if tree is .Some(a) {
                     seen = std.sys.Clock.wall().ns.to_u64()
-                    let gone = fleam.reclaim(store, a, home, picks, fleam.IDLE_DAYS, [], .None, fleam.WORKERS)?
+                    let gone = fleam.reclaim(store, a, home, picks, fleam.IDLE_DAYS, [], .None, fleam.WORKERS)
                     let holds: Vec<(u32, fleam.CleanRow)> = []
                     for i in 0..picks.len() { if gone.rows[i].state != .Ready { holds.push((picks[i].dir, gone.rows[i].clone())) } }
                     tell(news, News.Checked { holds })
                 },
                 .Go { picks, marks, look, .. } => {
                     let cause: Cause = if tree is .Some(a) {
-                        .Gone { gone: fleam.reclaim(store, a, look.home, picks, fleam.IDLE_DAYS, marks, .Some(seen), fleam.WORKERS)? }
+                        .Gone { gone: fleam.reclaim(store, a, look.home, picks, fleam.IDLE_DAYS, marks, .Some(seen), fleam.WORKERS) }
                     } else {
                         .Scan
                     }
                     renew(store, meter, news, look, move cause, mut tree, mut at, mut no)?
                 },
                 .Undo { moved, look } => {
-                    let left: Vec<fleam.Moved> = if tree is .Some(a) { fleam.restore(store, a, look.home, moved, fleam.WORKERS)? } else { [] }
+                    let left: Vec<fleam.Moved> = if tree is .Some(a) { fleam.restore(store, a, look.home, moved, fleam.WORKERS) } else { [] }
                     renew(store, meter, news, look, .Back { moved, left }, mut tree, mut at, mut no)?
                 },
             }

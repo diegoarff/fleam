@@ -158,7 +158,7 @@ fn Pool.gather(p: Pool, mut f: Found, first: u32) {
     }
     p.all.with { g =>
         let name_base = g.names.len().to_u32()
-        for i in 0..f.dirs.len() { f.dirs[i].name_at += name_base }
+        for d in mut f.dirs { d.name_at += name_base }
         for r in f.files { g.files.push(FileRec { name_at: name_base + r.name_at, ..r }) }
         if f.dirs.len() > 0u64 {
             let place: u64 = 0u64
@@ -395,9 +395,9 @@ priv fn build(move pool: Pool, move found: Vec<Found>, path: [u8], plan: Plan, m
     let nf = g.files.len()
     let ord = order(g, n)
     // From here on a directory goes by its row in the image, and no longer by its id.
-    for i in 0..g.extra.len() { g.extra[i].dir = ord.rank[flat(g.runs, g.extra[i].dir).to_u64()] }
-    for i in 0..nf { g.files[i].dir = ord.rank[flat(g.runs, g.files[i].dir).to_u64()] }
-    for i in 0..g.groups.len() { g.groups[i].dir = ord.rank[flat(g.runs, g.groups[i].dir).to_u64()] }
+    for x in mut g.extra { x.dir = ord.rank[flat(g.runs, x.dir).to_u64()] }
+    for x in mut g.files { x.dir = ord.rank[flat(g.runs, x.dir).to_u64()] }
+    for x in mut g.groups { x.dir = ord.rank[flat(g.runs, x.dir).to_u64()] }
 
     let files_at = HEAD + n * DIR
     let links_at = files_at + nf * FILE
@@ -478,10 +478,9 @@ priv fn settle(links: [u8], from: Vec<u32>, ord: Order, sizes: Sizes, k: u64, ch
         if nlink != 0u16 { out.inodes[i].nlink = nlink }
     }
     for i in 0..sizes.rows.len() { out.inode_of[i] = out.inode_of[sizes.rows[i].first.to_u64()] }
-    for i in 0..out.inodes.len() {
-        let s = out.inodes[i]
-        if s.nlink != 0u16 { out.inodes[i].outside = s.nlink.to_u32().saturating_sub(s.seen).to_u16() }
-        out.inodes[i].nlink = std.num.min(s.seen + out.inodes[i].outside.to_u32(), 0xFFFFu32).to_u16()
+    for s in mut out.inodes {
+        if s.nlink != 0u16 { s.outside = s.nlink.to_u32().saturating_sub(s.seen).to_u16() }
+        s.nlink = std.num.min(s.seen + s.outside.to_u32(), 0xFFFFu32).to_u16()
     }
     out
 }

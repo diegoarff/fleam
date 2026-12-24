@@ -102,8 +102,8 @@ fn hold_to(t: Tree, mut list: Vec<Junk>, plan: Planned, top: str) -> Vec<CleanRo
         let was = shown.remove(key)
         if was == .Some(seal(t, j.dir)) { keep.push(j); continue }
         let stay = Stay { state: .Changed, why: if was is .Some(_) { OTHER } else { "not in the last plan" } }
-        if held.contains(key) {
-            let r = plan.rows[held.get(key) ?? 0u64]
+        if held.get_view(key) is .Some(i) {
+            let r = plan.rows[i]
             stay = Stay { state: r.state, why: "not ready in the last plan: ${r.why ?? ""}" }
         }
         out.push(row_of(t, j, .Some(stay)))
@@ -522,7 +522,7 @@ pub struct Gone { rows: Vec<CleanRow>, moved: Vec<Moved>, frees: u64 }
 /// Deletes `picks` for good, by the rules of [[clean]], and moves `marks` to the trash. `go` is when the user saw what goes. Without it, this only
 /// checks whether `picks` can go.
 pub fn reclaim(store: str, got: Answer, home: str, picks: Vec<Junk>, idle: u64, marks: Vec<Hit>, go: Option<u64>, workers: u64) -> Gone
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, DiskSys } fails { std.os.Errno }
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, DiskSys }
 {
     let t = got.tree()
     // A plan from a scan of this moment has nothing to look at again.

@@ -23,7 +23,7 @@ pub fn models(t: Tree) -> Map<u64, str> needs { std.sys.Fs } {
             list_manifests("${path_text(t, up)}/manifests", "", mut named)
             for f in from..to {
                 let file = std.text.from_utf8_lossy(t.file_name(f))
-                if named.contains(file) { out.insert(f, named.get(file) ?? "") }
+                if named.get_view(file) is .Some(name) { out.insert(f, name.to_owned()) }
             }
         }
     }

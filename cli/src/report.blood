@@ -411,7 +411,7 @@ pub fn copy_list(t: Tree, home: [u8], top: u32, move from: Origin, want: u64) ->
 
 /// The git worktrees under `top`, the ones that can go first.
 pub fn worktree_list(t: Tree, top: u32, move from: Origin) -> Worktrees
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.os.Libc, std.tasks.Tasks }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, std.tasks.Tasks }
 {
     let trees = worktrees(t, top)
     let paths: Vec<str> = []

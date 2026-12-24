@@ -303,8 +303,8 @@ priv fn words(s: State, c: Look, t: fleam.Tree, all: Vec<Tile>) -> Vec<Label> {
         let what = s.meaning(t, tile)
         let when = ""
         if tile.what is .Dir { dir } {
-            if apps.contains(dir) {
-                let app = s.known.apps[apps.get(dir) ?? 0u64]
+            if apps.get_view(dir) is .Some(i) {
+                let app = s.known.apps[i]
                 leaf = app.name.clone()
                 inside = fleam.NO_DIR
                 if app.idle_days(t.scanned()) is .Some(days) { when = "Opened ${ago(days)}" }

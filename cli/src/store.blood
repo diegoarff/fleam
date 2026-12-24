@@ -232,7 +232,7 @@ pub fn keep_plan(store: str, path: [u8], kinds: Vec<str>, idle_days: u64, plan: 
 }
 
 /// Takes the rows out of the plan in `file` whose paths have an [[fnv]] in `gone`.
-pub fn cross_out(file: str, plan: Planned, gone: Map<u64, bool>) needs { std.sys.Fs, std.os.Libc } {
+pub fn cross_out(file: str, plan: Planned, gone: Map<u64, bool>) needs { std.os.Libc } {
     let rest = Planned { id: plan.id.clone(), made: plan.made, scanned: plan.scanned, rows: [], paths: [], seals: [] }
     for i in 0..plan.rows.len() {
         if gone.contains(plan.paths[i]) { continue }

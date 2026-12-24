@@ -203,7 +203,7 @@ priv fn lined(mut v: ui.View<Msg>, c: Look, key: str, names: Vec<(str, bool, Msg
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, h - 3.0, w, 1.0), fill: mix(c.line, c.dim, 0.3) })
             x += w + gap
         }
-        if to > 0.0 { stamp(ui.Rect.new(left, h - 4.0, right - left, 3.0), c.ink, mut v) }
+        if to > 0.0 { stamp(ui.Rect.new(left, h - 4.0, right - left, 3.0), c.mark, mut v) }
         for n in names {
             let w = wide_caps(n.0, c.text)
             v.stack(n.0, ui.Box { style: v.style(ui.Style { focus_for: v.scope_id().child(n.0) }), w: px(w), h: px(h) }) { mut v =>
@@ -329,7 +329,7 @@ priv fn hero(s: State, c: Look, t: fleam.Tree, w: f32, mut v: ui.View<Msg>) {
         for g in GOALS { if g * GB < s.load.eased / 10u64 * 9u64 { goals.push(g * GB) } }
         if s.load.eased > GB / 10u64 { goals.push(s.load.eased) }
         // The largest that fit beside the figure.
-        let left = w - 16.0 - std.num.max(wide(all, c.huge), wide(label, c.small)) - 16.0
+        let left = w - 16.0 - std.num.max(wide(all, c.huge) + if c.print { BOXED } else { 0.0 }, wide(label, c.small)) - 16.0
         let (from, all_w): (u64, f32) = (goals.len(), 0.0)
         while from > 0u64 && goals.len() - from < 3u64 {
             // With room for the sign that part of it is in use.
@@ -393,7 +393,8 @@ priv fn amount_of(n: u64) -> str { bytes(n).replace(".0 ", " ") }
 priv fn figure(c: Look, key: str, label: str, amount: str, color: ui.Color, mut v: ui.View<Msg>) {
     v.col(key, ui.Box { w: .Hug, gap: 3.0 }) { mut v =>
         v.text("label", label, v.style(ink(c.small, c.dim)))
-        v.text("amount", amount, v.style(ink(c.huge, color)))
+        // One that says that there is something.
+        if c.print && color == c.ink { boxed(c, "amount", amount, c.huge, 1.0, mut v) } else { v.text("amount", amount, v.style(ink(c.huge, color))) }
     }
 }
 

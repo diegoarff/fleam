@@ -111,7 +111,7 @@ fleam refuses to delete the system, your home folder and folders that many progr
 
 Tab reaches every button, and stops once at the map and once at the list. Inside those the arrows move, Enter opens and Space selects. In the search, the arrows go through what it found while the field keeps the other keys. After an arrow key, Space selects. Tab goes into the list, where the whole table applies. The right mouse button, or Shift+F10, opens a menu with the same actions.
 
-The window has three themes: light, dark, and Blood, which is near black and gray with one red for what you selected. In Blood, dots and lines tell the kinds of files apart. The button beside the help button lists them, and Ctrl+K finds each by name.
+The window has three themes: light, dark, and Blood, which is near black and gray with red. In Blood, dots and lines tell the kinds of files apart, and a box of plain red is what you selected. The button beside the help button lists them, and Ctrl+K finds each by name.
 
 The window opens with the panel width and theme you left it with. `--theme light`, `--theme dark` or `--theme blood` picks the theme. `--show`, `--lens`, `--layers`, `--find` and `--pick` start it elsewhere.
 
@@ -250,7 +250,7 @@ The commands that `fleam.exe` prints have their quotes for PowerShell.
 
 ## Build
 
-fleam builds with Blood 0.0.21.
+fleam builds with Blood 0.0.22.
 
 ```console
 $ blood build fleam.main -o bin/fleam                      # Linux command

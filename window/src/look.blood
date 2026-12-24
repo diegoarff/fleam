@@ -1,6 +1,7 @@
 /// Colors, type, icons, and the small parts the window is made of.
 ///
-/// Red means one thing everywhere: this leaves the disk.
+/// An area of plain red means one thing everywhere: this leaves the disk. The Blood theme also prints with red: names, lines, dots, and the box behind a
+/// figure.
 namespace fleamwindow
 
 /// The colors that the window can have.
@@ -22,11 +23,13 @@ fn Colors.deed(k: Colors) -> (str, Icon) { match k { .Light => ("Light theme", .
 
 @derive(Copy)
 struct Look {
-    /// Whether the ground is dark, and whether the window looks printed: grays, screens of dots and lines, and one red.
+    /// Whether the ground is dark, and whether the window looks printed: grays and one red, in screens of dots and lines.
     dark: bool, print: bool
     canvas: ui.Color, panel: ui.Color, raised: ui.Color, line: ui.Color, ink: ui.Color, dim: ui.Color, faint: ui.Color
     /// What leaves, as an area, as text, and the text on that area.
     red: ui.Color, blood: ui.Color, on_red: ui.Color
+    /// The name of the app, and the line under the list that is open.
+    mark: ui.Color
     /// What grew, or wants a second look; and what is safe, or was gained.
     grew: ui.Color, good: ui.Color
     /// What is on the disk but not in here. No sort and no age is as cool.
@@ -51,7 +54,7 @@ fn look(colors: Colors) -> Look {
     match colors {
         .Light => Look {
             dark: false, print: false, canvas: hex(0xF5F2EDu32), panel: hex(0xFDFCF9u32), raised: hex(0xE9E6E0u32), line: hex(0xDAD7D1u32), ink: hex(0x1C1916u32), dim: hex(0x4F4A45u32), faint: hex(0x5F5954u32),
-            red: hex(0xC8232Bu32), blood: hex(0xBE222Au32), on_red: hex(0xFFFFFFu32), grew: hex(0x9A4D12u32), good: hex(0x1A6E3Du32), away: hex(0xB4BBC4u32), vein: hex(0x1C1916u32), lit: hex(0x1C1916u32),
+            red: hex(0xC8232Bu32), blood: hex(0xBE222Au32), on_red: hex(0xFFFFFFu32), mark: hex(0x1C1916u32), grew: hex(0x9A4D12u32), good: hex(0x1A6E3Du32), away: hex(0xB4BBC4u32), vein: hex(0x1C1916u32), lit: hex(0x1C1916u32),
             dots: [hex(0x3E84C8u32), hex(0x32965Eu32), hex(0xA27900u32), hex(0x866FC2u32), hex(0x0093A1u32), hex(0xAD619Eu32), hex(0x857F76u32), hex(0x6F8B22u32)],
             leaf: [hex(0xA6CDF7u32), hex(0xA4D7B5u32), hex(0xDFC693u32), hex(0xCCC0F4u32), hex(0x95D6DDu32), hex(0xE7B8DCu32), hex(0xCCC8C3u32), hex(0xC4D49Bu32)],
             frame: [hex(0xE5EEF7u32), hex(0xE5F0E8u32), hex(0xF2ECE1u32), hex(0xEDEBF7u32), hex(0xE2F0F1u32), hex(0xF4E9F1u32), hex(0xEDEDEBu32), hex(0xEDF0E3u32)],
@@ -59,7 +62,7 @@ fn look(colors: Colors) -> Look {
         },
         .Dark => Look {
             dark: true, print: false, canvas: hex(0x0E0C0Bu32), panel: hex(0x161412u32), raised: hex(0x252220u32), line: hex(0x2F2C2Au32), ink: hex(0xF1EEE7u32), dim: hex(0xB6B2ACu32), faint: hex(0x94908Au32),
-            red: hex(0xCB2A30u32), blood: hex(0xF97770u32), on_red: hex(0xFFFFFFu32), grew: hex(0xEE9138u32), good: hex(0x6CC48Au32), away: hex(0x4E596Au32), vein: hex(0xF1EEE7u32), lit: hex(0xF1EEE7u32),
+            red: hex(0xCB2A30u32), blood: hex(0xF97770u32), on_red: hex(0xFFFFFFu32), mark: hex(0xF1EEE7u32), grew: hex(0xEE9138u32), good: hex(0x6CC48Au32), away: hex(0x4E596Au32), vein: hex(0xF1EEE7u32), lit: hex(0xF1EEE7u32),
             dots: [hex(0x5DA3E9u32), hex(0x55B57Cu32), hex(0xC29733u32), hex(0xA48EE4u32), hex(0x1DB2C0u32), hex(0xCE7FBDu32), hex(0xA39E94u32), hex(0x8FAB48u32)],
             leaf: [hex(0x2D68A0u32), hex(0x227649u32), hex(0x7F5F03u32), hex(0x6A579Cu32), hex(0x01737Cu32), hex(0x894B7Du32), hex(0x68645Du32), hex(0x596E1Eu32)],
             frame: [hex(0x1A2530u32), hex(0x1A281Eu32), hex(0x2A2315u32), hex(0x25222Fu32), hex(0x162729u32), hex(0x2C1F29u32), hex(0x252422u32), hex(0x212617u32)],
@@ -68,9 +71,9 @@ fn look(colors: Colors) -> Look {
         // The red is the darkest on which near black text has a contrast of 4.5:1.
         .Blood => Look {
             dark: true, print: true, canvas: hex(0x0A0A0Au32), panel: hex(0x111111u32), raised: hex(0x222222u32), line: hex(0x303030u32), ink: hex(0xE6E6E6u32), dim: hex(0xA2A2A2u32), faint: hex(0x898989u32),
-            red: hex(0xF2384Fu32), blood: hex(0xFF4258u32), on_red: hex(0x0A0A0Au32), grew: hex(0xFFFFFFu32), good: hex(0xE6E6E6u32), away: hex(0x363636u32), vein: hex(0xE6E6E6u32), lit: hex(0xE6E6E6u32),
+            red: hex(0xF2384Fu32), blood: hex(0xFF4258u32), on_red: hex(0x0A0A0Au32), mark: hex(0xFF4258u32), grew: hex(0xFFFFFFu32), good: hex(0xE6E6E6u32), away: hex(0x363636u32), vein: hex(0xFF4258u32), lit: hex(0xE6E6E6u32),
             dots: [hex(0xE6E6E6u32), hex(0xB4B4B4u32), hex(0x8A8A8Au32), hex(0xCCCCCCu32), hex(0xD8D8D8u32), hex(0xA8A8A8u32), hex(0x747474u32), hex(0x969696u32)],
-            leaf: [hex(0x4C4C4Cu32), hex(0x1D1D1Du32), hex(0x2C2C2Cu32), hex(0x343434u32), hex(0x171717u32), hex(0x262626u32), hex(0x202020u32), hex(0x141414u32)],
+            leaf: [hex(0x4C4C4Cu32), hex(0x1D1D1Du32), hex(0x2B0A10u32), hex(0x2B0A10u32), hex(0x1D080Cu32), hex(0x262626u32), hex(0x202020u32), hex(0x141414u32)],
             frame: [hex(0x121212u32); 8],
             small: MONO[0], text: MONO[1], title: MONO[2], head: MONO[3], big: MONO[4], huge: MONO[5],
         },
@@ -494,7 +497,7 @@ fn in_lines(text: str, font: ui.Font, w: f32, most: u64) -> str {
     let lines = wrapped(text, font, w)
     // What follows the last line that is kept gives it something to cut.
     if lines.len() > most { lines[most - 1u64] = "${lines[most - 1u64]} ${lines[most]}"; lines.truncate(most) }
-    for i in 0..lines.len() { lines[i] = fit(lines[i], font, w, false) }
+    for l in mut lines { l = fit(l, font, w, false) }
     std.text.join(lines, " ")
 }
 

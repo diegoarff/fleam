@@ -24,8 +24,7 @@ pub fn copies(t: Tree, s: Sorted, top: u32, taken: Vec<u32>, full: bool) -> Vec<
         if t.file_size(f) < COPY_MIN || t.file_disk(f) < COPY_MIN || t.file_nlink(f) > 1u16 { continue }
         let d = t.file_dir(f)
         if !(s.sort(d) is .Files | .Projects) && s.sort(d) != s.sort(top) { continue }
-        let gone = false
-        for j in taken { if j != top && t.within(d, j) { gone = true; break } }
+        let gone = for j in taken { if j != top && t.within(d, j) { break true } } else { false }
         if !gone && !is_hidden(t, d, top) { all.push(f) }
     }
     all.sort_unstable_by(

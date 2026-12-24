@@ -1,7 +1,7 @@
 /// The `fleam` command.
 namespace fleam
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.1.1"
 
 @derive(cli.Command)
 priv struct Shared {
@@ -341,7 +341,7 @@ priv fn follow(got: Answer, move list: Vec<Junk>, path: str, home: str, store: s
 {
     let t = got.tree()
     let stay = hold_to(t, mut list, plan, path)
-    let Gone { rows, frees, .. } = reclaim(store, got, home, list, idle, [], .Some(plan.scanned), WORKERS)?
+    let Gone { rows, frees, .. } = reclaim(store, got, home, list, idle, [], .Some(plan.scanned), WORKERS)
     let gone: Map<u64, bool> = Map.new()
     for i in 0..list.len() {
         if rows[i].state == .Deleted || rows[i].state == .Gone { gone.insert(fnv(t.path(list[i].dir).view_of()), true) }
@@ -361,12 +361,12 @@ priv fn propose(got: Answer, list: Vec<Junk>, path: str, home: str, store: str, 
     let t = got.tree()
     let (paths, seals): (Vec<u64>, Vec<u64>) = ([], [])
     for j in list { paths.push(fnv(t.path(j.dir).view_of())); seals.push(seal(t, j.dir)) }
-    let Gone { rows, frees, .. } = reclaim(store, got, home, list, idle, [], .None, WORKERS)?
+    let Gone { rows, frees, .. } = reclaim(store, got, home, list, idle, [], .None, WORKERS)
     let plan = Planned { id: plan_id(rows, paths, seals), made: std.sys.Clock.wall().ns.to_u64(), scanned: t.scanned(), rows: rows.clone(), paths, seals }
     let (trouble, full) = keep_plan(store, path, kinds, idle, plan, t.dev())
     // On a full disk no plan can be saved, and this is what makes room.
     if full && yes && only is .None {
-        let Gone { rows, frees, .. } = reclaim(store, got, home, list, idle, [], .Some(plan.scanned), WORKERS)?
+        let Gone { rows, frees, .. } = reclaim(store, got, home, list, idle, [], .Some(plan.scanned), WORKERS)
         return Cleaned { origin: move from, done: true, plan: .None, idle_days: idle, frees, next: .None, rows }
     }
     let next = if !is_ready(plan) {

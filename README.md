@@ -1,4 +1,4 @@
-![fleam: see what fills your disk, and free it](docs/banner.png)
+![fleam: see what fills your disk, and free it](docs/banner.jpg)
 
 fleam is a free disk analyzer and cleaner for Windows and Linux, with no installer. Use `fleam-window` as a desktop app, or `fleam` from the command line.
 
@@ -62,7 +62,7 @@ fleam skips any folder that a program uses, that holds git-tracked files, or tha
 
 ## Build
 
-Build from source with [Blood](https://blood-lang.org) 0.0.21. See the [manual](docs/manual.md#build) for `fleam-window` dependencies and building for Windows on Linux.
+Build from source with [Blood](https://blood-lang.org) 0.0.22. See the [manual](docs/manual.md#build) for `fleam-window` dependencies and building for Windows on Linux.
 
 ```console
 $ blood build fleam.main -o bin/fleam

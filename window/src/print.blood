@@ -6,11 +6,14 @@ namespace fleamwindow
 priv const SCREENS: u64 = 7u64
 priv const SIDE: u64 = 480u64
 
+/// The ink of screen `i`: red for games, containers and apps, and white for the rest.
+fn screen_ink(i: u64) -> (u32, u8) { if i == 0u64 || i == 3u64 || i == 4u64 { (0xDC1F3Au32, 190u8) } else { (0xFFFFFFu32, 40u8) } }
+
 /// The pictures of the screens, and how many of their pixels are in a point.
 @derive(Copy)
 struct Screens { images: [ui.ImageId; 7] = [ui.ImageId.none(); 7], scale: f32 = 0.0 }
 
-/// Whether the pixel at `x`, `y` of screen `i` is light.
+/// Whether the pixel at `x`, `y` of screen `i` has ink.
 priv fn lit(i: u64, x: u64, y: u64) -> bool {
     match i {
         // Dots, each row half a step further.
@@ -30,8 +33,10 @@ fn Screens.make(mut a: Screens, scale: f32, mut w: ui.Window) -> bool needs { ui
     a.scale = scale
     let step = std.num.max(scale.round().to_u64(), 1u64)
     for i in 0..SCREENS {
-        let pixels: Vec<u8> = Vec.filled(SIDE * SIDE * 4u64, 255u8)
-        for y in 0..SIDE { for x in 0..SIDE { pixels[(y * SIDE + x) * 4u64 + 3u64] = if lit(i, x / step, y / step) { 40u8 } else { 0u8 } } }
+        let ink = screen_ink(i)
+        let dot = [(ink.0 >> 16u32).to_u8(), (ink.0 >> 8u32 & 0xFFu32).to_u8(), (ink.0 & 0xFFu32).to_u8(), ink.1]
+        let pixels: Vec<u8> = Vec.filled(SIDE * SIDE * 4u64, 0u8)
+        for y in 0..SIDE { for x in 0..SIDE { if lit(i, x / step, y / step) { for k in 0..4u64 { pixels[(y * SIDE + x) * 4u64 + k] = dot[k] } } } }
         a.images[i] = w.replace_image(a.images[i], pixels, SIDE, SIDE)
     }
     true
@@ -71,7 +76,7 @@ priv const WORN: [f32; 11] = [0.2, 0.5, 0.1, 0.0, 0.3, 0.7, 0.4, 0.1, 0.6, 0.3, 
 
 /// A box as a stamp leaves it, with edges that are not quite straight. Those of a line are nearly so.
 fn stamp(at: ui.Rect, color: ui.Color, mut v: ui.View<Msg>) {
-    let worn = std.num.min(at.h / 40.0, 0.6)
+    let worn = std.num.min(at.h / 20.0, 1.5)
     let (x, i): (f32, u64) = (0.0, 0u64)
     while x < at.w {
         let w = std.num.min(3.0 + (i * 5u64 % 7u64).to_f32() * 1.5, at.w - x)
@@ -82,10 +87,17 @@ fn stamp(at: ui.Rect, color: ui.Color, mut v: ui.View<Msg>) {
     }
 }
 
-/// `amount` as what leaves: red, and in the printed theme black on a red box, which is there as far as `come` from 0 to 1.
+/// `amount` as what leaves: red, and in the printed theme in a box.
 fn leaves(c: Look, key: str, amount: str, font: ui.Font, come: f32, mut v: ui.View<Msg>) {
-    if !c.print { v.text(key, amount, v.style(ink(font, c.blood))); return }
-    let (w, h) = (wide(amount, font) + 12.0, std.f32.round(font.effective_pt() * 1.4))
+    if c.print { boxed(c, key, amount, font, come, mut v) } else { v.text(key, amount, v.style(ink(font, c.blood))) }
+}
+
+/// How much wider than its words a red box is.
+const BOXED: f32 = 12.0
+
+/// `amount` in black on a red box, which is there as far as `come` from 0 to 1.
+fn boxed(c: Look, key: str, amount: str, font: ui.Font, come: f32, mut v: ui.View<Msg>) {
+    let (w, h) = (wide(amount, font) + BOXED, std.f32.round(font.effective_pt() * 1.4))
     v.row(key, ui.Box { w: px(w), h: px(h), align: .Center, justify: .Center }) { mut v =>
         stamp(ui.Rect.new(0.0, 0.0, w * come, h), c.red, mut v)
         v.text("amount", amount, v.style(ink(font, c.on_red)))

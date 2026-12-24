@@ -336,7 +336,7 @@ priv fn Tower.update(mut m: Tower, s: State, c: Look, t: fleam.Tree, base: Sheet
     }
     if m.dressed != s.rev {
         m.dressed = s.rev
-        for k in 0..m.floors.len() { m.floors[k].sheet.dress(s, c, t) }
+        for f in mut m.floors { f.sheet.dress(s, c, t) }
     }
 }
 
@@ -397,7 +397,8 @@ priv fn Floor.screens(f: Floor, s: State, c: Look, t: fleam.Tree, e: Eye, st: St
         if tile.goes || tile.depth > 1u32 || (tile.open && tile.depth == 0u32) { continue }
         let .Some(screen) = screen_of(tile.kind) else { continue }
         let a = Area { x: tile.at.x + 2.0, y: tile.at.y + 3.0, w: tile.at.w - 4.0, h: tile.at.h - 6.0 }
-        let ink = clear_on(ground(s, c, t, tile)).with_alpha((if tile.hushed { 0.07 } else { 0.18 }) * st.solid * std.num.clamp(p, 0.0, 1.0))
+        let (rgb, much) = screen_ink(screen)
+        let ink = ui.Color.from_rgb(rgb, much.to_f32() / 255.0 * (if tile.hushed { 0.4 } else { 1.0 }) * st.solid * std.num.clamp(p, 0.0, 1.0))
         let line = ui.canvas.StrokeStyle { width: 1.0, ink }
         if screen == 4u64 {
             for k in 1..std.f32.ceil(a.w / dx).to_u64() { let x = a.x + k.to_f32() * dx; lines.push((e.on(st, x, a.y), e.on(st, x, a.y + a.h), line)) }

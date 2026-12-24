@@ -208,12 +208,10 @@ pub fn types(t: Tree, top: u32) -> Vec<Type> {
     for f in from..to { if t.file_nlink(f) > 1u16 { names.insert(t.file_ino(f), (names.get(t.file_ino(f)) ?? 0u64) + 1u64) } }
     for f in from..to {
         let ext = ext_of(t.file_name(f))
-        let i = if at.contains(ext) {
-            at.get(ext) ?? 0u64
-        } else {
-            at.insert(ext.clone(), out.len())
+        let i = at.get(ext) ?? out.len()
+        if i == out.len() {
+            at.insert(ext.clone(), i)
             out.push(Type { ext, files: 0u64, disk: 0u64 })
-            out.len() - 1u64
         }
         out[i].files += 1u64
         // Each name under `top` of a file with several has its share.
