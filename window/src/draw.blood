@@ -218,12 +218,10 @@ priv fn keys(s: State, mut v: ui.View<Msg>) {
     if s.stage is .Choose {
         v.key(ui.KeyIn.F { n: 10u8 }, ui.Mods { shift: true }, Msg.Ask { about: over_row(s, v.vp(), s.about() ?? fleam.Hit.Dir { dir: s.dir }) })
     }
-    if !typing || s.rows.focus { v.key(ui.KeyIn.Space, plain, Msg.Mark) }
+    if !typing { v.key(ui.KeyIn.Space, plain, Msg.Mark) }
     if typing {
         // The other keys write.
         v.key(ui.KeyIn.Enter, plain, Msg.Open)
-        // Once the arrows are in the list, it is no longer about the words in the field.
-        if s.rows.focus { v.key(ui.KeyIn.Char { ch: 'a' }, ctrl, Msg.All) }
         if s.rows.lines.len() > 0u64 { v.key(ui.KeyIn.Tab, plain, Msg.Results) }
         return
     }
@@ -436,6 +434,12 @@ priv fn search_box(s: State, c: Look, w: f32, mut v: ui.View<Msg>) {
                 }),
             }
             v.field("find", "Search", s.search.text, spec, |move text| Msg.Query { text })
+            // Once the arrows are in the list, these keys are no longer about the words in the field.
+            if s.rows.focus {
+                v.on_key(ui.KeyIn.Space, ui.Mods {}, Msg.Mark)
+                v.on_key(ui.KeyIn.Char { ch: 'a' }, ui.Mods { cmd: true }, Msg.All)
+                v.on_key(ui.KeyIn.Char { ch: 'z' }, ui.Mods { cmd: true }, Msg.Undo)
+            }
             v.row("close", ui.Box {
                 style: v.style(ui.Style { hover_bg: .Some(c.raised), radius: c.corner(5.0), focus_for: v.scope_id().child("close") }),
                 w: px(22.0),

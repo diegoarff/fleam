@@ -262,7 +262,7 @@ The commands that `fleam.exe` prints have their quotes for PowerShell.
 
 ## Build
 
-fleam builds with Blood 0.0.22.
+fleam builds with Blood 0.0.23.
 
 ```console
 $ blood build fleam.main -o bin/fleam                      # Linux command
@@ -271,7 +271,7 @@ $ blood build fleam.main --target x86_64-unknown-linux-musl -o bin/fleam-linux-x
 $ tools/windows/build.sh                                   # both Windows programs, from Linux
 ```
 
-The static Linux build runs on any distribution. To make it, set `BLOOD_MUSL_SYSROOT` to a directory with musl's headers and libraries. The Linux window needs wgpu-native, FreeType, HarfBuzz and the X11 and Wayland client libraries. When the linker finds only `libwgpu_native.a`, wgpu-native becomes a part of the program, as in the releases. `tools/windows/build.sh` lists what it needs. The Windows programs link only to libraries that come with Windows 10 and 11. Blood compiles x86-64 programs for processors with AVX2, which Intel has sold since 2013.
+The releases are built with `--lto thin`. That needs LLD, takes about a minute longer and makes repeat questions about 10% faster. The static Linux build runs on any distribution. To make it, set `BLOOD_MUSL_SYSROOT` to a directory with musl's headers and libraries. The Linux window needs wgpu-native, FreeType, HarfBuzz and the X11 and Wayland client libraries. When the linker finds only `libwgpu_native.a`, wgpu-native becomes a part of the program, as in the releases. `tools/windows/build.sh` lists what it needs. The Windows programs link only to libraries that come with Windows 10 and 11. Blood compiles x86-64 programs for processors with AVX2, which Intel has sold since 2013.
 
 `pkg/` holds Blood's own `ui`, `image`, `abi` and `verify` packages under Blood's MIT license. `ui` has these changes:
 
