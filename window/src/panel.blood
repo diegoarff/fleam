@@ -1274,6 +1274,7 @@ fn title(kind: str) -> str {
         "python-env" => "Python environments",
         "python-cache" => "Python caches",
         "zig-build" => "Zig build output",
+        "blood-build" => "Blood build output",
         "jvm-build" => "Java build output",
         "cmake-build" => "CMake build output",
         "dart-build" => "Dart build output",
