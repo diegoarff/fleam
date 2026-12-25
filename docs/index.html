@@ -1,0 +1,513 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>fleam: free disk analyzer and cleaner for Windows and Linux</title>
+<meta name="description" content="See what fills your disk, and free it. fleam draws your disk as a map, finds caches, old files and duplicates, and deletes only what you confirm. Free, open source, one file.">
+<link rel="canonical" href="https://diegoarff.github.io/fleam/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="fleam">
+<meta property="og:title" content="fleam: see what fills your disk, and free it">
+<meta property="og:description" content="A free disk analyzer and cleaner for Windows and Linux. One file, no installer.">
+<meta property="og:url" content="https://diegoarff.github.io/fleam/">
+<meta property="og:image" content="https://diegoarff.github.io/fleam/site/share.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The word fleam beside a map of a disk made of blocks, with a bite out of the red one">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" type="image/svg+xml" href="site/mark.svg">
+<link rel="preload" href="site/semibold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="site/regular.woff2" as="font" type="font/woff2" crossorigin>
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"fleam","url":"https://diegoarff.github.io/fleam/","description":"A free disk analyzer and cleaner for Windows and Linux. It draws a disk as a map, finds what can go, and deletes only what you confirm.","applicationCategory":"UtilitiesApplication","operatingSystem":"Windows 10, Windows 11, Linux","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"license":"https://opensource.org/license/mit","downloadUrl":"https://github.com/diegoarff/fleam/releases/latest","sameAs":"https://github.com/diegoarff/fleam","image":"https://diegoarff.github.io/fleam/site/share.jpg"}
+</script>
+<script>try{var t=localStorage.theme;if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<style>
+@font-face{font-family:S;src:url(site/regular.woff2)format("woff2");font-display:swap}
+@font-face{font-family:S;font-weight:600;src:url(site/semibold.woff2)format("woff2");font-display:swap}
+@font-face{font-family:M;src:url(site/mono.woff2)format("woff2");font-display:swap}
+@font-face{font-family:F;src:local("Arial");size-adjust:101%;ascent-override:101%;descent-override:27%}
+@property --b{syntax:"<length>";inherits:false;initial-value:0px}
+:root{color-scheme:light;--canvas:#f5f2ed;--panel:#fdfcf9;--raised:#e9e6e0;--line:#dad7d1;--ink:#1c1916;--dim:#4f4a45;--red:#c8232b;--on:#fff;--blood:#be222a;--good:#1a6e3d;--away:#b4bbc4;--tile:#1c1916;
+--f:#a6cdf7;--p:#a4d7b5;--g:#ccc0f4;--m:#95d6dd;--a:#e7b8dc;--f0:#e5eef7;--p0:#e5f0e8;--g0:#edebf7;--m0:#e2f0f1;--a0:#f4e9f1;
+--n0:#d5d0c8;--n1:#b9ad99;--n2:#8f7f66;--n3:#5d4f3b;--x2:#1c1916;--x3:#f5f2ed;--r:6px;--text:S,F,sans-serif}
+@media(prefers-color-scheme:dark){:root:not([data-theme]){color-scheme:dark;--canvas:#0e0c0b;--panel:#161412;--raised:#252220;--line:#2f2c2a;--ink:#f1eee7;--dim:#b6b2ac;--red:#cb2a30;--blood:#f97770;--good:#6cc48a;--away:#4e596a;--tile:#f1eee7;
+--f:#2d68a0;--p:#227649;--g:#6a579c;--m:#01737c;--a:#894b7d;--f0:#1a2530;--p0:#1a281e;--g0:#25222f;--m0:#162729;--a0:#2c1f29;--n0:#35302b;--n1:#5c5244;--n2:#95866d;--n3:#f0e8da;--x2:#0e0c0b;--x3:#0e0c0b}}
+[data-theme=dark]{color-scheme:dark;--canvas:#0e0c0b;--panel:#161412;--raised:#252220;--line:#2f2c2a;--ink:#f1eee7;--dim:#b6b2ac;--red:#cb2a30;--blood:#f97770;--good:#6cc48a;--away:#4e596a;--tile:#f1eee7;
+--f:#2d68a0;--p:#227649;--g:#6a579c;--m:#01737c;--a:#894b7d;--f0:#1a2530;--p0:#1a281e;--g0:#25222f;--m0:#162729;--a0:#2c1f29;--n0:#35302b;--n1:#5c5244;--n2:#95866d;--n3:#f0e8da;--x2:#0e0c0b;--x3:#0e0c0b}
+[data-theme=blood]{color-scheme:dark;--canvas:#0a0a0a;--panel:#111;--raised:#222;--line:#303030;--ink:#e6e6e6;--dim:#a2a2a2;--red:#f2384f;--on:#0a0a0a;--blood:#ff4258;--good:#e6e6e6;--away:#363636;--tile:#e6e6e6;
+--f:#4c4c4c;--p:#1d1d1d;--g:#2b0a10;--m:#1d080c;--a:#262626;--f0:#121212;--p0:#121212;--g0:#121212;--m0:#121212;--a0:#121212;--n0:#1d1d1d;--n1:#3a3a3a;--n2:#747474;--n3:#e6e6e6;--x2:#0a0a0a;--x3:#0a0a0a;--r:0px;--text:M,monospace}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--canvas);color:var(--ink);font:18px/1.55 var(--text);-webkit-font-smoothing:antialiased;overflow-x:hidden}
+[data-theme=blood] body{font-size:16px}
+a{color:inherit;text-underline-offset:.2em;text-decoration-thickness:1px}
+a:hover{text-decoration-thickness:2px}
+:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+h1,h2{font-weight:600;letter-spacing:-.025em;line-height:1.04;margin:0;text-wrap:balance}
+h1{font-size:clamp(2.7rem,5vw,5.1rem);max-width:7.3em}
+h2{font-size:clamp(2.1rem,4.2vw,3.9rem)}
+h3{font-size:1.2rem;line-height:1.3;margin:0}
+[data-theme=blood] :is(h1,h2){letter-spacing:-.06em}
+p{margin:0;max-width:38em}
+code,pre,kbd,.mono{font-family:M,monospace;font-size:.92em}
+button,input{font:inherit;color:inherit}
+.wrap{width:min(100% - 48px,1400px);margin-inline:auto}
+.dim{color:var(--dim)}
+.btn{display:inline-block;background:var(--ink);color:var(--canvas);border:0;border-radius:var(--r);padding:.72em 1.25em;font-weight:600;text-decoration:none;cursor:pointer}
+.btn:hover{opacity:.88}
+.btn.red{background:var(--red);color:var(--on)}
+.btn.quiet{background:var(--raised);color:var(--ink)}
+section{padding-block:clamp(56px,6.5vw,96px)}
+
+header{display:flex;align-items:center;gap:28px;height:64px;padding-inline:24px;font-size:16px}
+header a{text-decoration:none}header a:hover{text-decoration:underline}
+.name{display:flex;align-items:center;gap:10px;font-weight:600;font-size:20px;margin-right:auto}
+.name svg{width:22px;height:22px}
+
+/* The opening is the disk. Its map takes less room as things go, and the free space grows. */
+.disk{padding:0 24px 28px;min-height:calc(100svh - 64px);display:grid;grid-template-rows:auto 1fr;gap:14px}
+.bar{display:flex;gap:2px;height:14px;border-radius:var(--r);overflow:hidden;background:var(--raised)}
+.bar i{flex:var(--w) 0 0;background:var(--c);transition:flex-grow .6s cubic-bezier(.2,.8,.2,1)}
+.open{display:flex;gap:32px;min-height:0}
+.free{flex:1 1 0;min-width:0;display:flex;flex-direction:column;justify-content:space-between;gap:36px;padding-block:clamp(20px,5vh,64px) 0}
+.free p{margin-top:24px;max-width:27em;color:var(--dim)}
+.act{display:flex;flex-wrap:wrap;gap:14px 24px;align-items:center;margin-top:32px}
+.left b{display:block;font-size:clamp(2.2rem,3.6vw,3.4rem);letter-spacing:-.03em;line-height:1.1}
+.left{color:var(--dim)}.left b{color:var(--ink)}.left.more b{color:var(--good)}
+.side{flex:0 0 auto;width:calc((100vw - 48px)*.6*var(--u,1));min-width:0;display:flex;flex-direction:column;gap:12px;transition:width .6s cubic-bezier(.2,.8,.2,1)}
+.side .map{flex:1;min-height:420px}
+.say{display:flex;gap:12px 20px;align-items:center;justify-content:space-between;min-height:46px;font-size:16px}
+.say p{color:var(--dim)}.say div{display:flex;gap:10px;flex:none}.say .btn{padding:.6em 1em}
+
+.map{position:relative;overflow:hidden;contain:strict;border-radius:var(--r)}
+.t{position:absolute;overflow:hidden;display:flex;flex-direction:column;align-items:stretch;justify-content:start;border:0;padding:4px 7px;border-radius:min(4px,var(--r));background:var(--c);color:var(--tile);text-align:left;font-size:13px;line-height:1.35;white-space:nowrap;cursor:pointer;
+transition:left .45s cubic-bezier(.2,.8,.2,1),top .45s cubic-bezier(.2,.8,.2,1),width .45s cubic-bezier(.2,.8,.2,1),height .45s cubic-bezier(.2,.8,.2,1),background-color .4s,opacity .3s}
+.t span{overflow:hidden;text-overflow:ellipsis}.t span+span{opacity:.92;font-size:12px}
+.t.in{cursor:default;font-weight:600;flex-direction:row;justify-content:space-between;gap:8px;padding:1px 6px;align-items:start}.t.in span+span{font-weight:400;font-size:12px;line-height:18px;flex:none}
+.t.tiny{padding:0;font-size:0}
+button.t:hover{box-shadow:inset 0 0 0 2px var(--ink)}
+.t:focus-visible{outline-offset:-3px;z-index:2}
+.t.safe{--b:7px;background:var(--red);color:var(--on)}
+.t.safe,.t.go{-webkit-mask:radial-gradient(circle at 100% 0,#0000 calc(var(--b)*.98),#000 var(--b)),radial-gradient(circle at calc(100% - var(--b)*.9) 0,#0000 calc(var(--b)*.48),#000 calc(var(--b)*.5)),radial-gradient(circle at 100% calc(var(--b)*.9),#0000 calc(var(--b)*.48),#000 calc(var(--b)*.5)),radial-gradient(circle at calc(100% - var(--b)*.64) calc(var(--b)*.64),#0000 calc(var(--b)*.48),#000 calc(var(--b)*.5));
+-webkit-mask-composite:source-in;mask-composite:intersect}
+.t.go{--b:calc(var(--d)*1.1);transition:--b .4s cubic-bezier(.5,0,.8,.6);pointer-events:none}
+.t.off{opacity:.16}
+.crumb{position:absolute;width:7px;height:7px;background:var(--red);border-radius:1px;pointer-events:none}
+
+.film a{display:block;position:relative;margin-top:clamp(28px,4vw,56px)}
+.film :is(img,video){display:block;width:100%;height:auto;aspect-ratio:16/9;border-radius:calc(var(--r)*2);background:#0e0c0b}
+.film a .btn{position:absolute;right:32px;bottom:32px}
+.film small,.note{display:block;margin-top:16px;color:var(--dim);font-size:15px;max-width:60em}
+
+.goes{display:grid;grid-template-columns:7fr 5fr;gap:clamp(32px,4vw,56px) clamp(40px,7vw,120px);align-items:start}
+.goes h2{grid-column:1/-1;max-width:14em}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:.7em 1em .7em 0;border-top:1px solid var(--line);vertical-align:top;font-weight:400}
+thead :is(th,td){border:0;color:var(--dim);padding-top:0}
+.back{background:var(--panel);border-radius:calc(var(--r)*2);padding:28px;box-shadow:0 0 0 1px var(--line)}
+.back p{margin-top:10px;color:var(--dim)}
+.keys{display:flex;gap:10px;margin:26px 0 0}
+kbd{display:inline-block;background:var(--raised);border-radius:var(--r);padding:.3em .7em;box-shadow:0 3px 0 var(--line)}
+.keys kbd{font:600 1.5rem/1.3 var(--text);background:var(--ink);color:var(--canvas)}
+
+.top{display:flex;flex-wrap:wrap;gap:24px 60px;justify-content:space-between;align-items:end}
+.top p{margin-top:18px;color:var(--dim)}
+.pick{display:flex;gap:4px;background:var(--raised);padding:4px;border-radius:calc(var(--r) + 3px);flex:none}
+.pick button{background:none;border:0;border-radius:var(--r);padding:.45em 1em;cursor:pointer}
+.pick [aria-pressed=true]{background:var(--ink);color:var(--canvas)}
+.views{overflow-x:clip}.views .stage{height:min(72vh,680px);margin-top:36px;position:relative}
+.views .map{height:100%}
+.key{display:flex;flex-wrap:wrap;gap:6px 22px;margin:16px 0 0;padding:0;list-style:none;font-size:15px;color:var(--dim)}
+.key i{display:inline-block;width:11px;height:11px;border-radius:min(2px,var(--r));background:var(--c);margin-right:7px}
+.layers{position:absolute;inset:0;perspective:1800px;cursor:grab;touch-action:pan-y;display:grid;place-items:center}
+.layers:active{cursor:grabbing}
+.turn{position:relative;width:min(62%,760px);height:58%;transform-style:preserve-3d;transform:translateY(17%) rotateX(calc(60deg + var(--x,0deg))) rotateZ(calc(-32deg + var(--z,0deg)))}
+.turn .map{position:absolute;inset:0;height:auto;contain:none;overflow:visible;transform:translateZ(calc(var(--i)*min(17vh,150px)));background:var(--canvas);box-shadow:0 0 0 2px var(--line);animation:rise .9s cubic-bezier(.2,.8,.2,1) backwards}
+.turn .t{cursor:inherit;font-size:17px;padding:7px 11px}.turn .t span+span{font-size:15px}.turn .on{box-shadow:inset 0 0 0 3px var(--ink)}
+@keyframes rise{from{transform:none;opacity:0}}
+[hidden]{display:none!important}
+
+.big{list-style:none;margin:clamp(36px,5vw,72px) 0 0;padding:0}
+.big li{display:grid;grid-template-columns:clamp(150px,17vw,240px) minmax(0,1fr);gap:0 28px;align-items:baseline;padding-block:20px;border-top:1px solid var(--line)}
+.big b{font-size:clamp(1.7rem,3.2vw,2.9rem);letter-spacing:-.03em;line-height:1.1;white-space:nowrap;grid-row:span 2}
+.big h3{font-size:clamp(1.25rem,2vw,1.7rem)}
+.big p{color:var(--dim)}
+.big i{grid-column:1/-1;height:6px;margin-top:16px;background:var(--c);width:calc(var(--w)*1%);border-radius:var(--r)}
+
+.look picture{display:block;margin-top:40px}
+.look img{display:block;width:100%;height:auto;border-radius:calc(var(--r)*2);box-shadow:0 0 0 1px var(--line)}
+
+.find{display:grid;grid-template-columns:5fr 7fr;gap:clamp(40px,7vw,120px)}
+.find p{margin-top:22px;color:var(--dim)}
+.field{display:flex;align-items:center;gap:12px;background:var(--panel);box-shadow:0 0 0 1px var(--line);border-radius:calc(var(--r)*1.5);padding:0 18px}
+.field:focus-within{box-shadow:0 0 0 2px var(--ink)}
+.field svg{flex:none;width:20px;height:20px;fill:none;stroke:var(--dim);stroke-width:1.6;stroke-linecap:round}
+.field input{flex:1;min-width:0;border:0;background:none;padding:16px 0;font-size:1.15rem;outline:0}
+.try{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.try button{background:var(--raised);border:0;border-radius:var(--r);padding:.35em .8em;cursor:pointer;font:15px/1.5 M,monospace}
+.try button:hover{box-shadow:inset 0 0 0 1px var(--dim)}
+.sum{margin-top:26px!important}
+.hits{list-style:none;margin:10px 0 0;padding:0;height:282px;overflow:auto;font-size:16px}
+.hits li{display:grid;grid-template-columns:12px minmax(0,1fr) auto;gap:0 12px;align-items:center;padding:9px 0;border-top:1px solid var(--line)}
+.hits i{width:11px;height:11px;border-radius:min(2px,var(--r));background:var(--c)}
+.hits span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.hits small{grid-column:2;color:var(--dim);font-size:14px}
+
+.shell{display:grid;grid-template-columns:7fr 5fr;gap:clamp(32px,5vw,80px);align-items:center}
+.shell h2{grid-column:1/-1}
+pre{margin:0;background:#161412;color:#f1eee7;border-radius:calc(var(--r)*2);padding:26px 28px;overflow-x:auto;line-height:1.6;font-size:15px;box-shadow:0 0 0 1px var(--line)}
+pre s{color:#94908a;text-decoration:none}pre b{color:#6cc48a;font-weight:400}
+dl{margin:0;font-size:17px}dt{margin-top:16px}dt:first-child{margin-top:0}dd{margin:2px 0 0;color:var(--dim)}
+
+.fast{background:var(--panel);box-shadow:0 0 0 1px var(--line)}
+.fast .num{font-size:clamp(5rem,17vw,16rem);line-height:.9;font-weight:600;letter-spacing:-.05em;font-variant-numeric:tabular-nums;margin-left:-.04em}
+.fast .row{display:flex;flex-wrap:wrap;gap:24px 48px;justify-content:space-between;align-items:end}
+.fast h2{max-width:11em}
+.field2{--q:20px;height:calc(var(--q)*12);margin-top:44px;position:relative;-webkit-mask:linear-gradient(90deg,#000 84%,#0000 0) 0 0/var(--q) var(--q),linear-gradient(#000 84%,#0000 0) 0 0/var(--q) var(--q);-webkit-mask-composite:source-in;mask-composite:intersect;background:var(--raised)}
+.field2 i{position:absolute;inset:0;background:linear-gradient(90deg,var(--g) 45%,var(--f) 0 68%,var(--a) 0 80%,var(--m) 0 91%,var(--p) 0);transform-origin:0 0}
+.fast table{margin-top:48px;max-width:760px}
+.fast td{font-variant-numeric:tabular-nums}
+
+.safe-list{columns:2;column-gap:clamp(40px,7vw,120px);list-style:none;margin:clamp(32px,5vw,64px) 0 0;padding:0}
+.safe-list li{break-inside:avoid;padding:20px 0;border-top:1px solid var(--line)}
+.safe-list p{color:var(--dim);margin-top:4px}
+
+.files{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin:clamp(32px,5vw,64px) 0 0}
+.files a{grid-column:span 2;display:flex;flex-direction:column;justify-content:space-between;gap:44px;background:var(--c);color:var(--tile);border-radius:var(--r);padding:20px;text-decoration:none;min-height:170px}
+.files a.main{grid-column:span 3;min-height:250px}
+.files a:hover{box-shadow:inset 0 0 0 2px var(--ink)}
+.files strong{display:block;font-size:clamp(1.15rem,1.9vw,1.7rem);line-height:1.2;overflow-wrap:anywhere}
+.files .main strong{font-size:clamp(1.4rem,2.9vw,2.6rem)}
+.need{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px clamp(40px,7vw,120px);margin-top:36px;color:var(--dim)}
+
+footer{border-top:1px solid var(--line);padding-block:48px;font-size:16px}
+footer .foot{display:grid;grid-template-columns:7fr 5fr;gap:clamp(40px,7vw,120px)}
+footer nav{display:flex;flex-wrap:wrap;gap:8px 28px}
+footer p{color:var(--dim);margin-top:18px;font-size:15px}
+.self .map{height:130px;margin-top:12px}.self p{margin:0}
+.self .t{cursor:default}
+
+@media(max-width:900px){
+.wrap{width:calc(100% - 32px)}header{padding-inline:16px;gap:18px}.hide{display:none}
+.disk{padding-inline:16px}.left{display:flex;gap:10px;align-items:baseline}.left b{font-size:1.5rem}.open{flex-direction:column;gap:28px}.free{padding-top:20px;gap:26px;flex:none}
+.side{width:100%}.side .map{flex:none;height:calc(max(56vh,420px)*var(--u,1));min-height:0;transition:height .6s cubic-bezier(.2,.8,.2,1)}
+.say{flex-direction:column;align-items:stretch;min-height:108px;justify-content:start}.say div .btn{flex:1}
+.goes,.find,.shell,footer .foot{grid-template-columns:minmax(0,1fr)}
+.safe-list{columns:1}.need{grid-template-columns:1fr}
+.files a,.files a.main{grid-column:1/-1;min-height:120px;gap:24px}
+.big li{grid-template-columns:minmax(0,1fr)}.big b{grid-row:auto;margin-bottom:6px}
+.film a .btn{right:14px;bottom:14px}pre{padding:18px;font-size:13px}.field2{--q:14px}
+.views .stage{height:460px}.turn{width:74%;height:46%}.pick button{padding-inline:.8em}
+th,td{padding-right:.7em}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<header>
+  <a class="name" href="#top" aria-label="fleam"><svg viewBox="0 0 100 100" aria-hidden="true"><mask id="k"><rect width="100" height="100" rx="12" fill="#fff"/><circle cx="100" cy="0" r="40.3"/><circle cx="64.2" cy="0" r="20.2"/><circle cx="74.7" cy="25.3" r="20.2"/><circle cx="100" cy="35.8" r="20.2"/></mask><rect width="100" height="100" fill="var(--red)" mask="url(#k)"/></svg>fleam</a>
+  <a class="hide" href="#film">Film</a>
+  <a class="hide" href="https://github.com/diegoarff/fleam/blob/main/docs/manual.md">Manual</a>
+  <a href="https://github.com/diegoarff/fleam">Source code</a>
+  <a href="#download">Download</a>
+</header>
+
+<main id="top">
+<div class="disk">
+  <div class="bar" id="bar" aria-hidden="true"></div>
+  <div class="open">
+    <div class="free">
+      <div>
+        <h1>See what fills your disk, and free it</h1>
+        <p>fleam is a free app for Windows and Linux. It draws your disk as a map, finds what can go, and deletes only what you confirm.</p>
+        <div class="act"><a class="btn" id="get" href="#download">Download fleam</a><a href="#film">Watch the film</a></div>
+      </div>
+      <p class="left" id="left"><b>2.1 GB</b>free on this 60 GB disk</p>
+    </div>
+    <div class="side" id="side">
+      <div class="map" id="hero" role="group" aria-label="Map of a made-up home folder. Each button is a file or a folder."></div>
+      <div class="say"><p id="say" aria-live="polite">Try it on this made-up disk. Red is safe to delete.</p><div><button class="btn quiet" id="undo" hidden>Put it back</button><button class="btn red" id="eat">Free 2.6 GB</button></div></div>
+    </div>
+  </div>
+</div>
+
+<section class="film" id="film">
+  <div class="wrap">
+    <h2>The whole app in 75 seconds</h2>
+    <a id="play" href="fleam.mp4"><picture><source srcset="site/film.avif" type="image/avif"><img src="site/film.jpg" width="1600" height="900" loading="lazy" decoding="async" alt="The word fleam in front of a disk made of blocks, with a bite out of the red one"></picture><span class="btn">Play the film</span></a>
+    <small>With sound. Music: “The Narrative Changes” by <a style="display:inline" href="https://freemusicarchive.org/music/Revolution_Void/">Revolution Void</a>, <a style="display:inline" href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>. Shortened, with sound effects added.</small>
+  </div>
+</section>
+
+<section>
+  <div class="wrap goes">
+    <h2>Caches are deleted. Your own files go to the trash.</h2>
+    <table>
+      <thead><tr><th scope="col">What fleam deletes</th><th scope="col">What brings it back</th></tr></thead>
+      <tbody>
+        <tr><td><code>node_modules</code></td><td>npm, pnpm, yarn or bun</td></tr>
+        <tr><td><code>target</code> of a Rust project</td><td><code>cargo build</code></td></tr>
+        <tr><td><code>.venv</code></td><td><code>uv sync</code>, or the install of the project</td></tr>
+        <tr><td><code>.next</code> and other web builds</td><td>the next build</td></tr>
+        <tr><td>Package caches</td><td>the next install</td></tr>
+      </tbody>
+    </table>
+    <div class="back">
+      <h3>Photos, videos and documents can come back</h3>
+      <p>fleam moves them to the trash, or to the Recycle Bin on Windows. They take space until you empty it.</p>
+      <div class="keys"><kbd>Ctrl</kbd><kbd>Z</kbd></div>
+      <p>puts back the last thing you moved, then the one before it.</p>
+    </div>
+  </div>
+</section>
+
+<section class="views" id="map">
+  <div class="wrap">
+    <div class="top"><div><h2>One disk, three ways to look at it</h2><p id="viewsay">Every folder gets a sheet of its own. Drag to turn them.</p></div>
+    <div class="pick" id="views" role="group" aria-label="View of the map"><button aria-pressed="true" value="layers">Layers</button><button aria-pressed="false" value="age">Age</button><button aria-pressed="false" value="kind">Kind</button></div></div>
+    <div class="stage"><div class="map" id="flat" role="img" aria-label="Map of the same made-up home folder" hidden></div><div class="layers" id="layers" tabindex="0" role="img" aria-label="Three sheets above each other: the home folder, .local / share in it, and Steam games in that. The arrow keys turn them."><div class="turn" id="turn"></div></div></div>
+    <ul class="key" id="key"></ul>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>Six lists of things you may have forgotten</h2>
+    <ul class="big">
+      <li><b>18.7 GB</b><h3>Games you stopped opening</h3><p>With the date you last played. fleam opens Steam to remove them.</p><i style="--w:100;--c:var(--g)"></i></li>
+      <li><b>7.6 GB</b><h3>Large files from years ago</h3><p>Files that nobody has changed for a year or more.</p><i style="--w:41;--c:var(--f)"></i></li>
+      <li><b>7.2 GB</b><h3>New this week</h3><p>What arrived in the last seven days. Look here when the disk suddenly fills up.</p><i style="--w:38.5;--c:var(--m)"></i></li>
+      <li><b>5.4 GB</b><h3>Downloaded AI models</h3><p>Under their real names, where the disk only has a hash.</p><i style="--w:29;--c:var(--a)"></i></li>
+      <li><b>1.6 GB</b><h3>Duplicate files</h3><p>Compared byte for byte. The oldest copy stays.</p><i style="--w:8.6;--c:var(--f)"></i></li>
+      <li><b>265 MB</b><h3>Old Git worktrees</h3><p>fleam says what you would lose with each, such as commits without a branch.</p><i style="--w:1.4;--c:var(--p)"></i></li>
+    </ul>
+    <p class="note">The sizes are from the made-up disk on this page and in the film.</p>
+  </div>
+</section>
+
+<section class="look">
+  <div class="wrap">
+    <div class="top"><div><h2>Light, dark and Blood</h2><p>The app has three themes, and so does this page. fleam is written in the language <a href="https://blood-lang.org">Blood</a>, and the third theme looks like it.</p></div>
+    <div class="pick" id="themes" role="group" aria-label="Theme"><button value="light">Light</button><button value="dark">Dark</button><button value="blood">Blood</button></div></div>
+    <picture><img id="shot" src="site/window-dark.webp" width="1920" height="1200" loading="lazy" decoding="async" alt="The fleam window: the map of a home folder on the left, and the list of what can go on the right"></picture>
+  </div>
+</section>
+
+<section>
+  <div class="wrap find">
+    <div><h2>Search by name, size and age</h2><p><kbd>Ctrl</kbd> <kbd>K</kbd> opens the search in the app. Put the parts together as you like. This one searches the made-up disk.</p></div>
+    <div>
+      <label class="field"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.4 10.4 3.2 3.2"/></svg><input id="q" value="videos >1gb >1y" aria-label="Search the made-up disk" spellcheck="false" autocomplete="off"></label>
+      <div class="try" id="try"><button>videos &gt;1gb &gt;1y</button><button>node_modules</button><button>&gt;500mb</button><button>&lt;7d</button><button>games &gt;1y</button></div>
+      <p class="sum" id="sum" aria-live="polite"></p>
+      <ul class="hits" id="hits" tabindex="0" aria-label="Results"></ul>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap shell">
+    <h2>The same answers in a terminal</h2>
+<pre tabindex="0"><b>$</b> fleam clean ~
+  524M  <s>rust-build   </s>  ~/projects/game-jam/target
+  286M  <s>node_modules </s>  ~/projects/chat-app/node_modules
+  279M  <s>node_modules </s>  ~/projects/hackathon-2024/node_modules
+  278M  <s>rust-build   </s>  ~/projects/cli-tools/target
+  275M  <s>node_modules </s>  ~/projects/storefront-old/node_modules
+  213M  <s>node_modules </s>  ~/projects/portfolio/node_modules
+  176M  <s>package-cache</s>  ~/.cache/pip
+  133M  <s>python-env   </s>  ~/projects/price-model/.venv
+  <s>6 more</s>
+<b>would free 2.6G; nothing was deleted</b></pre>
+    <dl>
+      <dt><code>fleam ~</code></dt><dd>what fills a folder, and what can go</dd>
+      <dt><code>fleam clean ~ --yes</code></dt><dd>deletes what the last plan lists</dd>
+      <dt><code>fleam grew ~</code></dt><dd>what grew since an earlier scan</dd>
+      <dt><code>fleam copies ~</code></dt><dd>files that are the same</dd>
+      <dt><code>--json</code></dt><dd>on any command, for scripts and coding agents</dd>
+    </dl>
+  </div>
+</section>
+
+<section class="fast">
+  <div class="wrap">
+    <div class="row"><div><div class="num"><span id="sec">0.13</span> s</div></div><h2>to ask again about 7.3 million files and folders</h2></div>
+    <div class="field2" aria-hidden="true"><i id="run"></i></div>
+    <div class="act"><button class="btn quiet" id="again">Ask again</button><span class="dim">The colors fill in 0.13 seconds, as fast as fleam answers.</span></div>
+    <table>
+      <thead><tr><td></td><th scope="col">Linux home, 7.3 million</th><th scope="col">Windows C:, 2 million</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Asked again</th><td>0.13 s</td><td>0.13 s</td></tr>
+        <tr><th scope="row">First scan</th><td>4.8 s</td><td>7.7 s</td></tr>
+        <tr><th scope="row">First scan as administrator</th><td></td><td>1.6 s</td></tr>
+      </tbody>
+    </table>
+    <p class="note">fleam saves every scan and answers from it. Measured on one 8-core PC, Linux under WSL 2, with the file tables in memory. The administrator scan read its table from the SSD. The <a href="https://github.com/diegoarff/fleam/blob/main/docs/manual.md#speed">manual</a> has the method.</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>What fleam leaves alone</h2>
+    <ul class="safe-list">
+      <li><h3>Projects you work on</h3><p>Build folders stay while a file in the project changed in the last 14 days.</p></li>
+      <li><h3>Folders in use</h3><p>A folder stays when a running program works in it. On Windows the system itself refuses to let it go.</p></li>
+      <li><h3>Files that Git tracks</h3><p>A folder with a repository or tracked files in it is no cache, whatever its name is.</p></li>
+      <li><h3>Anything that changed since the plan</h3><p>fleam checks each folder once more right before it deletes it.</p></li>
+      <li><h3>The system and your home folder</h3><p>fleam refuses to delete them and says why.</p></li>
+      <li><h3>Installed programs</h3><p>On Windows their own uninstaller removes them. fleam opens it for you.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="download">
+  <div class="wrap">
+    <h2>Download one file and run it</h2>
+    <div class="files">
+      <a class="main" style="--c:var(--f)" href="https://github.com/diegoarff/fleam/releases/latest/download/fleam-window.exe"><span>App for Windows 10 and 11</span><strong>fleam-window.exe</strong></a>
+      <a class="main" style="--c:var(--g)" href="https://github.com/diegoarff/fleam/releases/latest/download/fleam-window-linux-x64"><span>App for Linux, x64</span><strong>fleam-window-linux-x64</strong></a>
+      <a style="--c:var(--m)" href="https://github.com/diegoarff/fleam/releases/latest/download/fleam.exe"><span>Command for Windows</span><strong>fleam.exe</strong></a>
+      <a style="--c:var(--p)" href="https://github.com/diegoarff/fleam/releases/latest/download/fleam-linux-x64"><span>Command for Linux, x64</span><strong>fleam-linux-x64</strong></a>
+      <a style="--c:var(--a)" href="https://github.com/diegoarff/fleam/releases/latest/download/fleam-linux-arm64"><span>Command for Linux, ARM64</span><strong>fleam-linux-arm64</strong></a>
+    </div>
+    <div class="need">
+      <p>The Windows programs are not signed, so Windows may ask before it starts them. All x64 programs need a processor with AVX2.</p>
+      <p>On Linux, run <code>chmod +x</code> on the file first. The app needs a Vulkan driver and glibc 2.38 or newer, as in Ubuntu 24.04. The command runs on any distribution, but nobody has tried the ARM64 file on real hardware yet. There is no version for macOS.</p>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap foot">
+    <div>
+      <nav aria-label="More"><a href="https://github.com/diegoarff/fleam">Source code</a><a href="https://github.com/diegoarff/fleam/blob/main/docs/manual.md">Manual</a><a href="https://github.com/diegoarff/fleam/releases">All releases</a><a href="https://github.com/diegoarff/fleam/issues">Report a problem</a></nav>
+      <p>fleam is free and open source under the <a href="https://github.com/diegoarff/fleam/blob/main/LICENSE">MIT license</a>. The fonts are IBM Plex Sans, renamed as <a href="https://github.com/diegoarff/fleam/blob/main/window/font/OFL.txt">its license</a> requires, and <a href="https://github.com/diegoarff/fleam/blob/main/window/font/OFL-OpenMono.txt">OpenMono</a>.</p>
+    </div>
+    <div class="self" id="self" hidden><p id="selfsay"></p><div class="map" id="selfmap" role="img" aria-label="Map of the files of this page"></div></div>
+  </div>
+</footer>
+<script>
+// The made-up disk. A folder is [name, kind, children], a file or a folder that stays whole is [name, kind, MB, days since it changed, what brings it back or what fleam says].
+// A kind is f: your files, p: projects, g: games, m: containers and virtual machines, a: app data.
+const HOME=["Home","f",[
+ [".local / share","g",[["Steam games","g",[["Cinderhold 3","g",9830,260],["Neon Harrow 2088","g",5530,520],["Flankpoint","g",3890,5],["The Wintermark 3","g",3690,900],["Moth and Lantern","g",520,40],["Cogwright","g",300,95]]],["Docker images","m",2048,3,"!`docker system prune` clears this. fleam shows you the command."]]],
+ ["Videos","f",[["Holiday 2023","f",4096,480],["Wedding final cut.mp4","f",1676,700],["Wedding final cut (1).mp4","f",1676,699],["Screen recording.mkv","f",757,270],["talk-draft.mov","f",426,60]]],
+ [".cache","a",[["AI models","a",3690,160,"a download"],["pip","a",176,60,"The next install"],["uv","a",126,60,"The next install"],["browser","a",201,1]]],
+ ["projects","p",[["renderer","p",657,1],["game-jam/target","p",524,300,"`cargo build`"],["chat-app/node_modules","p",286,60,"`npm install`"],["hackathon-2024/node_modules","p",279,600,"`npm install`"],["cli-tools/target","p",278,120,"`cargo build`"],["storefront-old/node_modules","p",275,180,"`npm install`"],["portfolio/node_modules","p",213,420,"`npm install`"],["price-model/.venv","p",133,210,"`uv sync`"],["design-tokens/node_modules","p",130,34,"`npm install`"],["storefront-old/.next","p",49,180,"The next build"],["hackathon-2024/.next","p",49,600,"The next build"],["chat-app/.next","p",41,60,"The next build"],["map-editor","p",620,2],["notes-app","p",410,12]]],
+ ["windows-test.vdi","m",3277,380],
+ ["Downloads","f",[["dataset.zip","f",656,90],["ubuntu.iso","f",392,200],["Win11.iso","f",365,210],["invoices","f",327,4]]],
+ [".ollama","a",1638,1,"a download"],
+ ["Pictures","f",[["2025","f",420,60],["2023","f",380,700],["2022","f",330,1100],["2019","f",310,2100]]],
+ [".cargo/registry","a",69,30,"The next build"],
+ ["App data","m",595,3]]];
+const $=i=>document.getElementById(i),R=document.documentElement,still=matchMedia("(prefers-reduced-motion:reduce)");
+const KIND={g:"Games",f:"Your files",a:"App data",m:"Containers and VMs",p:"Projects"};
+const size=m=>m>=1024?(m/1024).toFixed(1)+" GB":Math.round(m)+" MB";
+const ago=d=>d<2?"changed today":d<60?`changed ${d} days ago`:d<730?`changed ${Math.floor(d/30)} months ago`:`changed ${Math.floor(d/365)} years ago`;
+const code=s=>s.replace(/`(.+?)`/g,"<code>$1</code>");
+// A node: {n: name, k: kind, c: children, s: MB, d: days, w: words, up: path of the folder}
+const node=([n,k,x,d,w],up)=>{const o={n,k,up,id:up+"/"+n};if(Array.isArray(x)){o.c=x.map(y=>node(y,up?up+" / "+n:"~"));o.s=o.c.reduce((a,b)=>a+b.s,0)}else{o.s=x;o.d=d;o.w=w;o.safe=!!w&&!/^!|^a /.test(w)}return o};
+const leaves=(o,l=[])=>{o.c?o.c.forEach(c=>leaves(c,l)):l.push(o);return l};
+// Squarified strips: each strip takes more boxes while the worst of them gets squarer.
+function lay(o,x,y,w,h,most,out,depth=0){
+  let l=o.c.filter(c=>c.s>0).sort((a,b)=>b.s-a.s),i=0,sum=l.reduce((a,b)=>a+b.s,0),u=w*h/sum;
+  while(i<l.length){const across=w<h,side=across?w:h;let s=0,worst=1e9,e=i;
+    while(e<l.length){const n=s+l[e].s*u,t=n/side,r=Math.max(l[i].s*u/t/t,t*t/(l[e].s*u));if(e>i&&r>worst)break;worst=r;s=n;e++}
+    const t=s/side;let p=0;for(;i<e;i++){const c=l[i],len=c.s*u/t,b=across?[x+p,y,len,t]:[x,y+p,t,len];p+=len;
+      const open=c.c&&depth<most&&b[2]>50&&b[3]>44;out.push([c,...b,open]);if(open)lay(c,b[0]+2,b[1]+20,b[2]-4,b[3]-22,most,out,depth+1)}
+    across?(y+=t,h-=t):(x+=t,w-=t)}
+  return out}
+const age=d=>d>900?3:d>365?2:d>180?1:0;
+// Draws a map into a box and keeps the elements, so that a change moves them.
+function draw(box,root,{most=9,color="kind",tag="button"}={}){
+  const old=box.els||=new Map,now=new Set,w=box.clientWidth,h=box.clientHeight;if(!w)return;
+  for(const [c,x,y,bw,bh,open] of lay(root,0,0,w,h,most,[])){
+    let e=old.get(c.id);if(!e||e.open!==open){e?.remove();e=document.createElement(open?"div":tag);e.open=open;if(tag==="button")e.tabIndex=-1;old.set(c.id,e);box.append(e);e.node=c;e.innerHTML="<span></span><span></span>"}
+    now.add(c.id);const g=1,W=bw-2*g,H=bh-2*g,tiny=open?bw<70:W<44||H<21;
+    e.className="t"+(open?" in":"")+(tiny?" tiny":"")+(c.safe&&color==="kind"&&tag==="button"?" safe":"");
+    e.style.cssText=`left:${x+g}px;top:${y+g}px;width:${W}px;height:${H}px;--d:${Math.hypot(W,H)}px;--c:var(--${color==="age"?(open?"raised":"n"+age(c.d??0)):c.k+(open?0:"")})`;
+    if(c.safe&&Math.min(W,H)<20)e.style.setProperty("--b",Math.min(W,H)*.36+"px");
+    if(color==="age"&&!open&&age(c.d??0)>1)e.style.color=`var(--x${age(c.d)})`;
+    const [a,b]=e.children;a.textContent=c.n;b.textContent=size(c.s);b.hidden=open?bw<130:H<42||W<62;
+    if(tag==="button"&&!open)e.title=e.ariaLabel=`${c.n}, ${size(c.s)}, ${ago(c.d).replace("changed",c.k==="g"?"opened":"changed")}`}
+  for(const [id,e] of old)if(!now.has(id)){e.remove();old.delete(id)}
+  // Tab stops once at the map. The arrows move inside it.
+  if(tag==="button"&&!box.querySelector("button.t[tabindex='0']"))for(const e of box.querySelectorAll("button.t"))e.tabIndex=e===box.querySelector("button.t")?0:-1}
+
+// The opening
+const DISK=61440;let home=node(HOME,""),trash=[],start=home.s,free=2150;
+const say=(s,u)=>{$("say").innerHTML=code(s);$("undo").hidden=!u};
+const without=(o,ids)=>{const c=o.c.filter(x=>!ids.has(x.id)).map(x=>x.c?without(x,ids):x).filter(x=>!x.c||x.c.length);return {...o,c,s:c.reduce((a,b)=>a+b.s,0)}};
+const insert=(o,path,x)=>path.length?{...o,c:o.c.some(c=>c.n===path[0].n)?o.c.map(c=>c.n===path[0].n?insert(c,path.slice(1),x):c):[...o.c,insert({...path[0],c:[],s:0},path.slice(1),x)],s:o.s+x.s}:{...o,c:[...o.c,x],s:o.s+x.s};
+const pathOf=(o,id,p=[])=>{for(const c of o.c){if(c.id===id)return p;if(c.c){const q=pathOf(c,id,[...p,c]);if(q)return q}}return null};
+function render(){
+  const more=free>2150;$("side").style.setProperty("--u",Math.max(.3,home.s/start));$("left").classList.toggle("more",more);$("left").firstChild.textContent=size(free);
+  const by={};for(const l of leaves(home))by[l.k]=(by[l.k]||0)+l.s;const B=$("bar"),seg=[...Object.keys(KIND).map(k=>[by[k]||0,k]),[DISK-start-2150,"away"]];
+  seg.forEach(([v,k],i)=>{const e=B.children[i]||B.appendChild(document.createElement("i"));e.style.cssText=`--w:${v};--c:var(--${k})`});if(!B.children[6]){const e=B.appendChild(document.createElement("i"));e.style.cssText=`--w:${free}`}else B.children[6].style.setProperty("--w",free);
+  // the map is laid out for the room that it will have
+  const S=$("side"),t=S.style.transition;S.style.transition=$("hero").style.transition="none";draw($("hero"),home);S.style.transition=$("hero").style.transition="";
+  const safe=leaves(home).filter(l=>l.safe);$("eat").textContent=safe.length?"Free "+size(safe.reduce((a,b)=>a+b.s,0)):"Start again";$("eat").classList.toggle("red",!!safe.length)}
+function crumbs(e){if(still.matches)return;const b=$("hero"),x=e.offsetLeft+e.offsetWidth,y=e.offsetTop;for(let i=0;i<9;i++){const c=document.createElement("div");c.className="crumb";c.style.cssText=`left:${x-e.offsetWidth*Math.random()}px;top:${y+e.offsetHeight*Math.random()}px;background:${getComputedStyle(e).backgroundColor}`;b.append(c);c.animate([{transform:"none",opacity:1},{transform:`translate(${40+Math.random()*120}px,${-60*Math.random()+90*Math.random()}px) rotate(${Math.random()*300}deg)`,opacity:0}],{duration:500+Math.random()*350,delay:120+140*Math.random(),easing:"cubic-bezier(.1,.6,.4,1)",fill:"both"}).finished.then(()=>c.remove())}}
+const wait=n=>new Promise(r=>setTimeout(r,still.matches?0:n));
+let busy=false;
+async function gone(list,then){busy=true;for(const c of list){const e=$("hero").els.get(c.id);if(e){e.classList.add("go");crumbs(e)}if(list.length>1)await wait(55)}await wait(380);then();render();busy=false}
+$("hero").addEventListener("click",async ev=>{const e=ev.target.closest("button.t");if(!e||busy)return;const c=e.node,back=document.activeElement===e;
+  if(c.bin){const n=trash.length;trash=[];await gone([c],()=>{home=without(home,new Set([c.id]));free+=c.s});say(`The trash is empty. ${size(c.s)} came free${n>1?`, from ${n} things`:""}.`)}
+  else if(c.k==="g")say(`Steam removes its own games, so fleam opens Steam for ${c.n}.`);
+  else if(c.w?.[0]==="!")say(c.w.slice(1));
+  else if(c.id==="/browser"||c.n==="browser"||c.n==="App data")say("A program uses this folder now, so fleam leaves it alone.");
+  else if(c.w)await gone([c],()=>{home=without(home,new Set([c.id]));free+=c.s;say(`${size(c.s)} came free. ${/^a /.test(c.w)?"You can download it again.":c.w+" makes it again."}`)});
+  else await gone([c],()=>{const p=pathOf(home,c.id);trash.push([c,p]);home=without(home,new Set([c.id]));bin();say(`${c.n} is in the trash. Click the trash to empty it.`,1)});
+  if(back)$("hero").querySelector("button.t")?.focus({preventScroll:true})});
+$("hero").addEventListener("keydown",e=>{const d={ArrowRight:1,ArrowDown:1,ArrowLeft:-1,ArrowUp:-1}[e.key];if(!d)return;e.preventDefault();const l=[...$("hero").querySelectorAll("button.t")],i=l.indexOf(document.activeElement),n=l[(i+d+l.length)%l.length];l[i]&&(l[i].tabIndex=-1);n.tabIndex=0;n.focus({preventScroll:true})});
+function bin(){home=without(home,new Set(["bin"]));if(trash.length){const s=trash.reduce((a,b)=>a+b[0].s,0);home={...home,c:[...home.c,{n:"Trash",id:"bin",k:"away",bin:1,s,d:0}],s:home.s+s}}}
+const undo=()=>{const l=trash.pop();if(!l||busy)return;home=insert(home,l[1],l[0]);bin();render();say(`${l[0].n} is back where it was.`,trash.length)};
+$("undo").onclick=undo;
+addEventListener("keydown",e=>{if((e.ctrlKey||e.metaKey)&&e.key==="z"&&trash.length&&e.target.tagName!=="INPUT"){e.preventDefault();undo()}});
+$("eat").onclick=()=>{if(busy)return;const l=leaves(home).filter(c=>c.safe);if(!l.length){home=node(HOME,"");trash=[];free=2150;render();return say("Try it on this made-up disk. Red is safe to delete.")}
+  gone(l,()=>{const s=l.reduce((a,b)=>a+b.s,0);home=without(home,new Set(l.map(c=>c.id)));free+=s;say(`${size(s)} came free. The next build or install makes these caches again.`,trash.length)})};
+render();
+
+// The three views
+const all=node(HOME,""),VIEWS={kind:"Color by kind shows whether games, videos, projects or caches take the space.",age:"Color by age shows what nobody has touched for a long time.",layers:"Every folder gets a sheet of its own. Drag to turn them."};let view="layers";
+const li=(c,s)=>`<li><i style="--c:var(--${c})"></i>${s}</li>`;
+function layers(){const T=$("turn");if(T.childElementCount)return;const steam=all.c[0].c[0],names=["Home",".local / share","Steam games"];
+  [all,all.c[0],steam].forEach((o,i)=>{const m=document.createElement("div");m.className="map";m.style.setProperty("--i",i);m.style.animationDelay=i*.09+"s";T.append(m);draw(m,o,{most:0,tag:"div"});m.els.get([all.c[0],steam,steam.c[0]][i].id).classList.add("on")})}
+function show(v){view=v;$("viewsay").textContent=VIEWS[v];for(const b of $("views").children)b.ariaPressed=b.value===v;$("flat").hidden=v==="layers";$("layers").hidden=v!=="layers";
+  if(v==="layers")layers();else draw($("flat"),all,{color:v,tag:"div"});
+  $("key").innerHTML=v==="age"?[["n0","Changed this half year"],["n1","6 months"],["n2","1 year"],["n3","2 years and more"]].map(a=>li(...a)).join(""):Object.entries(KIND).map(a=>li(...a)).join("")}
+$("views").onclick=e=>e.target.value&&show(e.target.value);
+{let p=null,x=0,z=0;const L=$("layers");const put=()=>{$("turn").style.setProperty("--z",z+"deg");$("turn").style.setProperty("--x",x+"deg")};L.onkeydown=e=>{const d={ArrowLeft:8,ArrowRight:-8}[e.key];if(d){z+=d;put()}};L.onpointerdown=e=>{p=[e.clientX,e.clientY,x,z];L.setPointerCapture(e.pointerId)};L.onpointermove=e=>{if(!p)return;z=p[3]-(e.clientX-p[0])*.25;x=Math.max(-40,Math.min(18,p[2]-(e.clientY-p[1])*.15));put()};L.onpointerup=L.onpointercancel=()=>p=null}
+
+// The search, with the same words as in the app
+const WORD={videos:/\.(mp4|mov|mkv)$|Holiday/,games:/./,photos:/^20\d\d$/};
+function find(){const parts=$("q").value.toLowerCase().split(/\s+/).filter(Boolean),U={kb:1/1024,mb:1,gb:1024,d:1,w:7,m:30,y:365};
+  const l=leaves(all).filter(c=>parts.every(p=>{const m=p.match(/^([<>])(\d+(?:\.\d+)?)(kb|mb|gb|d|w|m|y)$/);if(m){const v=m[2]*U[m[3]],q=/b$/.test(m[3])?c.s:c.d;return m[1]===">"?q>=v:q<v}
+    if(p==="games")return c.k==="g";if(WORD[p])return WORD[p].test(c.n)||c.up.toLowerCase().includes(p);return (c.up+"/"+c.n).toLowerCase().includes(p)})).sort((a,b)=>b.s-a.s);
+  $("sum").textContent=l.length?`${l.length} ${l.length===1?"result":"results"}, ${size(l.reduce((a,b)=>a+b.s,0))}`:"Nothing matches. Try a part of a name, or a size such as >500mb.";
+  $("hits").replaceChildren(...l.map(c=>{const e=document.createElement("li");e.innerHTML="<i></i><span></span><b></b><small></small>";e.children[0].style.setProperty("--c",`var(--${c.k})`);e.children[1].textContent=c.n;e.children[2].textContent=size(c.s);e.children[3].textContent=(c.up||"~")+", "+ago(c.d);return e}))}
+$("q").oninput=find;$("try").onclick=e=>{if(e.target.tagName==="BUTTON"){$("q").value=e.target.textContent;find()}};find();
+
+// 0.13 seconds
+$("again").onclick=()=>{const t0=performance.now(),tick=t=>{const s=Math.max(0,Math.min(.13,(t-t0)/1e3));$("sec").textContent=s.toFixed(2);$("run").style.transform=`scaleX(${s/.13})`;if(s<.13)requestAnimationFrame(tick)};$("run").style.transform="scaleX(0)";$("sec").textContent="0.00";setTimeout(()=>requestAnimationFrame(tick),350)};
+
+// Themes. The picture of the window follows the theme.
+const theme=()=>R.dataset.theme||(matchMedia("(prefers-color-scheme:dark)").matches?"dark":"light");
+function dress(){for(const b of $("themes").children)b.ariaPressed=b.value===theme();$("shot").src=`site/window-${theme()}.webp`;if(view!=="layers")show(view)}
+$("themes").onclick=e=>{if(!e.target.value)return;R.dataset.theme=e.target.value;try{localStorage.theme=e.target.value}catch(e){}dress()};
+matchMedia("(prefers-color-scheme:dark)").addEventListener("change",dress);show("layers");dress();
+
+$("play").onclick=e=>{e.preventDefault();const v=document.createElement("video");Object.assign(v,{src:"fleam.mp4",controls:true,autoplay:true,playsInline:true});v.style.marginTop=getComputedStyle($("play")).marginTop;$("play").replaceWith(v);v.focus()};
+const ua=navigator.userAgent,win=/Windows/.test(ua),nix=/Linux x86_64/.test(ua)&&!/Android/.test(ua);
+if(win||nix){$("get").textContent="Download for "+(win?"Windows":"Linux");$("get").href="https://github.com/diegoarff/fleam/releases/latest/download/"+(win?"fleam-window.exe":"fleam-window-linux-x64")}
+
+// The files of this page as a map, from what the browser says it loaded
+function self(){const l=[["index.html",performance.getEntriesByType("navigation")[0]]].concat(performance.getEntriesByType("resource").map(r=>[r.name.split("/").pop(),r])).map(([n,r])=>({n,id:n,k:/html$/.test(n)?"p":/woff2$/.test(n)?"g":/mp4$/.test(n)?"m":"f",s:(r?.encodedBodySize||0)/1048576,d:0})).filter(x=>x.s>0);
+  if(!l.length)return;const s=l.reduce((a,b)=>a+b.s,0),kb=v=>v<1?Math.round(v*1024)+" KB":v.toFixed(1)+" MB";$("self").hidden=false;$("selfsay").textContent=`This page takes ${kb(s)} on your disk:`;draw($("selfmap"),{c:l},{tag:"div"});for(const e of $("selfmap").children)e.children[1].textContent=kb(e.node.s)}
+new IntersectionObserver(e=>e[0].isIntersecting&&self()).observe(document.querySelector("footer"));
+let rs;new ResizeObserver(()=>{clearTimeout(rs);rs=setTimeout(()=>{if(!busy)draw($("hero"),home);if(view!=="layers")draw($("flat"),all,{color:view,tag:"div"});if(!$("self").hidden)self()},120)}).observe(document.body);
+</script>
+</body>
+</html>
