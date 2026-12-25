@@ -1,7 +1,7 @@
 /// `fleam`: finds what is filling a disk, and frees it.
 Package {
     name: "fleam"
-    version: "0.1.1"
+    version: "0.2.0"
     src: "src"
     entry: "fleam.main"
     ffi: Ffi { symbols: ["fstatvfs", "CreateFileW", "CloseHandle", "GetLastError", "GetFileInformationByHandleEx", "GetFileInformationByHandle", "GetFinalPathNameByHandleW", "GetDiskFreeSpaceExW", "DeviceIoControl", "GetFileAttributesW", "ReadFile", "GetOverlappedResult", "CreateEventW", "memchr", "ShellExecuteExW", "SHFileOperationW", "SHEmptyRecycleBinW", "GetLogicalDrives", "GetDriveTypeW", "WaitForSingleObject", "GetExitCodeProcess", "RegOpenKeyExW", "RegEnumKeyW", "RegEnumValueW", "RegGetValueW", "RegCloseKey", "NtOpenFile", "NtSetInformationFile", "NtQueryInformationByName", "RtlInitUnicodeString", "NtQueryDirectoryFileEx", "NtQueryInformationFile", "NtClose"] }
