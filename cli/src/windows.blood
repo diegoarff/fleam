@@ -10,8 +10,22 @@ const TRAVERSE: u32 = 0x20u32
 const READ_ATTRIBUTES: u32 = 0x80u32
 /// `FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT`: opens directories, and links themselves.
 const DIRECTORY_ITSELF: u32 = 0x0220_0000u32
-/// `FileIdBothDirectoryInfo`.
+/// `FileIdBothDirectoryInfo`, and what Windows itself calls that. `FileIdFullDirectoryInformation` is shorter, but not every filesystem has it.
 const ID_BOTH: u32 = 10u32
+const NT_ID_BOTH: u32 = 37u32
+const ID_FULL: u32 = 38u32
+const COMP_INFO: u32 = 28u32
+/// `SYNCHRONIZE` and `FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT` without `FILE_OPEN_FOR_BACKUP_INTENT`.
+const WALK_SYNC: u32 = 0x0010_0000u32
+const WALK_DIR_OPTS: u32 = 0x0020_0021u32
+const WALK_FILE_OPTS: u32 = 0x0020_0020u32
+const NO_MORE_FILES: u32 = 0x8000_0006u32
+const NO_SUCH_FILE: u32 = 0xC000_000Fu32
+const WALK_NAME_AT: u64 = 64u64
+const WALK_MAX_NAME: u64 = 65_534u64
+/// `FileStatInformation`, and its length.
+const FACTS: u32 = 68u32
+const FACTS_LEN: u64 = 72u64
 const IS_DIRECTORY: u32 = 0x10u32
 const IS_REPARSE: u32 = 0x400u32
 /// Set in the tag of a junction, symlink or mount point; clear for a cloud or compressed file.
@@ -24,7 +38,10 @@ const IN_TABLE: u64 = 1024u64
 const TABLE: u64 = 0xFFFF_FFFF_FFFFu64
 const QUERY_JOURNAL: u32 = 0x0009_00F4u32
 const READ_JOURNAL: u32 = 0x0009_03ABu32
+const NTFS_DATA: u32 = 0x0009_0064u32
 const HARD_LINK_CHANGE: u32 = 0x0001_0000u32
+/// `DRIVE_REMOTE`.
+const ON_NETWORK: u32 = 4u32
 
 /// Where a volume's change journal stood: its identity, and the number of its next record.
 @derive(Copy, Eq)
@@ -48,6 +65,9 @@ priv fn wide(path: [u8], mut out: Vec<u16>) {
 
 /// Appends UTF-8 as UTF-16.
 fn utf16(text: [u8], mut out: Vec<u16>) {
+    let start = out.len()
+    let ok = try { std.utf16.wtf8_to_utf16_into(text, mut out)?; true } catch { std.Malformed { .. } => { out.truncate(start); false } }
+    if ok { return }
     let i: u64 = 0u64
     while i < text.len {
         let c = text[i].to_u32()
@@ -63,17 +83,36 @@ fn utf16(text: [u8], mut out: Vec<u16>) {
 }
 
 /// Appends UTF-16 bytes as UTF-8. An unpaired surrogate keeps its three-byte form, so [[wide]] restores it.
+@overflow(wrap)
 fn narrow(units: [u8], mut out: std.bytes.Bytes) {
-    let i: u64 = 0u64
-    while i + 8u64 <= units.len {
-        let w = std.bytes.load_u64_le(units, i)
-        if (w & 0xFF80_FF80_FF80_FF80u64) != 0u64 { break }
-        out.push_byte((w & 0x7Fu64).to_u8())
-        out.push_byte((w >> 16u64 & 0x7Fu64).to_u8())
-        out.push_byte((w >> 32u64 & 0x7Fu64).to_u8())
-        out.push_byte((w >> 48u64 & 0x7Fu64).to_u8())
-        i += 8u64
-    }
+    let written = out.write_spare(units.len / 2u64, |mut sw: std.bytes.SpareWriter| -> () {
+        let j: u64 = 0u64
+        let mask = std.simd.u16x16.splat(0xFF80u16)
+        let zero = std.simd.u16x16.splat(0u16)
+        while j + 32u64 <= units.len {
+            let v = std.simd.u16x16.load(units, j)
+            if ((v & mask) != zero).any() { break }
+            let a = std.simd.u16x16.to_array(v)
+            let tmp: [u8; 16] = [
+                a[0u64].to_u8(), a[1u64].to_u8(), a[2u64].to_u8(), a[3u64].to_u8(),
+                a[4u64].to_u8(), a[5u64].to_u8(), a[6u64].to_u8(), a[7u64].to_u8(),
+                a[8u64].to_u8(), a[9u64].to_u8(), a[10u64].to_u8(), a[11u64].to_u8(),
+                a[12u64].to_u8(), a[13u64].to_u8(), a[14u64].to_u8(), a[15u64].to_u8(),
+            ]
+            sw.push_bytes(tmp)
+            j += 32u64
+        }
+        while j + 8u64 <= units.len {
+            let w = std.bytes.load_u64_le(units, j)
+            if (w & 0xFF80_FF80_FF80_FF80u64) != 0u64 { break }
+            sw.push((w & 0x7Fu64).to_u8())
+            sw.push((w >> 16u64 & 0x7Fu64).to_u8())
+            sw.push((w >> 32u64 & 0x7Fu64).to_u8())
+            sw.push((w >> 48u64 & 0x7Fu64).to_u8())
+            j += 8u64
+        }
+    })
+    let i = written * 2u64
     while i + 2u64 <= units.len {
         let c = std.bytes.load_u16_le(units, i).to_u32()
         i += 2u64
@@ -106,7 +145,120 @@ priv fn open_itself(path: [u16], access: u32) -> Result<u64, i32> needs { DiskSy
     .Err(if code == 2u32 || code == 3u32 { std.os.ENOENT } else if code == 267u32 { std.os.ENOTDIR } else { std.os.EACCES })
 }
 
+/// A name for the calls of the kernel: `b` is an `OBJECT_ATTRIBUTES` and the `UNICODE_STRING` that it points to. The other two are for the answers.
+priv struct Target { b: std.bytes.Bytes, name: Vec<u16>, status: std.bytes.Bytes, facts: std.bytes.Bytes }
+
+/// The lengths of these two, and of an `IO_STATUS_BLOCK`.
+const ATTRIBUTES: u64 = 48u64
+const STRING: u64 = 16u64
+const STATUS: u64 = 16u64
+
+priv fn Target.new() -> Target needs { DiskSys } {
+    let b = std.bytes.Bytes.zeroed(ATTRIBUTES + STRING)
+    if std.os.target() is .Windows {
+        b.put_u32_le(0u64, ATTRIBUTES.to_u32())
+        b.put_u64_le(16u64, DiskSys.address(b.view_of(), ATTRIBUTES.to_i32(), ATTRIBUTES) + ATTRIBUTES)
+        // `OBJ_CASE_INSENSITIVE`.
+        b.put_u32_le(24u64, 0x40u32)
+    }
+    Target { b, name: [], status: std.bytes.Bytes.zeroed(STATUS), facts: std.bytes.Bytes.zeroed(FACTS_LEN) }
+}
+
+/// How many of `workers` threads scan `path` fastest. Windows works on one folder at a time of a drive with exFAT, and in NTFS
+/// threads wait for each other when there are more of them than processors.
+fn crew(path: [u8], workers: u64) -> u64 needs { std.os.Libc, DiskSys } {
+    if !(std.os.target() is .Windows) || path.len < 2u64 || path[1u64] != ':' { return workers }
+    if is_ntfs(path) {
+        return std.num.min(workers, std.num.min(std.num.max(std.os.cpu_count(), 4u64), 16u64))
+    }
+    let top: Vec<u16> = [path[0u64].to_u16(), 0x3Au16, 0x5Cu16, 0u16]
+    if DiskSys.drive_type(top.view_of()) == ON_NETWORK { workers } else { std.num.min(workers, 4u64) }
+}
+
 priv fn shut(h: u64) needs { DiskSys } { if std.os.target() is .Windows { let _ = DiskSys.close(h) } }
+
+priv fn nt_shut(h: u64) needs { DiskSys } { if std.os.target() is .Windows { let _ = DiskSys.nt_close(h) } }
+
+/// Reusable NT call buffers and open ancestor handles owned by one scan worker.
+/// `ask` never grows past its initial capacity, so the pointers inside its `OBJECT_ATTRIBUTES` stay valid.
+struct WalkNt {
+    ask: std.bytes.Bytes
+    status: std.bytes.Bytes
+    comp: std.bytes.Bytes
+    info: std.bytes.Bytes
+    open_dirs: Vec<(u32, u64)>
+    wide_names: std.bytes.Bytes
+    path: std.bytes.Bytes
+    name: std.bytes.Bytes
+    id_full: bool
+}
+
+fn WalkNt.new() -> WalkNt needs { DiskSys } {
+    if !(std.os.target() is .Windows) {
+        return WalkNt {
+            ask: std.bytes.Bytes.new(), status: std.bytes.Bytes.new(), comp: std.bytes.Bytes.new(), info: std.bytes.Bytes.new(),
+            open_dirs: [], wide_names: std.bytes.Bytes.new(), path: std.bytes.Bytes.new(), name: std.bytes.Bytes.new(), id_full: true,
+        }
+    }
+    let ask = std.bytes.Bytes.with_capacity(WALK_NAME_AT + WALK_MAX_NAME)
+    ask.resize(WALK_NAME_AT, 0u8)
+    ask.put_u32_le(0u64, 48u32)
+    let base = if std.os.target() is .Windows { DiskSys.address(ask.view_of(), 48i32, 1u64) } else { 0u64 }
+    ask.put_u64_le(16u64, base + 48u64)
+    // `OBJ_CASE_INSENSITIVE`.
+    ask.put_u32_le(24u64, 0x40u32)
+    ask.put_u64_le(56u64, base + WALK_NAME_AT)
+    WalkNt {
+        ask, status: std.bytes.Bytes.zeroed(16u64), comp: std.bytes.Bytes.zeroed(24u64), info: std.bytes.Bytes.zeroed(52u64),
+        open_dirs: [], wide_names: std.bytes.Bytes.new(), path: std.bytes.Bytes.new(), name: std.bytes.Bytes.new(), id_full: true,
+    }
+}
+
+/// Closes open ancestor handles deeper than `parent` along this worker's DFS branch.
+fn WalkNt.unwind(mut nt: WalkNt, parent: u32) needs { DiskSys } {
+    while nt.open_dirs.len() > 0u64 {
+        let last = nt.open_dirs.len() - 1u64
+        if nt.open_dirs[last].0 == parent { break }
+        nt_shut(nt.open_dirs[last].1)
+        nt.open_dirs.truncate(last)
+    }
+}
+
+/// Closes all open ancestor handles and clears queued UTF-16 basenames.
+fn WalkNt.reset(mut nt: WalkNt) needs { DiskSys } {
+    nt.unwind(NO_DIR)
+    nt.wide_names.clear()
+}
+
+/// Opens `raw` (UTF-16LE bytes) relative to `dir` (or absolute when `dir == 0`).
+priv fn open_nt_bytes(mut ask: std.bytes.Bytes, mut status: std.bytes.Bytes, dir: u64, raw: [u8], access: u32, opts: u32) -> Result<u64, u32> needs { DiskSys } {
+    if raw.len > WALK_MAX_NAME { return .Err(0xC000_0034u32) }
+    ask.truncate(WALK_NAME_AT)
+    ask.push_bytes(raw)
+    ask.put_u64_le(8u64, dir)
+    ask.put_u16_le(48u64, raw.len.to_u16())
+    ask.put_u16_le(50u64, raw.len.to_u16())
+    let h: u64 = 0u64
+    let into = status.slice_mut(0u64, 16u64)
+    let st = if std.os.target() is .Windows { DiskSys.open_in(mut h, access, ask.view_of(), mut into, 7u32, opts) } else { 0xC000_0034u32 }
+    if st < FAILURE { .Ok(h) } else { .Err(st) }
+}
+
+/// Opens NUL-terminated NT path `units` (`\??\...`).
+priv fn open_nt_full(mut ask: std.bytes.Bytes, mut status: std.bytes.Bytes, units: [u16], access: u32, opts: u32) -> Result<u64, u32> needs { DiskSys } {
+    if units.len < 2u64 { return .Err(0xC000_0034u32) }
+    let bytes = (units.len - 1u64) * 2u64
+    if bytes > WALK_MAX_NAME { return .Err(0xC000_0034u32) }
+    ask.truncate(WALK_NAME_AT)
+    for i in 0..units.len - 1u64 { ask.push_u16_le(units[i]) }
+    ask.put_u64_le(8u64, 0u64)
+    ask.put_u16_le(48u64, bytes.to_u16())
+    ask.put_u16_le(50u64, bytes.to_u16())
+    let h: u64 = 0u64
+    let into = status.slice_mut(0u64, 16u64)
+    let st = if std.os.target() is .Windows { DiskSys.open_in(mut h, access, ask.view_of(), mut into, 7u32, opts) } else { 0xC000_0034u32 }
+    if st < FAILURE { .Ok(h) } else { .Err(st) }
+}
 
 /// The volume and file id of what stands at `path`.
 priv fn identity(path: [u8]) -> Result<(u64, u64), i32> needs { DiskSys } {
@@ -178,20 +330,90 @@ fn true_path(path: str) -> Option<str> needs { DiskSys } {
 /// Whether something stands at `path`, or Windows refuses to say. 5 is `ERROR_ACCESS_DENIED`.
 priv fn stands_closed(path: [u8]) -> bool needs { DiskSys } { stands(path) || (std.os.target() is .Windows && DiskSys.last_error() == 5u32) }
 
+/// Fills `a.facts` with the `FILE_STAT_INFORMATION` of what stands at `path`. A listing of the folder around it would show some changes late or never.
+priv fn Target.learn(mut a: Target, path: [u8]) -> bool needs { DiskSys } {
+    if !(std.os.target() is .Windows) { return false }
+    wide(path, mut a.name)
+    // The kernel spells `\\?\` as `\??\`.
+    a.name[1u64] = 0x3Fu16
+    let string = a.b.slice_mut(ATTRIBUTES, ATTRIBUTES + STRING)
+    DiskSys.point(mut string, a.name.view_of())
+    let (room, facts) = (a.status.slice_mut(0u64, STATUS), a.facts.slice_mut(0u64, FACTS_LEN))
+    // The kernel answers with this or more when a call failed.
+    DiskSys.by_name(a.b.view_of(), mut room, mut facts, FACTS_LEN.to_u32(), FACTS) < 0x8000_0000u32
+}
+
+/// Adds to `news` the rows of `t` from `top` down whose folder no longer holds what it did. On NTFS each name that comes, goes or changes sets both times of
+/// its folder at once. A file that changes in place or has a new name elsewhere does not, so the ones that `t` names are looked at too.
+priv fn ask_all(t: Tree, top: u32, workers: u64, mut news: Changes) needs { std.tasks.Tasks, DiskSys } {
+    let next = std.sync.Atomic.new<u32>(top)
+    let parts = std.tasks.run_workers<Changes>(workers) { _k =>
+        let (part, a, path) = (Changes.new(), Target.new(), std.bytes.Bytes.new())
+        loop {
+            let from = next.fetch_add(512u32, .Relaxed)
+            if from >= t.end(top) { break }
+            for d in from..std.num.min(from + 512u32, t.end(top)) { if (t.flags(d) & HIDDEN) == 0u16 { ask_about(mut a, mut path, t, d, mut part) } }
+        }
+        part
+    }
+    for p in parts {
+        for d in p.rows { news.rows.push(d) }
+        for i in p.relinked { news.relinked.push(i) }
+    }
+    news.relinked.sort_u64()
+}
+
+priv fn ask_about(mut a: Target, mut path: std.bytes.Bytes, t: Tree, d: u32, mut news: Changes) needs { DiskSys } {
+    path.clear()
+    t.push_path(d, mut path)
+    let same = (t.flags(d) & UNREADABLE) == 0u16 && a.learn(path.view_of()) && {
+        let b = a.facts.view_of()
+        std.bytes.load_u64_le(b, 0u64) == t.ino(d) && from_ticks(std.bytes.load_u64_le(b, 24u64)) == t.mtime(d) && from_ticks(std.bytes.load_u64_le(b, 32u64)) == t.ctime(d)
+    }
+    path.push_byte('/')
+    let len = path.len()
+    let (from, to) = t.files_in(d)
+    for i in from..to {
+        path.truncate(len)
+        path.push_bytes(t.file_name(i))
+        if !a.learn(path.view_of()) { same = false; continue }
+        let b = a.facts.view_of()
+        let mtime = std.num.min(from_ticks(std.bytes.load_u64_le(b, 24u64)) / NS, 0xFFFF_FFFFu64)
+        same = same && std.bytes.load_u64_le(b, 48u64) == t.file_size(i) && mtime == t.file_mtime(i).to_u64()
+        // A name more or less changes this time of the file. A tree does not know of each name outside it, so the count alone says little.
+        let lately = from_ticks(std.bytes.load_u64_le(b, 32u64)) + 2u64 * NS >= t.scanned()
+        if lately && (std.bytes.load_u32_le(b, 64u64) > 1u32) != (t.file_nlink(i) > 1u16) { news.relinked.push(t.file_ino(i)) }
+    }
+    if !same { news.rows.push(d) }
+}
+
 /// Lists one directory of a Windows volume. Files arrive as link rows, which [[charge_single]] settles.
+@overflow(wrap)
 priv fn list_windows(mut w: Worker, plan: Plan, job: Job, me: u32, start: DirRec, prior: Option<Tree>) needs { DiskSys } {
     let rec = start
-    let path = std.bytes.Bytes.new()
-    path.push_bytes(plan.root)
-    if job.name_len > 0u32 {
-        path.push_byte('/')
-        path.push_bytes(w.paths.view_range(job.at.to_u64(), job.at.to_u64() + job.len.to_u64()))
+    let access = if job.name_len == 0u32 { LIST_DIRECTORY | READ_ATTRIBUTES | WALK_SYNC } else { LIST_DIRECTORY | WALK_SYNC }
+    let opened: Result<u64, u32> = if job.wide_len > 0u32 && w.nt.open_dirs.len() > 0u64 && w.nt.open_dirs[w.nt.open_dirs.len() - 1u64].0 == job.parent {
+        let parent_h = w.nt.open_dirs[w.nt.open_dirs.len() - 1u64].1
+        // Copy into `nt.ask` before truncating `wide_names` so child names reuse the tail.
+        let r = open_nt_bytes(mut w.nt.ask, mut w.nt.status, parent_h, w.nt.wide_names.view_range(job.wide_at.to_u64(), job.wide_at.to_u64() + job.wide_len.to_u64()), access, WALK_DIR_OPTS)
+        w.nt.wide_names.truncate(job.wide_at.to_u64())
+        r
+    } else {
+        if job.wide_len > 0u32 { w.nt.wide_names.truncate(job.wide_at.to_u64()) }
+        w.nt.path.clear()
+        w.nt.path.push_bytes(plan.root)
+        if job.name_len > 0u32 {
+            w.nt.path.push_byte('/')
+            w.nt.path.push_bytes(w.paths.view_range(job.at.to_u64(), job.at.to_u64() + job.len.to_u64()))
+        }
+        wide(w.nt.path.view_of(), mut w.wide)
+        w.wide[1u64] = 0x3Fu16
+        open_nt_full(mut w.nt.ask, mut w.nt.status, w.wide.view_of(), access, WALK_DIR_OPTS)
     }
-    wide(path.view_of(), mut w.wide)
-    let h = match open_itself(w.wide.view_of(), LIST_DIRECTORY) {
+    let h = match opened {
         .Ok(h) => h,
-        .Err(code) => {
-            if code == std.os.ENOENT && job.parent != NO_DIR { w.out.names.truncate(rec.name_at.to_u64()); return }
+        .Err(why) => {
+            if refused(why) == std.os.ENOENT && job.parent != NO_DIR { w.out.names.truncate(rec.name_at.to_u64()); return }
             // An earlier scan with administrator rights may know this directory.
             if prior is .Some(t) && job.prior != NO_DIR { carry(mut w, plan, t, job, me, rec, UNREADABLE); return }
             rec.flags = UNREADABLE
@@ -200,31 +422,38 @@ priv fn list_windows(mut w: Worker, plan: Plan, job: Job, me: u32, start: DirRec
             return
         },
     }
-    if job.name_len == 0u32 && identity(path.view_of()) is .Ok(at) { rec.ino = at.1 }
+    if job.name_len == 0u32 && about(h) is .Some(a) { rec.ino = a.id }
     let slot = w.out.dirs.len()
     w.out.dirs.push(rec)
     let was = Prior.of(prior, job.prior)
     let sum = Extra { dir: me, files: 0u32, newest: 0u32, flags: if job.name_len == 0u32 && plan.root.len == 2u64 { WHOLE } else { 0u16 }, own: 0u64 }
     let list = std.mem.replace(mut w.list, std.bytes.Bytes.new())
     if list.len() < LIST { list.resize(LIST, 0u8) }
-    let name = std.bytes.Bytes.new()
+    let name = std.mem.replace(mut w.nt.name, std.bytes.Bytes.new())
+    let pushed: u32 = 0u32
     loop {
+        let cls = if w.nt.id_full { ID_FULL } else { NT_ID_BOTH }
+        let status_out = w.nt.status.slice_mut(0u64, 16u64)
         let into = list.slice_mut(0u64, LIST)
-        let got = if std.os.target() is .Windows {
-            if DiskSys.by_handle(h, ID_BOTH, mut into, LIST.to_u32()) != 0i32 { 0u32 } else { DiskSys.last_error() }
+        let st = if std.os.target() is .Windows {
+            DiskSys.query_dir(h, 0u64, 0u64, 0u64, mut status_out, mut into, LIST.to_u32(), cls, 0u32, 0u64)
         } else {
-            18u32
+            NO_MORE_FILES
         }
-        // 18 is `ERROR_NO_MORE_FILES`; an empty volume root answers 2.
-        if got == 18u32 || got == 2u32 { break }
-        if got != 0u32 { w.out.errors += 1u64; sum.flags |= UNREADABLE; break }
+        if st == NO_MORE_FILES || st == NO_SUCH_FILE { break }
+        // Another way to ask gets the same error again, unless this filesystem does not know the first one.
+        if st >= FAILURE && w.nt.id_full { w.nt.id_full = false; continue }
+        if st >= FAILURE { w.out.errors += 1u64; sum.flags |= UNREADABLE; break }
+        let filled = std.bytes.load_u64_le(w.nt.status.view_of(), 8u64)
+        if filled == 0u64 { break }
+        let (id_off, name_off): (u64, u64) = if w.nt.id_full { (72u64, 80u64) } else { (96u64, 104u64) }
         let at: u64 = 0u64
         loop {
-            let e = list.view_range(at, LIST)
+            let e = list.view_range(at, filled)
             let next = std.bytes.load_u32_le(e, 0u64).to_u64()
             let attrs = std.bytes.load_u32_le(e, 56u64)
-            let raw = e[104u64..104u64 + std.bytes.load_u32_le(e, 60u64).to_u64()]
-            let id = std.bytes.load_u64_le(e, 96u64)
+            let raw = e[name_off..name_off + std.bytes.load_u32_le(e, 60u64).to_u64()]
+            let id = std.bytes.load_u64_le(e, id_off)
             let mtime = from_ticks(std.bytes.load_u64_le(e, 24u64))
             let link = (attrs & IS_REPARSE) != 0u32 && (std.bytes.load_u32_le(e, 64u64) & NAMES_ANOTHER) != 0u32
             name.clear()
@@ -237,31 +466,48 @@ priv fn list_windows(mut w: Worker, plan: Plan, job: Job, me: u32, start: DirRec
             } else if raw.eq(b".\0.\0") {
             } else if (attrs & IS_DIRECTORY) != 0u32 && !link {
                 narrow(raw, mut name)
+                let wide_at = w.nt.wide_names.len().to_u32()
+                w.nt.wide_names.push_bytes(raw)
                 push_child(mut w, job, name.view_of(), me, was)
                 // Another folder can have taken the name since the last scan.
                 let last = w.stack.len() - 1u64
+                w.stack[last].wide_at = wide_at
+                w.stack[last].wide_len = raw.len.to_u32()
                 let old = w.stack[last].prior
                 if prior is .Some(t) && old != NO_DIR && t.ino(old) != id { w.stack[last].prior = NO_DIR }
+                pushed += 1u32
             } else {
-                narrow(raw, mut name)
                 let size = std.bytes.load_u64_le(e, 40u64)
                 let disk = std.bytes.load_u64_le(e, 48u64)
                 // A listing says 0 for a file that Windows keeps compressed, and an old size for one that a program holds open.
                 if (disk >= GROWS || (disk == 0u64 && size >= IN_TABLE)) && !link && (attrs & IS_ELSEWHERE) == 0u32 {
-                    disk = allocated(mut w, path.view_of(), name.view_of()) ?? disk
+                    disk = allocated_rel(mut w.nt, h, raw) ?? disk
                 }
                 let sectors = if link || disk < IN_TABLE { 0u64 } else { disk / 512u64 }
                 let born = from_ticks(std.bytes.load_u64_le(e, 8u64))
-                let nlink = if has<u64>(plan.relinked, id) { names_of(path.view_of(), name.view_of()) } else { 0u16 }
-                count_file(mut w.out, plan.now, name.view_of(), Seen { size, sectors, mtime, born, ino: id, nlink }, me, mut sum)
+                let nlink = if has<u64>(plan.relinked, id) { names_rel(mut w.nt, h, raw) } else { 0u16 }
+                let seen = Seen { size, sectors, mtime, born, ino: id, nlink }
+                if sectors * 512u64 >= BIG {
+                    narrow(raw, mut name)
+                    count_file(mut w.out, plan.now, name.view_of(), seen, me, mut sum)
+                } else {
+                    let tag_name: [u8] = if raw.len == 24u64 && raw.eq(b"C\0A\0C\0H\0E\0D\0I\0R\0.\0T\0A\0G\0") {
+                        b"CACHEDIR.TAG"
+                    } else if raw.len == 8u64 && raw.eq(b".\0g\0i\0t\0") {
+                        b".git"
+                    } else {
+                        b""
+                    }
+                    count_file(mut w.out, plan.now, tag_name, seen, me, mut sum)
+                }
             }
             if next == 0u64 { break }
             at += next
         }
         // NTFS fills the buffer while there are entries, so one with this much room left was the last.
-        if at < LIST / 2u64 && plan.journal.id != 0u64 { break }
+        if filled < LIST / 2u64 && plan.journal.id != 0u64 { break }
     }
-    shut(h)
+    if pushed > 0u32 { w.nt.open_dirs.push((me, h)) } else { nt_shut(h) }
     // The filesystem's own folders, which only an administrator's scan can measure.
     if job.name_len == 0u32 && prior is .Some(t) {
         for k in was.kids {
@@ -269,7 +515,10 @@ priv fn list_windows(mut w: Worker, plan: Plan, job: Job, me: u32, start: DirRec
             if (t.flags(c) & HIDDEN) != 0u16 { push_child(mut w, job, t.name(c), me, was) }
         }
     }
+    w.nt.name = move name
     w.list = move list
+    // Times this close to the scan could hide a change made in the same tick of the clock.
+    if rec.mtime + 2u64 * NS >= plan.now { sum.flags |= HOT }
     rec.files = sum.files
     rec.newest = sum.newest
     rec.flags = sum.flags
@@ -277,29 +526,32 @@ priv fn list_windows(mut w: Worker, plan: Plan, job: Job, me: u32, start: DirRec
     w.out.dirs[slot] = rec
 }
 
-/// How many names the file `name` in `dir` has, or two when Windows does not say.
-priv fn names_of(dir: [u8], name: [u8]) -> u16 needs { DiskSys } {
-    let path = std.bytes.Bytes.new()
-    path.push_bytes(dir)
-    path.push_byte('/')
-    path.push_bytes(name)
-    if info_of(path.view_of()) is .Ok(info) { std.num.min(std.bytes.load_u32_le(info.view_of(), 40u64), 0xFFFFu32).to_u16() } else { 2u16 }
+/// How many names the file `raw` (UTF-16LE) in the open folder `dir` has, or two when Windows does not say.
+priv fn names_rel(mut nt: WalkNt, dir: u64, raw: [u8]) -> u16 needs { DiskSys } {
+    if open_nt_bytes(mut nt.ask, mut nt.status, dir, raw, READ_ATTRIBUTES | WALK_SYNC, WALK_FILE_OPTS) is .Ok(fh) {
+        let into = nt.info.slice_mut(0u64, 52u64)
+        let ok = if std.os.target() is .Windows { DiskSys.identity(fh, mut into) } else { 0i32 }
+        nt_shut(fh)
+        if ok != 0i32 { return std.num.min(std.bytes.load_u32_le(nt.info.view_of(), 40u64), 0xFFFFu32).to_u16() }
+    }
+    2u16
 }
 
-/// The bytes that the file `name` in `dir` occupies.
-priv fn allocated(mut w: Worker, dir: [u8], name: [u8]) -> Option<u64> needs { DiskSys } {
-    let path = std.bytes.Bytes.new()
-    path.push_bytes(dir)
-    path.push_byte('/')
-    path.push_bytes(name)
-    wide(path.view_of(), mut w.wide)
-    let high: u32 = 0u32
-    let low = if std.os.target() is .Windows { DiskSys.allocated(w.wide.view_of(), mut high) } else { 0xFFFF_FFFFu32 }
-    if low == 0xFFFF_FFFFu32 { .None } else { .Some(high.to_u64() << 32u64 | low.to_u64()) }
+/// The bytes that the file `raw` (UTF-16LE) in the open folder `dir` occupies.
+priv fn allocated_rel(mut nt: WalkNt, dir: u64, raw: [u8]) -> Option<u64> needs { DiskSys } {
+    if open_nt_bytes(mut nt.ask, mut nt.status, dir, raw, READ_ATTRIBUTES | WALK_SYNC, WALK_FILE_OPTS) is .Ok(fh) {
+        let status_out = nt.status.slice_mut(0u64, 16u64)
+        let comp_out = nt.comp.slice_mut(0u64, 24u64)
+        let st = if std.os.target() is .Windows { DiskSys.query_info(fh, mut status_out, mut comp_out, 24u32, COMP_INFO) } else { FAILURE }
+        nt_shut(fh)
+        if st < FAILURE { return .Some(std.bytes.load_u64_le(nt.comp.view_of(), 0u64)) }
+    }
+    .None
 }
 
 /// Keeps the link rows of files met more than once and charges every other file to its directory.
 /// A large file met more than once is given two names, the fewest it can have.
+@overflow(wrap)
 priv fn charge_single(mut found: Vec<Found>) {
     let top: u64 = 0u64
     for f in found { for r in f.links { if (r.ino & TABLE) > top { top = r.ino & TABLE } } }
@@ -370,43 +622,67 @@ fn journal(path: [u8], back: u64) -> Journal needs { DiskSys } {
     Journal { id: std.bytes.load_u64_le(b, 0u64), next }
 }
 
-/// What the journal recorded: the directories where a name or a file changed, and the files that
-/// gained or lost a name. Both sorted.
-struct Changes { dirs: Vec<u64>, relinked: Vec<u64> }
+/// What changed on a drive: the directories where a name or a file did, by number or by row, and the files that gained or lost a name.
+struct Changes { dirs: Vec<u64>, relinked: Vec<u64>, rows: Vec<u32> }
 
-/// The changes on `path`'s drive after `since`; `None` when its journal no longer reaches back that far.
-fn changes(path: [u8], since: Journal) -> Option<Changes> needs { DiskSys } {
-    if since.id == 0u64 { return .None }
-    let .Some(h) = volume_handle(path, TRAVERSE, 0x0200_0000u32) else { return .None }
+fn Changes.new() -> Changes { Changes { dirs: [], relinked: [], rows: [] } }
+
+/// Whether the drive that holds `path` has NTFS, where the times of a folder tell of every name that came or went.
+pub fn is_ntfs(path: [u8]) -> bool needs { DiskSys } {
+    let .Some(h) = volume_handle(path, TRAVERSE, 0x0200_0000u32) else { return false }
+    let out = std.bytes.Bytes.zeroed(128u64)
+    let got: u32 = 0u32
+    let into = out.slice_mut(0u64, 128u64)
+    let ok = if std.os.target() is .Windows { DiskSys.control(h, NTFS_DATA, b"", 0u32, mut into, 128u32, mut got, 0u64) } else { 0i32 }
+    shut(h)
+    ok != 0i32
+}
+
+/// Adds to `news` what the journal of `path`'s drive has from `at` on, and moves that to its end. Answers false when `at` is no longer in it.
+fn read_journal(path: [u8], mut at: Journal, mut news: Changes) -> bool needs { DiskSys } {
+    let .Some(h) = volume_handle(path, TRAVERSE, 0x0200_0000u32) else { return false }
     let ask = std.bytes.Bytes.zeroed(40u64)
-    ask.put_u64_le(0u64, since.next)
     ask.put_u32_le(8u64, 0xFFFF_FFFFu32)
-    ask.put_u64_le(32u64, since.id)
+    ask.put_u64_le(32u64, at.id)
     let size: u64 = 1_048_576u64
     let out = std.bytes.Bytes.zeroed(size)
-    let dirs: Vec<u64> = []
-    let relinked: Vec<u64> = []
     let whole = loop {
+        ask.put_u64_le(0u64, at.next)
         let got: u32 = 0u32
         let into = out.slice_mut(0u64, size)
         let ok = if std.os.target() is .Windows { DiskSys.control(h, READ_JOURNAL, ask.view_of(), 40u32, mut into, size.to_u32(), mut got, 0u64) } else { 0i32 }
         if ok == 0i32 { break false }
         if got <= 8u32 { break true }
-        let at: u64 = 8u64
-        while at + 60u64 <= got.to_u64() {
-            let r = out.view_range(at, got.to_u64())
+        let i: u64 = 8u64
+        while i + 60u64 <= got.to_u64() {
+            let r = out.view_range(i, got.to_u64())
             let len = std.bytes.load_u32_le(r, 0u64).to_u64()
             if len == 0u64 { break }
             let dir = std.bytes.load_u64_le(r, 16u64)
-            if dirs.len() == 0u64 || dirs[dirs.len() - 1u64] != dir { dirs.push(dir) }
-            if (std.bytes.load_u32_le(r, 40u64) & HARD_LINK_CHANGE) != 0u32 { relinked.push(std.bytes.load_u64_le(r, 8u64)) }
-            at += len
+            let n = news.dirs.len()
+            if n == 0u64 || news.dirs[n - 1u64] != dir { news.dirs.push(dir) }
+            if (std.bytes.load_u32_le(r, 40u64) & HARD_LINK_CHANGE) != 0u32 { news.relinked.push(std.bytes.load_u64_le(r, 8u64)) }
+            i += len
         }
-        ask.put_u64_le(0u64, std.bytes.load_u64_le(out.view_of(), 0u64))
+        at.next = std.bytes.load_u64_le(out.view_of(), 0u64)
     }
     shut(h)
-    if !whole { return .None }
-    dirs.sort_u64()
-    relinked.sort_u64()
-    .Some(Changes { dirs, relinked })
+    // The next call goes on from these, for as long as a window is open.
+    news.dirs.sort_u64()
+    news.dirs.dedup()
+    news.relinked.sort_u64()
+    news.relinked.dedup()
+    whole
+}
+
+/// What changed on `path`'s drive after `t` was scanned, up to where its journal stands then. When that no longer reaches back that far, NTFS is asked about
+/// every folder from `top` down. `None` when nothing can tell.
+fn changes(path: [u8], t: Tree, top: u32, workers: u64, meter: Meter) -> Option<(Journal, Changes)> needs { std.tasks.Tasks, DiskSys } {
+    let (at, news) = meter.followed(t) ?? (t.journal(), Changes.new())
+    if at.id != 0u64 && read_journal(path, mut at, mut news) { return .Some((at, news)) }
+    if !is_ntfs(path) { return .None }
+    // What it still has tells of small files too, and of what changes meanwhile.
+    at = journal(path, 0xFFFF_FFFF_FFFF_FFFFu64)
+    ask_all(t, top, workers, mut news)
+    if at.id == 0u64 || read_journal(path, mut at, mut news) { .Some((at, news)) } else { .None }
 }

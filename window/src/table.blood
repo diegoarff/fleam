@@ -32,12 +32,14 @@ priv fn columns(s: State, w: f32) -> Columns {
     let c = Columns { tick: 24.0, name: 0.0, place: 0.0, share: 0.0, size: 76.0, count: 0.0, changed: 0.0 }
     match s.tab {
         // In a narrow panel the names need the room more than the bars do.
+        .Tree if s.is_below() && w >= WIDE => { c.share = share_wide(w); c.count = 62.0; c.changed = 104.0 },
+        .Types if s.is_below() && w >= WIDE => { c.tick = 0.0; c.share = std.num.min(w * 0.45, 460.0); c.size = 76.0; c.count = 62.0 },
         .Tree => { if w >= 480.0 { c.share = 98.0 }; if w >= 560.0 { c.count = 62.0 }; if w >= 640.0 { c.changed = 104.0 } },
         .Types => { c.tick = 0.0; c.share = if w >= 340.0 { 92.0 } else { 42.0 }; c.size = 70.0; c.count = 46.0 },
-        _ => if s.is_table() { c.changed = 104.0 } else { c.tick = 0.0 },
+        _ => if s.is_table() { c.changed = 104.0; if s.is_below() { c.share = share_wide(w) } } else { c.tick = 0.0 },
     }
     c.name = w - 16.0 - c.tick - c.share - c.size - c.count - c.changed
-    if s.tab is .Files && c.tick > 0.0 { c.place = std.f32.round(c.name * 0.5); c.name -= c.place }
+    if (s.tab is .Files && c.tick > 0.0) || (s.tab is .Tree && s.is_flat()) { c.place = std.f32.round(c.name * if s.tab is .Tree { 0.4 } else { 0.5 }); c.name -= c.place }
     c
 }
 
@@ -72,6 +74,7 @@ fn listing(s: State, c: Look, t: fleam.Tree, now: u64, w: f32, h: f32, mut m: Sc
         if s.tab is .Tree { for l in s.rows.lines { most = std.num.max(most, l.depth) } }
         let step = std.num.min(13.0, k.name * 0.42 / most.to_f32())
         let table = s.is_table()
+        let most = if s.is_flat() && !table { s.heaviest(t) } else { 0u64 }
         m.pane = Pane { room: h - top, w: w - BAR }
         m.list = v.scope_id().child("rolling")
         rolling(s, c, w, h - top, mut v, { i, mut v =>
@@ -84,7 +87,7 @@ fn listing(s: State, c: Look, t: fleam.Tree, now: u64, w: f32, h: f32, mut m: Sc
                         title,
                         amount,
                         match group { .Lately => .Some(Icon.Clock), .Risky | .Never => .Some(Icon.Alert), _ => .None },
-                        if !(group is .Hits | .Listed && s.any_can_go(t)) { .None } else if s.all_go(t) { .Some(("Keep all", Msg.KeepAll)) } else { .Some(("Select all", Msg.All)) },
+                        if !(group is .Hits | .Listed && s.any_can_go(t)) { .None } else if s.all_go(t) { .Some(("Unselect all", Msg.KeepAll)) } else { .Some(("Select all", Msg.All)) },
                         s.tall(),
                         w - BAR,
                         s.after(),
@@ -95,7 +98,7 @@ fn listing(s: State, c: Look, t: fleam.Tree, now: u64, w: f32, h: f32, mut m: Sc
                 .Why { hit } => note_row(
                     c,
                     i,
-                    if s.goes(t, what_of(hit)) && s.risk(t, hit) is .Some(why) { "Careful: $why." } else { "" },
+                    if s.goes(t, what_of(hit)) && s.risk(t, hit) is .Some(why) { "Warning: $why." } else { "" },
                     c.grew,
                     LEFT,
                     s.tall(),
@@ -106,9 +109,9 @@ fn listing(s: State, c: Look, t: fleam.Tree, now: u64, w: f32, h: f32, mut m: Sc
                 .At { what } => if table {
                     line(s, c, t, i, what, k, step, mut v)
                 } else {
-                    row(s, c, t, i, row_for(s, c, t, s.rows.lines[i]), w - BAR, mut m.album, mut v)
+                    row(s, c, t, i, row_for(s, c, t, s.rows.lines[i]), most, w - BAR, mut m.album, mut v)
                 },
-                _ => row(s, c, t, i, row_for(s, c, t, s.rows.lines[i]), w - BAR, mut m.album, mut v),
+                _ => row(s, c, t, i, row_for(s, c, t, s.rows.lines[i]), most, w - BAR, mut m.album, mut v),
             }
         })
     }
@@ -167,7 +170,14 @@ fn roll(s: State, ev: ui.InputEvent) -> ui.Reply<Msg> {
 priv fn heads(s: State, c: Look, k: Columns, w: f32, mut v: ui.View<Msg>) {
     v.col("heads", ui.Box { w: px(w), h: px(HEADS) }) { mut v =>
         v.row("names", ui.Box { w: px(w), h: px(HEADS - 1.0), align: .Center }) { mut v =>
-            let (what, share, count) = if s.tab is .Types { ("Type", "Share", "Files") } else { ("Name", "Of parent", "Items") }
+            let (what, share, count) = if s.tab is .Types { ("Type", "Share", "Files") } else { ("Name", if s.tab is .Tree { "Of parent" } else { "Share" }, "Items") }
+            if s.tab is .Apps && s.known.opened && s.is_flat() {
+                let at = s.spots(w - BAR)
+                head(s, c, what, .Name, at.note - 8.0, false, mut v)
+                head(s, c, "Last opened", .Changed, at.bar - at.note, false, mut v)
+                head(s, c, "Size", .Size, at.end - at.bar + 8.0, true, mut v)
+                return
+            }
             if (s.tab is .Apps && s.known.opened) || (s.tab is .Files && !s.is_table()) {
                 // The rows say under the name when somebody last opened the app or changed the file, so these are no columns.
                 v.row("by", ui.Box { w: px(k.name + k.tick + 8.0), align: .Center, pad: ui.Insets { left: 8.0 } }) { mut v =>
@@ -178,7 +188,7 @@ priv fn heads(s: State, c: Look, k: Columns, w: f32, mut v: ui.View<Msg>) {
             } else {
                 head(s, c, what, .Name, k.name + k.tick + 8.0, false, mut v)
             }
-            if k.place > 0.0 { v.row("place", ui.Box { w: px(k.place) }) { mut v => v.text("name", "Folder", v.style(ink(c.small, c.faint))) } }
+            if k.place > 0.0 { v.row("place", ui.Box { w: px(k.place) }) { mut v => v.text("name", if s.tab is .Tree { "What it is" } else { "Folder" }, v.style(ink(c.small, c.faint))) } }
             if k.share > 0.0 { v.row("share", ui.Box { w: px(k.share), justify: .End }) { mut v => v.text("name", share, v.style(ink(c.small, c.faint))) } }
             head(s, c, "Size", .Size, k.size, true, mut v)
             if k.count > 0.0 { head(s, c, count, .Count, k.count, true, mut v) }
@@ -206,7 +216,7 @@ priv fn head(s: State, c: Look, name: str, by: By, w: f32, right: bool, mut v: u
 }
 
 /// Writes `text` on a row, in the middle of `y..y + tall`.
-priv fn word(text: str, font: ui.Font, color: ui.Color, x: f32, y: f32, tall: f32, mut v: ui.View<Msg>) {
+fn word(text: str, font: ui.Font, color: ui.Color, x: f32, y: f32, tall: f32, mut v: ui.View<Msg>) {
     let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x, y + (tall - LINE) / 2.0, wide(text, font) + 2.0, LINE), color, font })
 }
 
@@ -218,21 +228,26 @@ fn warning(c: Look, text: str, x: f32, y: f32, tall: f32, mut v: ui.View<Msg>) {
 }
 
 /// The same as [[word]], so that it ends at `right`.
-priv fn cell(text: str, font: ui.Font, color: ui.Color, right: f32, tall: f32, mut v: ui.View<Msg>) {
+fn cell(text: str, font: ui.Font, color: ui.Color, right: f32, tall: f32, mut v: ui.View<Msg>) {
     word(text, font, color, right - wide(text, font), 0.0, tall, mut v)
 }
 
-/// A number for a share, with a bar where the column is wide enough.
-priv fn share(c: Look, hue: ui.Color, part: u64, all: u64, right: f32, w: f32, tall: f32, mut v: ui.View<Msg>) {
+/// A number for a share, with a bar where the column is wide enough, which starts `in_` further to the right.
+priv fn share(c: Look, hue: ui.Color, part: u64, all: u64, right: f32, w: f32, in_: f32, tall: f32, mut v: ui.View<Msg>) {
     cell(percent(part, all), c.small, c.dim, right, tall, mut v)
     if w < 88.0 { return }
-    let of = if all == 0u64 { 0.0 } else { std.num.min((part.to_f64() / all.to_f64()).to_f32(), 1.0) }
-    let left = right - 88.0
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, tall / 2.0 - 2.5, 44.0, 5.0), fill: c.line, radius: c.corner(2.5) })
-    if of > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, tall / 2.0 - 2.5, std.num.max(44.0 * of, 2.0), 5.0), fill: hue, radius: c.corner(2.5) }) }
+    let long = std.num.max(w - 54.0, 44.0) - in_
+    bar(c, hue, part, all, ui.Rect.new(right - 44.0 - long, tall / 2.0 - 2.5, long, 5.0), mut v)
 }
 
-priv fn glyph(what: What, hue: ui.Color, c: Look, x: f32, y: f32, mut v: ui.View<Msg>) {
+/// As much of a line at `at` as `part` is of `all`.
+fn bar(c: Look, hue: ui.Color, part: u64, all: u64, at: ui.Rect, mut v: ui.View<Msg>) {
+    let of = if all == 0u64 { 0.0 } else { std.num.min((part.to_f64() / all.to_f64()).to_f32(), 1.0) }
+    let _ = v.paint_rect(ui.PaintRect { at, fill: c.line, radius: c.corner(at.h / 2.0) })
+    if of > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at.x, at.y, std.num.max(at.w * of, 2.0), at.h), fill: hue, radius: c.corner(at.h / 2.0) }) }
+}
+
+fn glyph(what: What, hue: ui.Color, c: Look, x: f32, y: f32, mut v: ui.View<Msg>) {
     match what {
         .Dir { .. } => {
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y - 5.5, 6.5, 5.0), fill: mix(c.panel, hue, 0.72), radius: c.corner(1.5) })
@@ -331,8 +346,8 @@ priv fn hears(s: State, ix: u64, move shine: Shine, box: f32, mut v: ui.View<Msg
     }
     let own = hit_at(item) is .Some(_) && s.stage is .Choose
     v.on_input(|move ev| match ev.kind {
-        .Move => if s.shine != shine { .Send(Msg.Shine { on: shine.clone() }) } else { .Pass },
-        .Leave => if s.shine != Shine.Everything { .Send(Msg.Shine { on: .Everything }) } else { .Pass },
+        .Move => if !s.aims_at(shine) { .Send(Msg.Shine { on: shine.clone() }) } else { .Pass },
+        .Leave => if !s.aims_at(.Everything) { .Send(Msg.Shine { on: .Everything }) } else { .Pass },
         .Down { button: .Left, clicks } => {
             let .Some(hit) = about else { return .Pass }
             if !own || ev.x < box {
@@ -368,11 +383,13 @@ priv fn lock(s: State, c: Look, t: fleam.Tree, ix: u64, h: fleam.Hit, w: f32, ta
     }
 }
 
-/// A row with a title, a note under it, and an amount.
-priv fn row(s: State, c: Look, t: fleam.Tree, ix: u64, r: Row, w: f32, mut a: Album, mut v: ui.View<Msg>) {
+/// A row with a title, a note under it, and an amount. In a flat list all of them are in one line, with a bar for how the amount compares to `most`.
+priv fn row(s: State, c: Look, t: fleam.Tree, ix: u64, r: Row, most: u64, w: f32, mut a: Album, mut v: ui.View<Msg>) {
+    let (flat, at) = (s.is_flat(), s.spots(w))
     let start = LEFT + s.rows.lines[ix].depth.to_f32() * 18.0
     let left = start + r.lead()
-    let end = w - s.after()
+    let item = s.rows.lines[ix].item
+    let end = if flat && !(item is .Deed { .. }) { at.end } else { w - s.after() }
     let tall = s.tall()
     let font = if r.strong { c.title } else { c.text }
     v.row_at("row", ix, ui.Box {
@@ -383,10 +400,10 @@ priv fn row(s: State, c: Look, t: fleam.Tree, ix: u64, r: Row, w: f32, mut a: Al
         justify: .SpaceBetween,
     }) { mut v =>
         v.on_click(Msg.Press { row: ix })
-        let top = (tall - ROW) / 2.0
-        let high: f32 = if r.note == "" { tall - 2.0 * top } else { 25.0 }
+        let top = if flat { 0.0 } else { (tall - ROW) / 2.0 }
+        let high: f32 = if flat { tall } else if r.note == "" { tall - 2.0 * top } else { 25.0 }
         if !c.print && r.photo is .None && r.what is .Some(what) { glyph(what, r.dot ?? c.dim, c, start + 9.5, tall / 2.0, mut v) }
-        let room = end - wide(r.amount, font) - 12.0 - left
+        let room = (if flat && r.note != "" { at.note } else { end - wide(r.amount, font) }) - 12.0 - left
         word(
             // Only a file or a folder has a name whose end says something.
             if r.tail || r.strong { fit(r.title, font, room, r.tail) } else { fit_name(r.title, font, room, 0u64) }, font,
@@ -395,8 +412,16 @@ priv fn row(s: State, c: Look, t: fleam.Tree, ix: u64, r: Row, w: f32, mut a: Al
         word(r.amount, font, if r.faded { c.faint } else { c.ink }, end - wide(r.amount, font), top, high, mut v)
         let sign: f32 = if r.mark is .Some(_) { 17.0 } else { 0.0 }
         if r.note != "" {
-            let note = fit(r.note, c.small, end - left - sign, r.note_tail)
-            if r.tone is .Care { warning(c, note, left + sign, top + 20.0, 18.0, mut v) } else { word(note, c.small, c.of(r.tone), left + sign, top + 20.0, 18.0, mut v) }
+            let (x, y, h): (f32, f32, f32) = if flat { (at.note + sign, 0.0, tall) } else { (left + sign, top + 20.0, 18.0) }
+            let note = fit(r.note, c.small, if flat { at.note_w - sign } else { end - left - sign }, r.note_tail)
+            if r.tone is .Care { warning(c, note, x, y, h, mut v) } else { word(note, c.small, c.of(r.tone), x, y, h, mut v) }
+        }
+        if flat && s.weight(t, item) > 0u64 {
+            let hue = if r.tick is .Some(k) && k.0 is .All { c.red } else if r.dot is .Some(dot) { dot } else if r.sign is .Some(k) { k.1 } else if r.tone is .Good || (item is .Kind { rule } && s.kind(rule) is .Some(i) && s.load.kinds[i].is_safe()) { c.good } else { c.neutral() }
+            bar(c, if r.faded { c.faint } else { hue }, s.weight(t, item), most, ui.Rect.new(at.bar, tall / 2.0 - 2.5, at.bar_w, 5.0), mut v)
+        }
+        if flat && s.searching() && item is .At { what } && changed_at(t, what) != 0u32 {
+            cell(ago(fleam.days_since(t, changed_at(t, what))), c.small, c.dim, w - s.after(), tall, mut v)
         }
         if r.tick is .Some(k) {
             v.row("mark", ui.Box { w: px(start), h: px(tall), align: .Center, justify: .End, pad: ui.Insets { right: 10.0 } }) { mut v =>
@@ -417,10 +442,11 @@ priv fn row(s: State, c: Look, t: fleam.Tree, ix: u64, r: Row, w: f32, mut a: Al
         }
         if r.photo is .Some(file) {
             let image = a.get(t, file, key_at(t, file, 1u64), PHOTO, PHOTO, true, 0.0)
+            let side = if flat { PHOTO - 4.0 } else { PHOTO }
             v.row("photo", ui.Box { w: .Fill, h: px(tall), align: .Center }) { mut v =>
                 v.stack("on", ui.Box {
-                    w: px(PHOTO),
-                    h: px(PHOTO),
+                    w: px(side),
+                    h: px(side),
                     style: v.style(ui.Style {
                         bg: .Some(mix(c.panel, r.dot ?? c.dim, 0.3)),
                         radius: c.corner(5.0),
@@ -428,7 +454,7 @@ priv fn row(s: State, c: Look, t: fleam.Tree, ix: u64, r: Row, w: f32, mut a: Al
                         opacity: if r.faded { 0.4 } else { 1.0 },
                     }),
                 }) { mut v =>
-                    if !image.is_none() { v.image("it", ui.Size { w: PHOTO, h: PHOTO }, image) }
+                    if !image.is_none() { v.image("it", ui.Size { w: side, h: side }, image) }
                 }
             }
         }
@@ -436,7 +462,8 @@ priv fn row(s: State, c: Look, t: fleam.Tree, ix: u64, r: Row, w: f32, mut a: Al
             v.row("kind", ui.Box { w: .Fill, h: px(tall), align: .Center, pad: ui.Insets { left: 9.0 } }) { mut v => swatch(mut v, c, s.paint(c, t, what)) }
         }
         if r.mark is .Some(what) {
-            v.row("says", ui.Box { w: .Fill, h: px(tall), align: .End, pad: ui.Insets { left: r.lead(), bottom: tall - top - 35.0 } }) { mut v =>
+            let spot = if flat { ui.Insets { left: at.note - start } } else { ui.Insets { left: r.lead(), bottom: tall - top - 35.0 } }
+            v.row("says", ui.Box { w: .Fill, h: px(tall), align: if flat { .Center } else { .End }, pad: spot }) { mut v =>
                 icon(mut v, "how", what, 12.0, c.of(r.tone))
             }
         }
@@ -446,7 +473,7 @@ priv fn row(s: State, c: Look, t: fleam.Tree, ix: u64, r: Row, w: f32, mut a: Al
                 h: px(tall),
                 align: .Center,
                 justify: .Center,
-                pad: ui.Insets { bottom: tall - 2.0 * top - high },
+                pad: ui.Insets { bottom: if flat { 0.0 } else { tall - 2.0 * top - high } },
             }) { mut v =>
                 icon(mut v, "way", to, 12.0, c.dim)
             }
@@ -512,8 +539,12 @@ priv fn line(s: State, c: Look, t: fleam.Tree, ix: u64, what: What, k: Columns, 
             .Rest { count, .. } => many(count, "smaller item"),
         }
         word(fit_name(name, c.text, ends - x - 28.0, 0u64), c.text, if rest { c.dim } else { c.ink }, x + 20.0, 0.0, FLAT, mut v)
+        if tree && k.place > 0.0 && hit is .Some(h) {
+            let (says, tone) = s.reason(t, h)
+            word(fit(says, c.small, k.place - 14.0, false), c.small, c.of(tone), ends, 0.0, FLAT, mut v)
+        }
         // The map shows one folder of the tree.
-        let note = if !tree || hit is .None {
+        let note = if !tree || hit is .None || k.place > 0.0 {
             ""
         } else if s.dir != 0u32 && what == (What.Dir { dir: s.dir }) {
             "on the map"
@@ -528,8 +559,8 @@ priv fn line(s: State, c: Look, t: fleam.Tree, ix: u64, what: What, k: Columns, 
         if k.share > 0.0 {
             share(
                 c, if rest { c.faint } else { hue }, size_of(t, what),
-                match what { .Dir { dir } => t.disk(if dir == 0u32 { 0u32 } else { t.parent(dir) }), _ => t.disk(dir_of(t, what)) },
-                right, k.share, FLAT, mut v,
+                if !tree { t.disk(s.dir) } else { match what { .Dir { dir } => t.disk(if dir == 0u32 { 0u32 } else { t.parent(dir) }), _ => t.disk(dir_of(t, what)) } },
+                right, k.share, if k.place > 0.0 && tree { 8.0 * std.num.min(depth, 8u32).to_f32() } else { 0.0 }, FLAT, mut v,
             )
         }
         right += k.size
@@ -583,7 +614,7 @@ priv fn type_line(s: State, c: Look, ix: u64, at: u64, k: Columns, mut v: ui.Vie
         let start = 8.0 + wide(name, c.text) + 8.0
         if start + wide(says, c.small) < k.name { word(says, c.small, c.faint, start, 0.0, FLAT, mut v) }
         let right = 8.0 + k.name + k.share
-        share(c, if s.lens is .Kind { c.dots[s.rows.sorts[at].index()] } else { c.faint }, y.disk, sum, right, k.share, FLAT, mut v)
+        share(c, if s.lens is .Kind { c.dots[s.rows.sorts[at].index()] } else { c.faint }, y.disk, sum, right, k.share, 0.0, FLAT, mut v)
         cell(bytes(y.disk), c.text, c.ink, right + k.size, FLAT, mut v)
         cell(number(y.files), c.small, c.dim, right + k.size + k.count, FLAT, mut v)
     }
@@ -622,7 +653,7 @@ fn choices(s: State, t: fleam.Tree, h: fleam.Hit) -> Vec<Choice> {
     let rows: Vec<Choice> = []
     if s.stage is .Choose {
         if h != (fleam.Hit.Dir { dir: s.dir }) {
-            rows.push(Choice { what: .Folder, label: if h is .Dir { .. } { "Look inside" } else { "Go to its folder" }, cap: "Enter", does: Msg.Open })
+            rows.push(Choice { what: .Folder, label: if h is .Dir { .. } { "Open" } else { "Open containing folder" }, cap: "Enter", does: Msg.Open })
         }
         if h is .File { file } {
             let ext = fleam.ext_of(t.file_name(file))
@@ -630,20 +661,20 @@ fn choices(s: State, t: fleam.Tree, h: fleam.Hit) -> Vec<Choice> {
         }
     }
     if photo_of(t, h) is .Some(_) { rows.push(Choice { what: .Play, label: "Open", cap: "O", does: Msg.View }) }
-    rows.push(Choice { what: .Out, label: if std.os.target() is .Windows { "Show in Explorer" } else { "Show in files" }, cap: "E", does: Msg.Show })
+    rows.push(Choice { what: .Out, label: "Show in ${files_name()}", cap: "E", does: Msg.Show })
     rows.push(Choice { what: .Copy, label: "Copy path", cap: "C", does: Msg.Copy })
     if h is .Dir { dir } && s.trees.told.get_view(dir) is .Some(w) && w.remove() is .Some(command) {
-        rows.push(Choice { what: .Branch, label: "Copy the remove command", cap: "", does: Msg.Text { text: command } })
+        rows.push(Choice { what: .Branch, label: "Copy remove command", cap: "", does: Msg.Text { text: command } })
     }
     if s.thrown_of(t, h) is .Some(i) {
-        rows.push(Choice { what: .Undo, label: "Put ${std.path.file_name(s.known.thrown[i].was) ?? "it"} back", cap: "", does: Msg.Restore { hit: h } })
+        rows.push(Choice { what: .Undo, label: "Restore ${std.path.file_name(s.known.thrown[i].was) ?? "item"}", cap: "", does: Msg.Restore { hit: h } })
     }
     if s.stage is .Left { return rows }
     if s.app_of(t, h) is .Some(i) {
         rows.push(Choice { what: .Cross, label: "Uninstall ${s.known.apps[i].name}…", cap: "", does: Msg.Dialog { dialog: .Uninstall { app: i } } })
         if s.is_app(i, h) { return rows }
     }
-    if s.is_trash(t, h) { rows.push(Choice { what: .Bin, label: "Empty the ${bin_name()}…", cap: "", does: Msg.Dialog { dialog: .Empty } }) }
+    if s.is_trash(t, h) { rows.push(Choice { what: .Bin, label: "Empty ${bin_name()}…", cap: "", does: Msg.Dialog { dialog: .Empty } }) }
     if s.stays(t, h) is .Some(_) { return rows }
     let goes = s.goes(t, what_of(h))
     if !goes && !s.can_go(t, h) {
@@ -655,18 +686,18 @@ fn choices(s: State, t: fleam.Tree, h: fleam.Hit) -> Vec<Choice> {
     }
     // The review can only keep what it lists.
     if s.stage is .Choose || s.items.any(|l: Leaving| -> bool { l.hit == h }) {
-        rows.push(Choice { what: .Check, label: if goes { "Keep it" } else { "Select" }, cap: "Space", does: Msg.Mark })
+        rows.push(Choice { what: .Check, label: if goes { "Unselect" } else { "Select" }, cap: "Space", does: Msg.Mark })
     }
     if s.stage is .Choose {
         rows.push(Choice {
             what: .Bin,
             // What tools make again is deleted when it goes by way of the review.
             label: if s.risk(t, h) is .None {
-                "Move to the ${bin_name()} now"
+                "Move to ${bin_name()}"
             } else if h is .Dir { dir } && s.junk_of(dir) is .Some(_) {
                 "Delete…"
             } else {
-                "Move to the ${bin_name()}…"
+                "Move to ${bin_name()}…"
             },
             cap: if s.any() { "" } else { "Delete" },
             does: Msg.Toss,

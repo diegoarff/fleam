@@ -31,7 +31,7 @@ priv fn handed(what: str) -> bool needs { std.sys.Process } {
 
 /// Lets the user choose a folder in a dialog of the desktop, `None` when they close it. The error says that there is no such dialog.
 fn choose(from: str) -> Result<Option<str>, bool> needs { std.sys.Process } {
-    let title = "Choose a folder to look at"
+    let title = "Choose folder"
     let ways: [[str]; 2] = [
         ["zenity", "--file-selection", "--directory", "--title=$title", "--filename=$from/"],
         ["kdialog", "--title", title, "--getexistingdirectory", from.clone()],

@@ -37,17 +37,19 @@ The bar at the top is the whole disk, split by what the space is for. Below it, 
 | Browse | every folder as a tree, the large files, and the bytes each file type takes |
 | Apps | installed programs and games, and when you last opened them; on Linux this tab is called Games and lists those of Steam |
 
+`M`, or the button beside the search, puts the map below the list, across the whole window. The list then has a line for each thing, with what it is, a bar for its share of the folder around it, its size and its date. The bars start further to the right with each folder you open. The place beside the list says what helps to decide about the thing you picked or point at: whether it is safe to delete, how it comes back, and the largest things in it. While nothing is picked it lists the file types in the folder, and a click on one lists its files. Drag the edge above the map to give either of them more room, or double-click it for the usual height. Press `M` again to put the map back. A narrow window keeps its one layout.
+
 The amounts under "Pick for me" on the first tab select only as much as you need. They take the safest things first, and nothing that you would have to download again. A clock on an amount says that part of it is in use lately. Point at any amount that takes more than the safe files, and fleam says how much more.
 
-The map and the lists follow each other. Point at a row and its place on the map lights up. Click a rectangle and the tree opens down to it. Point at a type and every file of that type stands out. A folder has the color of the kind that takes most of its space, and `L` colors the map by age instead.
+The map and the lists follow each other. Rest the pointer on a row and its place on the map lights up. Click a rectangle and the tree opens down to it. Point at a type and every file of that type stands out. A folder has the color of the kind that takes most of its space. The icons above the map, or `L`, color it by age instead, or by what grew since an earlier scan.
 
 A search, a filter of a list, and a click on a kind or an age above the map all dim what does not match. A kind or an age also filters the list in Files. "Only these" (`S`) then makes the map from the matches alone, so that small ones become large enough to see. Sizes there say how much of a folder that is, such as "1.2 GB of 45 GB". The same button, or Escape, brings the whole map back.
 
 Inside a folder, the names above the map give the sizes in that folder. The bar stays the whole disk.
 
-`V` shows the same map in layers. Each folder from the one you are in down to the thing you picked gets a sheet of its own, and the sheets stand above each other. The box that leads on is lit, and a line runs through these boxes from sheet to sheet. When nothing is picked, the line follows the largest box, or with a filter on, the one that holds the most of what matches. At most five sheets fit, fewer in a low window, and a deep path then says how many folders it leaves out. Click a box to pick it, double-click it to go in, and drag to turn the sheets. The wheel goes a folder down or up, Up and Down move along the line, Left and Right move to the next box on the sheet, and Escape lays the map flat again. A narrow window has only the flat map.
+`V`, or the icon above the map, shows the same map in layers. Each folder from the one you are in down to the thing you picked gets a sheet of its own, and the sheets stand above each other. The box that leads on is lit, and a line runs through these boxes from sheet to sheet. When nothing is picked, the line follows the largest box, or with a filter on, the one that holds the most of what matches. At most five sheets fit, fewer in a low window, and a deep path then says how many folders it leaves out. Click a box to pick it, double-click it to go in, and drag to turn the sheets. The wheel goes a folder down or up, Up and Down move along the line, Left and Right move to the next box on the sheet, and Escape lays the map flat again. A narrow window has only the flat map.
 
-During the first scan of a place the map shows what fleam has found so far, with every folder down to the third level. It has no colors yet and takes no clicks. On Windows, a scan with administrator rights shows a count instead, because the file table gives the paths only at its end.
+During the first scan of a place the map shows what fleam has found so far, with every folder down to the third level. It uses the same category colors as the final map, and you can open folders in it and go back up while sizes still grow. Nothing can be selected or deleted until the scan ends, and Escape stops the scan. On Windows, a scan with administrator rights shows a count instead, because the file table gives the paths only at its end.
 
 Photos, videos and PDF files appear as pictures, on the map and in the lists. A folder with 1,100 photos fills in about a second, because fleam reads the small picture that a camera stores in each photo. On Windows the pictures come from the system, for every file that Explorer has a preview for. On Linux fleam decodes JPEG and PNG files and the previews in raw files itself, and takes the rest from the thumbnails that the desktop has made.
 
@@ -75,7 +77,13 @@ The same field starts actions, such as finding duplicates, emptying the trash or
 
 Nothing is selected when the window opens. Check what should go, or press the button at the bottom right for all caches that tools make again. To keep something in a folder that is selected, clear its box. The rest stays selected, except files under 256 KiB beside it, which have no box of their own. "Review" lists what leaves, how much of it is free at once and how much goes to the trash. Nothing is deleted for good before you confirm that list.
 
-fleam deletes for good only what a tool can rebuild. Everything else goes to the trash, or to the Recycle Bin on Windows, and takes space until you empty it. Ctrl+Z puts the last things back, then the ones before them. An item in the trash has a "Put it back" button, and the trash itself has one that empties it.
+fleam deletes for good only what a tool can rebuild. Everything else goes to the trash, or to the Recycle Bin on Windows, and takes space until you empty it. Ctrl+Z puts the last things back, then the ones before them. An item in the trash has a "Restore" button, and the trash itself has one that empties it.
+
+A deletion runs in the background. You can browse, select, scan again or look at another folder meanwhile, and what you delete next waits its turn. The line at the bottom says how much of the space came free already, and its bar counts the files.
+
+"Stop" beside that line, or Escape, stops the deletion and everything that waits for it. What is gone by then stays gone. fleam says how much came free and lists what stayed. A folder that lost nothing yet gets its name back. One that was half deleted keeps a name that ends in `.fleam-deleting`, and the next review offers to delete the rest. Moving several things to the trash stops in the same way, between two of them, and Ctrl+Z puts back those that moved. Three things run to their end: moving a single thing to the trash, putting things back, and emptying the Recycle Bin, which Windows does in one step.
+
+If you close the window during a deletion, fleam stops the deletion first.
 
 The Delete key moves the highlighted thing to the trash without a review. When you have already selected something, it adds the highlighted thing to that and opens the review. When that could break an app, or takes the data of one with it, the key opens the review and says what the risk is.
 
@@ -103,17 +111,19 @@ fleam refuses to delete the system, your home folder and folders that many progr
 | `1`, `2`, `3` | clean up, browse, apps |
 | `L` | color the map by kind or by age |
 | `V` | show the map flat or in layers |
+| `M` | put the map below the list, or beside it |
 | `S`, or Ctrl+S in the search | show only what matches, or everything again |
-| `E`, `C` | show in the file manager, copy the path |
+| `E`, `C` | show in the file manager (Explorer on Windows), copy the path |
 | `O` | open a picture, a video or a PDF file |
 | F5 | scan again |
+| Escape | close what is open; with nothing open, stop a deletion; after that, go back a step |
 | `?` | list the keys |
 
 Tab reaches every button, and stops once at the map and once at the list. Inside those the arrows move, Enter opens and Space selects. In the search, the arrows go through what it found while the field keeps the other keys. After an arrow key, Space selects. Tab goes into the list, where the whole table applies. The right mouse button, or Shift+F10, opens a menu with the same actions.
 
 The window has three themes: light, dark, and Blood, which is near black and gray with red. In Blood, dots and lines tell the kinds of files apart, and a box of plain red is what you selected. The button beside the help button lists them, and Ctrl+K finds each by name.
 
-The window opens with the panel width and theme you left it with. `--theme light`, `--theme dark` or `--theme blood` picks the theme. `--show`, `--lens`, `--layers`, `--find` and `--pick` start it elsewhere.
+The window opens with the theme, the layout and the sizes you left it with. `--theme light`, `--theme dark` or `--theme blood` picks the theme. `--below` puts the map below the list. `--show`, `--lens`, `--layers`, `--find` and `--pick` start it elsewhere.
 
 ## Speed
 
@@ -124,7 +134,7 @@ fleam saves every scan. The next question about that directory, or about anythin
 | fleam, asked again | 129 ms | 134 ms | 10 ms |
 | fleam, refresh | 1.63 s | 0.41 s | 61 ms |
 | fleam, first scan | 4.80 s | 7.68 s | 0.17 s |
-| fleam, first scan with administrator rights |  | 1.84 s |  |
+| fleam, first scan with administrator rights |  | 1.56 s |  |
 | WizTree, with administrator rights |  | 4.20 s |  |
 | disktree, asked again | 4.15 s |  | 0.38 s |
 | diskus | 5.16 s | 35 s | 0.29 s |
@@ -141,7 +151,7 @@ The first scan has to visit every file, so it is only as fast as the system list
 
 One 8-core Ryzen PC ran all of these, Linux under WSL 2, with the file tables already in memory. The home directory and C: columns are the best of several runs for fleam, the best of three for WizTree and the better of two for the others, except that disktree refreshed once. The last column is the mean of at least eight. The other tools are WizTree 4.31 and the command line of disktree 1.6.0, diskus 0.9.0, gdu 6.0.0, bdu 0.1.3, dust 1.2.8, dua 3.2.0 and pdu 0.24.1. An empty cell means the tool was not run there. dust used 2.8 GB of memory for the home directory and fleam 0.2 GB. WinDirStat was not run.
 
-With administrator rights, fleam and WizTree read the NTFS file table instead of listing folders. fleam took 1.84, 1.89 and 1.98 s for C:, with the table read from the SSD each time, and WizTree 4.20, 4.39 and 4.41 s by its own timer. fleam found 2,151,734 files and folders, and WizTree had found 2,151,376 a few hours before. Right after a normal scan fleam took 4.0 and 5.0 s, because Windows first writes out what it holds for the drive. WizTree was not timed in that situation.
+With administrator rights, fleam and WizTree read the NTFS file table instead of listing folders. fleam took 1.56, 1.57 and 1.57 s for C:, with the table read from the SSD each time, and WizTree 4.20, 4.39 and 4.41 s by its own timer. fleam found 2,158,089 files and folders, and WizTree had found 2,151,376 on an earlier day. Right after a normal scan fleam took 4.0 and 5.0 s, because Windows first writes out what it holds for the drive. WizTree was not timed in that situation.
 
 ## What the numbers mean
 
@@ -159,13 +169,13 @@ On filesystems such as Btrfs and XFS, copies and snapshots can share their block
 | `refreshed` | checked every directory and measured the ones that changed |
 | `measured` | measured every file |
 
-`--max-age 0` asks for a refresh and `--full` for a full scan. A refresh can miss three things. One is a new hard link to an old file, which then counts twice until such files add up to 16 MiB. On Windows that happens only with files under 256 KiB. Another, only on Linux, is a file that took less than 256 KiB at the last scan and grew in place after nobody had written to it for ten minutes. The third is a hard link made or deleted outside the scanned folder, which changes `frees`. `--full` gets all three right. When a whole disk filled up by 1 GiB more than a refresh can explain, fleam measures every file by itself, and `fleam grew` does so for a folder too. Otherwise `unexplained` in the JSON says how many bytes came into use that fleam cannot place. They are outside the scanned folder, or in a file that only `--full` sees.
+`--max-age 0` asks for a refresh and `--full` for a full scan. A refresh can miss three things. One is a new hard link to an old file, which then counts twice until such files add up to 16 MiB. On Windows that happens only with files under 256 KiB. Another, on Linux and when [the change journal of Windows](#windows) does not reach back to the last scan, is a file that took less than 256 KiB at the last scan and grew in place after nobody had written to it for ten minutes. The third is a hard link made or deleted outside the scanned folder, which changes `frees`. `--full` gets all three right. When a whole disk filled up by 1 GiB more than a refresh can explain, fleam measures every file by itself, and `fleam grew` does so for a folder too. With a change journal that reaches back to the last scan, only `fleam grew` does. The journal names every file that changed, so the rest is where you may not look, such as in the restore points of Windows. Otherwise `unexplained` in the JSON says how many bytes came into use that fleam cannot place. They are outside the scanned folder, where you may not look, or in a file that only `--full` sees.
 
 fleam reads a saved scan only when a checksum of the whole file is right. If a crash cut the file short or another program wrote to it, fleam scans again.
 
 fleam stays on one filesystem and lists the mount points it skipped. It does not open them, so a network drive that does not answer cannot hold it up. On Btrfs, a scan of `/` includes `/home` and every other subvolume that is mounted inside, each once. Subvolumes that are not mounted, such as snapshots, are skipped.
 
-Saved scans live in `~/.cache/fleam`, or in `fleam` in `XDG_CACHE_HOME` when that is set, or in `%LOCALAPPDATA%\fleam` on Windows. A scan of a million files and folders takes about 16 MB there. For each folder that you ask about, fleam keeps the last scan and an older one to measure growth from, and removes them when the folder is gone or when they are 90 days old. Set `FLEAM_CACHE` to keep saved scans elsewhere.
+Saved scans live in `~/.cache/fleam`, or in `fleam` in `XDG_CACHE_HOME` when that is set, or in `%LOCALAPPDATA%\fleam` on Windows. A scan of a million files and folders takes about 18 MB there. For each folder that you ask about, fleam keeps the last scan and an older one to measure growth from, and removes them when the folder is gone or when they are 90 days old. Set `FLEAM_CACHE` to keep saved scans elsewhere.
 
 ## What clean deletes
 
@@ -203,7 +213,7 @@ In the JSON, `state` has a word for what became of each row, and `why` has the r
 | `denied` | you or the system cannot delete it |
 | `partly` | a part of it could not go, and `why` says where that is |
 
-fleam never follows a symlink or a junction out of a directory it deletes. It first renames the directory to a name that ends in `.fleam-deleting`, so no tool ever finds half a cache. Then it looks once more, and gives the directory its name back if anything in it was added, removed or edited since the plan. It goes by modification times, so it does not see a file that was replaced in place by one with an older time, as `cp -p` can do. If the computer stops in between, the next plan lists what is left of it. When something in the directory cannot go after all, fleam deletes the rest, prints where the remains are, and counts only the bytes that came back.
+fleam never follows a symlink or a junction out of a directory it deletes. It first renames the directory to a name that ends in `.fleam-deleting`, so no tool ever finds half a cache. It works on several directories at a time, and each gets that name only when its turn comes. Then it looks once more, and gives the directory its name back if anything in it was added, removed or edited since the plan. Windows can refuse that name while a program has something in the directory open; then nothing is deleted, fleam prints the name it has now, and the next plan lists it under that name. The check goes by modification times, so it does not see a file that was replaced in place by one with an older time, as `cp -p` can do. If fleam or the computer stops in between, the next plan lists what is left of it, and the directories whose turn did not come are whole. When something in the directory cannot go after all, fleam deletes the rest, prints where the remains are, and counts only the bytes that came back.
 
 fleam measures folders whose path is longer than 4,096 bytes but cannot clean inside them.
 
@@ -234,7 +244,9 @@ For the first two states fleam prints the command that removes the worktree, and
 
 `fleam.exe` reads names and sizes from directory listings and learns what changed from the NTFS change journal. Both work for a normal user.
 
-A normal user cannot open some folders, such as restore points. fleam prints how much space is in use in files you may not read, and the window calls it "Not scanned". With administrator rights fleam reads the drive's own file table, which lists every file. Run `fleam.exe --admin C:/`, or press "Use administrator rights" in the window. Windows asks for permission once. Only the scan runs with those rights. The program you use stays a normal one and reads the saved scan, also for later questions. You can then also ask about a folder that only an administrator may open, such as `fleam.exe ls "C:/System Volume Information"`. On one C: drive the scan accounted for 732.3 of the 734.3 GB in use, and on a 600 MB test drive for all of it.
+The journal holds the last changes of the whole drive, usually 32 MB of them, and a busy day can fill that. When it no longer reaches back to the last scan, a refresh asks NTFS for the dates of every folder and every file from 256 KiB up, and lists only the folders that changed. Other drives, such as a USB disk with exFAT, have no journal, and their folders do not say when something in them changed. There a refresh measures every file.
+
+A normal user cannot open some folders, such as restore points. fleam prints how much space is in use in files you may not read, and the window calls it "Not scanned". With administrator rights fleam reads the drive's own file table, which lists every file. Run `fleam.exe --admin C:/`, or press "Scan as administrator" in the window. Windows asks for permission once. Only the scan runs with those rights. The program you use stays a normal one and reads the saved scan, also for later questions. You can then also ask about a folder that only an administrator may open, such as `fleam.exe ls "C:/System Volume Information"`. On one C: drive the scan accounted for 732.3 of the 734.3 GB in use, and on a 600 MB test drive for all of it.
 
 Windows Defender checks a new unsigned program the first time it starts, which can take several seconds. Later starts take 0.1 s.
 

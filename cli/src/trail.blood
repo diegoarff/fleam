@@ -1,0 +1,30 @@
+/// Windows: the change journal of a drive forgets what is old. While a window of fleam is open, this reads it before it does, so that the next refresh
+/// has only that to look at.
+namespace fleam
+
+struct Trail {
+    /// Where the journal stood at the scan that this goes on from, and up to where it was read. The changes between are in `news`, unless some were `missed`.
+    since: Journal, to: Journal, news: Changes, missed: bool
+}
+
+fn Trail.new() -> Trail { let none = Journal { id: 0u64, next: 0u64 }; Trail { since: none, to: none, news: Changes.new(), missed: false } }
+
+/// Takes in what the journal of the drive of `path` says since `since`, which is that of the tree on show.
+pub fn Meter.follow(m: Meter, path: [u8], since: Journal) needs { DiskSys } {
+    if since.id == 0u64 { return }
+    m.trail.with { s =>
+        if s.since != since { s.since = since; s.to = since; s.news = Changes.new(); s.missed = false }
+        if !s.missed { s.missed = !read_journal(path, mut s.to, mut s.news) }
+    }
+}
+
+/// What changed since `t` was scanned, up to now, when the journal still has all of it.
+fn Meter.news(m: Meter, t: Tree) -> Option<Changes> needs { DiskSys } {
+    m.follow(t.root(), t.journal())
+    if m.followed(t) is .Some(got) { .Some(got.1) } else { .None }
+}
+
+/// The changes since `t` was scanned that [[Meter.follow]] took in, and up to where in the journal those are.
+fn Meter.followed(m: Meter, t: Tree) -> Option<(Journal, Changes)> {
+    m.trail.with { s => if s.since == t.journal() && s.since.id != 0u64 && !s.missed { .Some((s.to, s.news.clone())) } else { .None } }
+}

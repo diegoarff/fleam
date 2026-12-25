@@ -6,8 +6,16 @@ namespace fleam
 @derive(Copy)
 priv struct Inode { ino: u64, disk: u64, last: u32, top: u32, seen: u32, nlink: u16, outside: u16 }
 
-/// The inodes of one part, and which of them each row of its [[Sizes]] belongs to.
-priv struct Settled { inodes: Vec<Inode>, inode_of: Vec<u32> }
+/// One link occurrence bucketed into its inode part, in depth-first directory order.
+@derive(Copy)
+priv struct LinkUse { dir: u32, row: u32 }
+
+/// One sector charge or credit to a directory from hard-link settlement.
+@derive(Copy)
+priv struct Charge { dir: u32, delta: u64 }
+
+/// The inodes of one part, which of them each row of its [[Sizes]] belongs to, and its per-directory sector deltas.
+priv struct Settled { inodes: Vec<Inode>, inode_of: Vec<u32>, charges: Vec<Charge> }
 
 /// What a scan measured of a linked file. All names of an inode share one row, unless their sizes differ, for the file grew
 /// meanwhile or some names come from the last scan. `first` is the first row of the same inode.
@@ -25,6 +33,7 @@ priv struct Sizes {
 priv const PARTS: u64 = 16u64
 /// Until its inode is settled, a link is the number of its row in the low bits, this many, and that of its part above them.
 priv const PART_BITS: u32 = 28u32
+priv const ROW_MASK: u32 = (1u32 << PART_BITS) - 1u32
 
 /// Its high bits are well mixed in the product with any number, also when the numbers are far apart by the same step.
 const SPREAD: u64 = 0x9E37_79B9_7F4A_7C15u64
@@ -35,16 +44,19 @@ const SPREAD: u64 = 0x9E37_79B9_7F4A_7C15u64
 @inline priv fn slot_of(slots: Vec<u32>, ino: u64) -> u64 { (ino.wrapping_mul(SPREAD) << 4u64) >> (slots.len().leading_zeros() + 1u64) }
 
 /// The row of what `l` says about its inode, made when it is new.
+@overflow(wrap)
 priv fn Sizes.row_of(mut s: Sizes, l: LinkRec) -> u32 {
-    // Full tables have no end to a search.
     if s.rows.len() * 2u64 >= s.slots.len() {
-        s.slots = Vec.filled(std.num.max(s.slots.len() * 2u64, 1024u64), 0u32)
+        let cap = std.num.max(s.slots.len() * 2u64, 1024u64)
+        s.slots = Vec.filled(cap, 0u32)
+        let mask = cap - 1u64
         for i in 0..s.rows.len() {
             let at = slot_of(s.slots, s.rows[i].ino)
-            while s.slots[at] != 0u32 { at = (at + 1u64) & (s.slots.len() - 1u64) }
+            while s.slots[at] != 0u32 { at = (at + 1u64) & mask }
             s.slots[at] = i.to_u32() + 1u32
         }
     }
+    let mask = s.slots.len() - 1u64
     let new = s.rows.len().to_u32()
     let first = new
     let at = slot_of(s.slots, l.ino)
@@ -58,7 +70,7 @@ priv fn Sizes.row_of(mut s: Sizes, l: LinkRec) -> u32 {
             }
             first = r.first
         }
-        at = (at + 1u64) & (s.slots.len() - 1u64)
+        at = (at + 1u64) & mask
     }
     s.slots[at] = new + 1u32
     s.rows.push(Sized { ino: l.ino, sectors: l.sectors, first, nlink: l.nlink, outside: l.outside })
@@ -66,13 +78,15 @@ priv fn Sizes.row_of(mut s: Sizes, l: LinkRec) -> u32 {
 }
 
 /// The first row of `ino`.
+@overflow(wrap)
 priv fn Sizes.find(s: Sizes, ino: u64) -> Option<u32> {
     if s.rows.len() == 0u64 { return .None }
+    let mask = s.slots.len() - 1u64
     let at = slot_of(s.slots, ino)
     while s.slots[at] != 0u32 {
         let i = s.slots[at] - 1u32
         if s.rows[i.to_u64()].ino == ino { return .Some(i) }
-        at = (at + 1u64) & (s.slots.len() - 1u64)
+        at = (at + 1u64) & mask
     }
     .None
 }
@@ -84,7 +98,7 @@ priv struct Group { dir: u32, links: u32 }
 /// What the workers handed over, in the order it came. Large parts are in blocks, see [[ROOM]].
 priv struct Gathered {
     dirs: Vec<Vec<DirRec>>, links: Vec<Vec<u32>>, groups: Vec<Group>, files: Vec<FileRec>, extra: Vec<Extra>,
-    names: std.bytes.Bytes, skips: std.bytes.Bytes, errors: u64,
+    names: std.bytes.Bytes, skips: std.bytes.Bytes, errors: u64, dir_count: u64,
     /// For each run of directories with ids one after another, the first id above the place of that one in the low half.
     runs: Vec<u64>,
 }
@@ -111,8 +125,9 @@ priv fn add_all<T: Copy>(mut blocks: Vec<Vec<T>>, xs: Vec<T>) {
     blocks[last].append_copy(xs)
 }
 
-/// `n` times `x`, in a block of its own.
+/// `n` times `x`, in a block of its own when large on Linux so freeing returns pages to the system.
 priv fn table(n: u64, x: u32) -> Vec<u32> {
+    if std.os.target() is .Windows || n < 1_048_576u64 { return Vec.filled(n, x) }
     let out: Vec<u32> = Vec.with_capacity(room(n, 4u64))
     for _ in 0..n { out.push(x) }
     out
@@ -123,8 +138,8 @@ fn Pool.new() -> Pool {
     for _ in 0..PARTS { sizes.push(Mutex.new<Sizes>(Sizes { rows: [], slots: [] })) }
     Pool {
         all: Mutex.new<Gathered>(Gathered {
-            dirs: [], links: [], groups: Vec.with_capacity(room(0u64, 8u64)), files: [], extra: [],
-            names: std.bytes.Bytes.with_capacity(room(0u64, 1u64)), skips: std.bytes.Bytes.new(), errors: 0u64, runs: [],
+            dirs: [], links: [], groups: [], files: [], extra: [],
+            names: std.bytes.Bytes.new(), skips: std.bytes.Bytes.new(), errors: 0u64, dir_count: 0u64, runs: [],
         }),
         sizes,
     }
@@ -138,21 +153,28 @@ fn Pool.open(move p: Pool) -> (Gathered, Vec<Sizes>) {
 }
 
 /// Takes over what a worker found, and leaves its lists empty; the id of the first of its directories is `first`.
+@overflow(wrap)
 fn Pool.gather(p: Pool, mut f: Found, first: u32) {
-    let links: Vec<u32> = Vec.filled(f.links.len(), 0u32)
+    let nlinks = f.links.len()
+    let links: Vec<u32> = Vec.filled(nlinks, 0u32)
     let groups: Vec<Group> = []
-    if links.len() > 0u64 {
-        let part: Vec<u8> = Vec.with_capacity(links.len())
-        for r in f.links {
-            part.push(part_of(r.ino).to_u8())
-            let n = groups.len()
-            if n > 0u64 && groups[n - 1u64].dir == r.dir { groups[n - 1u64].links += 1u32 } else { groups.push(Group { dir: r.dir, links: 1u32 }) }
+    if nlinks > 0u64 {
+        let buckets: Vec<Vec<u32>> = []
+        for _ in 0..PARTS { buckets.push([]) }
+        for i in 0..nlinks {
+            let r = f.links[i]
+            buckets[part_of(r.ino)].push(i.to_u32())
+            let gn = groups.len()
+            if gn > 0u64 && groups[gn - 1u64].dir == r.dir { groups[gn - 1u64].links += 1u32 } else { groups.push(Group { dir: r.dir, links: 1u32 }) }
         }
         // Each worker starts with another part, so that they do not wait for each other in a row.
         for j in 0..PARTS {
             let k = (j + (first >> DIR_BITS).to_u64()) % PARTS
+            let b = buckets[k]
+            if b.len() == 0u64 { continue }
             p.sizes[k].with { s =>
-                for i in 0..links.len() { if part[i].to_u64() == k { links[i] = k.to_u32() << PART_BITS | s.row_of(f.links[i]) } }
+                let hi = k.to_u32() << PART_BITS
+                for idx in b { links[idx.to_u64()] = hi | s.row_of(f.links[idx.to_u64()]) }
             }
         }
     }
@@ -161,12 +183,11 @@ fn Pool.gather(p: Pool, mut f: Found, first: u32) {
         for d in mut f.dirs { d.name_at += name_base }
         for r in f.files { g.files.push(FileRec { name_at: name_base + r.name_at, ..r }) }
         if f.dirs.len() > 0u64 {
-            let place: u64 = 0u64
-            for b in g.dirs { place += b.len() }
-            g.runs.push(first.to_u64() << 32u64 | place)
+            g.runs.push(first.to_u64() << 32u64 | g.dir_count)
+            g.dir_count += f.dirs.len()
             add_all(mut g.dirs, f.dirs)
         }
-        if links.len() > 0u64 { add_all(mut g.links, links) }
+        if nlinks > 0u64 { add_all(mut g.links, links) }
         for x in groups { g.groups.push(x) }
         for x in f.extra { g.extra.push(x) }
         g.names.push_bytes(f.names.view_of())
@@ -182,28 +203,73 @@ fn Pool.gather(p: Pool, mut f: Found, first: u32) {
     f.errors = 0u64
 }
 
+/// Maps a directory id to its flat index using per-worker run slices.
+priv struct RunMap { runs: Vec<u64>, start: Vec<u32> }
+
+@overflow(wrap)
+priv fn RunMap.of(move runs: Vec<u64>) -> RunMap {
+    let start: Vec<u32> = Vec.filled(65u64, 0u32)
+    for r in runs {
+        let w = (r >> (32u64 + DIR_BITS.to_u64())) + 1u64
+        if w < 65u64 { start[w] += 1u32 }
+    }
+    for w in 1..65u64 { start[w] += start[w - 1u64] }
+    RunMap { runs, start }
+}
+
 /// The place of the directory with this id among all that were handed over.
-@inline priv fn flat(runs: Vec<u64>, id: u32) -> u32 {
-    let run = runs[runs.view_of().partition_point(|r: u64| -> bool { r >> 32u64 <= id.to_u64() }) - 1u64]
+@inline @overflow(wrap)
+priv fn RunMap.flat(rm: RunMap, id: u32) -> u32 {
+    let w = (id >> DIR_BITS).to_u64()
+    let lo = rm.start[w].to_u64()
+    let hi = rm.start[w + 1u64].to_u64()
+    let run = if hi - lo == 1u64 {
+        rm.runs[lo]
+    } else {
+        let sub = rm.runs.view_of()[lo..hi]
+        sub[sub.partition_point(|r: u64| -> bool { r >> 32u64 <= id.to_u64() }) - 1u64]
+    }
     (run & 0xFFFF_FFFFu64).to_u32() + (id - (run >> 32u64).to_u32())
+}
+
+@inline @overflow(wrap)
+priv fn name_encoded_len(len: u64) -> u64 {
+    if len == 0u64 { 0u64 } else if len < 255u64 { len + 1u64 } else { len + 3u64 }
+}
+
+@inline @overflow(wrap)
+priv fn write_name(mut dst: [u8], at: u64, raw: [u8], src_at: u64, len: u64) -> u64 {
+    if len < 255u64 {
+        dst[at] = len.to_u8()
+        let base = at + 1u64
+        for j in 0..len { dst[base + j] = raw[src_at + j] }
+        base + len
+    } else {
+        dst[at] = 255u8
+        std.bytes.store_u16_le_slice(mut dst, at + 1u64, len.to_u16())
+        let base = at + 3u64
+        for j in 0..len { dst[base + j] = raw[src_at + j] }
+        base + len
+    }
 }
 
 /// Depth-first position of every directory, and by position the end of its subtree and its parent.
 priv struct Order { rank: Vec<u32>, end: Vec<u32>, parent: Vec<u32> }
 
-priv fn order(g: Gathered, n: u64) -> Order {
+@overflow(wrap)
+priv fn order(dirs: Vec<Vec<DirRec>>, rm: RunMap, n: u64) -> Order {
     let parent = table(n, NO_DIR)
     let i: u64 = 0u64
-    for block in g.dirs { for d in block { if d.parent != NO_DIR { parent[i] = flat(g.runs, d.parent) }; i += 1u64 } }
-    // The children of a directory: its first one, and from each the one after.
+    for block in dirs { for d in block { if d.parent != NO_DIR { parent[i] = rm.flat(d.parent) }; i += 1u64 } }
     let child = table(n, NO_DIR)
     let next = table(n, NO_DIR)
     let root: u32 = 0u32
     while i > 0u64 {
         i -= 1u64
-        if parent[i] == NO_DIR { root = i.to_u32(); continue }
-        next[i] = child[parent[i].to_u64()]
-        child[parent[i].to_u64()] = i.to_u32()
+        let p = parent[i]
+        if p == NO_DIR { root = i.to_u32(); continue }
+        next[i] = child[p.to_u64()]
+        child[p.to_u64()] = i.to_u32()
     }
     let rank = table(n, NO_DIR)
     let up = table(n, NO_DIR)
@@ -214,8 +280,8 @@ priv fn order(g: Gathered, n: u64) -> Order {
         rank[at.to_u64()] = met
         if at != root { up[met.to_u64()] = rank[parent[at.to_u64()].to_u64()] }
         met += 1u32
-        if child[at.to_u64()] != NO_DIR { at = child[at.to_u64()]; continue }
-        // It ends here, and so does every directory around it that has no more children.
+        let ch = child[at.to_u64()]
+        if ch != NO_DIR { at = ch; continue }
         loop {
             end[rank[at.to_u64()].to_u64()] = met
             if at == root || next[at.to_u64()] != NO_DIR { break }
@@ -227,85 +293,147 @@ priv fn order(g: Gathered, n: u64) -> Order {
     Order { rank, end, parent: up }
 }
 
-/// Writes the rows of the directories, but for their sums and where their files and links start. Each block goes as soon as it is written.
-priv fn put_dirs(mut out: std.bytes.Bytes, move dirs: Vec<Vec<DirRec>>, ord: Order) {
+@inline @overflow(wrap)
+priv fn store_u48(mut dst: [u8], at: u64, v: u64) {
+    std.bytes.store_u32_le_slice(mut dst, at, v.to_u32())
+    std.bytes.store_u16_le_slice(mut dst, at + 4u64, (v >> 32u64).to_u16())
+}
+
+@inline @overflow(wrap)
+priv fn add_u48(mut dst: [u8], at: u64, delta: u64) {
+    let cur = std.bytes.load_u64_le(dst, at) & MASK48
+    store_u48(mut dst, at, (cur + delta) & MASK48)
+}
+
+/// Writes directory flags, hot rows, own sectors, extra direct info, cold metadata, and length-prefixed names.
+/// Frees each input block as it goes. Returns `(next_name_off, name_hints)`.
+@overflow(wrap)
+priv fn put_dirs(
+    mut dst: [u8], hot_at: u64, own_at: u64, extra_at: u64, meta_at: u64, names_at: u64,
+    raw_names: [u8], move dirs: Vec<Vec<DirRec>>, ord: Order,
+) -> (u64, u64) {
+    let ncur: u64 = 1u64
+    let hints: u64 = 0u64
+    let doomed: [u8] = DOOMED
+    let dlen = doomed.len
     let i: u64 = 0u64
     for block in move dirs {
         for d in block {
-            let r = ord.rank[i]
-            let at = row(r)
-            out.put_u32_le(at, ord.parent[r.to_u64()])
-            out.put_u32_le(at + 4u64, ord.end[r.to_u64()])
-            out.put_u32_le(at + 8u64, d.name_at)
-            out.put_u16_le(at + 12u64, d.name_len)
-            out.put_u16_le(at + 14u64, d.flags)
-            out.put_u32_le(at + 16u64, d.files)
-            out.put_u64_le(at + 32u64, d.mtime)
-            out.put_u64_le(at + 40u64, d.ctime)
-            out.put_u64_le(at + 48u64, d.own)
-            out.put_u32_le(at + 76u64, d.newest)
-            out.put_u64_le(at + 80u64, d.ino)
+            let r = ord.rank[i].to_u64()
+            let len = d.name_len.to_u64()
+            let off: u32 = if len == 0u64 {
+                0u32
+            } else {
+                let sat = d.name_at.to_u64()
+                let nm = raw_names[sat..sat + len]
+                if len == 5u64 && nm.eq(b"blobs") {
+                    hints = hints | HINT_BLOBS
+                } else if len == 9u64 && nm.eq(b"worktrees") {
+                    hints = hints | HINT_WORKTREES
+                } else if len >= dlen && nm[len - dlen..len].eq(doomed) {
+                    hints = hints | HINT_DOOMED
+                }
+                let start = ncur.to_u32()
+                ncur = write_name(mut dst, names_at + ncur, raw_names, sat, len) - names_at
+                start
+            }
+            dst[HEAD + r] = d.flags.to_u8()
+            let h = hot_at + (r << 5u64)
+            std.bytes.store_u32_le_slice(mut dst, h, ord.parent[r])
+            std.bytes.store_u32_le_slice(mut dst, h + 4u64, ord.end[r])
+            std.bytes.store_u32_le_slice(mut dst, h + 8u64, off)
+            store_u48(mut dst, own_at + r * OWN_W, d.own >> 9u64)
+            let ex = extra_at + r * DIR_EXTRA
+            std.bytes.store_u32_le_slice(mut dst, ex, d.files)
+            std.bytes.store_u32_le_slice(mut dst, ex + 4u64, d.newest)
+            let m = meta_at + r * META_ROW
+            std.bytes.store_u64_le_slice(mut dst, m, d.mtime)
+            std.bytes.store_u64_le_slice(mut dst, m + 8u64, d.ctime)
+            std.bytes.store_u64_le_slice(mut dst, m + 16u64, d.ino)
             i += 1u64
         }
     }
+    (ncur, hints)
 }
 
 /// Adds what helpers measured to the rows of the directories.
-priv fn put_extra(mut out: std.bytes.Bytes, extra: Vec<Extra>) {
+@overflow(wrap)
+priv fn put_extra(mut dst: [u8], own_at: u64, extra_at: u64, extra: Vec<Extra>) {
     for x in extra {
-        let at = row(x.dir)
-        out.put_u16_le(at + 14u64, std.bytes.load_u16_le(out.view_of(), at + 14u64) | x.flags)
-        out.put_u32_le(at + 16u64, r32(out.view_of(), at + 16u64) + x.files)
-        add(mut out, at + 48u64, x.own)
-        out.put_u32_le(at + 76u64, std.num.max(r32(out.view_of(), at + 76u64), x.newest))
+        let r = x.dir.to_u64()
+        dst[HEAD + r] = dst[HEAD + r] | x.flags.to_u8()
+        let ex = extra_at + r * DIR_EXTRA
+        std.bytes.store_u32_le_slice(mut dst, ex, std.bytes.load_u32_le(dst, ex) + x.files)
+        add_u48(mut dst, own_at + r * OWN_W, x.own >> 9u64)
+        let cur = std.bytes.load_u32_le(dst, ex + 4u64)
+        if x.newest > cur { std.bytes.store_u32_le_slice(mut dst, ex + 4u64, x.newest) }
     }
 }
 
 /// Where the rows of each directory start when they are grouped by directory, and where the last ones end.
+@overflow(wrap)
 priv fn starts(count: Vec<u32>) -> Vec<u32> {
     let out = table(count.len() + 1u64, 0u32)
-    for d in 0..count.len() { out[d + 1u64] = out[d] + count[d] }
+    let acc: u32 = 0u32
+    for d in 0..count.len() {
+        acc += count[d]
+        out[d + 1u64] = acc
+    }
     out
 }
 
-/// Writes the rows of the large files from `files_at` on, grouped by directory.
-priv fn put_files(mut out: std.bytes.Bytes, files_at: u64, files: Vec<FileRec>, n: u64) {
+/// Writes the rows of the large files from `files_at` on, their inodes at `fino_at`, and their names into `names_at`, grouped by directory.
+@overflow(wrap)
+priv fn put_files(
+    mut dst: [u8], ffrom_at: u64, files_at: u64, fino_at: u64, names_at: u64, ncur_start: u64,
+    raw_names: [u8], files: Vec<FileRec>, n: u64,
+) {
+    if files.len() == 0u64 { return }
     let count = table(n, 0u32)
     for r in files { count[r.dir.to_u64()] += 1u32 }
     let next = starts(count)
-    for d in 0..n { out.put_u32_le(row(d.to_u32()) + 24u64, next[d]) }
+    for d in 0..n { std.bytes.store_u32_le_slice(mut dst, ffrom_at + d * 4u64, next[d]) }
+    let ncur = ncur_start
     for r in files {
-        let at = files_at + next[r.dir.to_u64()].to_u64() * FILE
-        next[r.dir.to_u64()] += 1u32
-        out.put_u32_le(at, r.dir)
-        out.put_u32_le(at + 4u64, r.name_at)
-        out.put_u16_le(at + 8u64, r.name_len)
-        out.put_u16_le(at + 10u64, r.nlink)
-        out.put_u32_le(at + 12u64, r.mtime)
-        out.put_u64_le(at + 16u64, r.disk)
-        out.put_u64_le(at + 24u64, r.size)
-        out.put_u64_le(at + 32u64, r.ino)
+        let slot = next[r.dir.to_u64()].to_u64()
+        next[r.dir.to_u64()] = slot.to_u32() + 1u32
+        let off: u32 = if r.name_len == 0u16 {
+            0u32
+        } else {
+            let start = ncur.to_u32()
+            ncur = write_name(mut dst, names_at + ncur, raw_names, r.name_at.to_u64(), r.name_len.to_u64()) - names_at
+            start
+        }
+        let at = files_at + slot * FILE_HOT
+        std.bytes.store_u32_le_slice(mut dst, at, r.dir)
+        std.bytes.store_u32_le_slice(mut dst, at + 4u64, off)
+        std.bytes.store_u32_le_slice(mut dst, at + 8u64, r.mtime)
+        std.bytes.store_u16_le_slice(mut dst, at + 12u64, r.nlink)
+        store_u48(mut dst, at + 14u64, r.disk >> 9u64)
+        std.bytes.store_u64_le_slice(mut dst, at + 20u64, r.size)
+        std.bytes.store_u64_le_slice(mut dst, fino_at + slot * 8u64, r.ino)
     }
 }
 
 /// Writes the numbers of the links from `links_at` on, grouped by directory. Answers where each directory's start.
-priv fn put_links(mut out: std.bytes.Bytes, links_at: u64, move links: Vec<Vec<u32>>, groups: Vec<Group>, n: u64) -> Vec<u32> {
+@overflow(wrap)
+priv fn put_links(mut dst: [u8], lfrom_at: u64, links_at: u64, move links: Vec<Vec<u32>>, groups: Vec<Group>, n: u64) -> Vec<u32> {
+    if groups.len() == 0u64 { return [] }
     let count = table(n, 0u32)
     for r in groups { count[r.dir.to_u64()] += r.links }
     let from = starts(count)
-    for d in 0..n { out.put_u32_le(row(d.to_u32()) + 28u64, from[d]) }
+    for d in 0..n { std.bytes.store_u32_le_slice(mut dst, lfrom_at + d * 4u64, from[d]) }
     let (at, left, i) = (0u64, 0u32, 0u64)
     for block in move links {
         for l in block {
             if left == 0u32 {
-                // `count` is how many of the directory's are still to come.
                 let d = groups[i].dir.to_u64()
                 left = groups[i].links
                 at = links_at + (from[d + 1u64] - count[d]).to_u64() * LINK
                 count[d] -= left
                 i += 1u64
             }
-            out.put_u32_le(at, l)
+            std.bytes.store_u32_le_slice(mut dst, at, l)
             at += LINK
             left -= 1u32
         }
@@ -313,166 +441,317 @@ priv fn put_links(mut out: std.bytes.Bytes, links_at: u64, move links: Vec<Vec<u
     from
 }
 
-/// Adds to the 64-bit number at `at`, which wraps while charges are taken back before they are made.
-@inline priv fn add(mut out: std.bytes.Bytes, at: u64, x: u64) { out.put_u64_le(at, r64(out.view_of(), at).wrapping_add(x)) }
-
 /// Settles the links from `links_at` on: replaces their numbers by those of their inodes, appends the inodes,
 /// and charges each inode once to the directories that hold it.
-priv fn put_inodes(mut out: std.bytes.Bytes, links_at: u64, from: Vec<u32>, ord: Order, sizes: Vec<Sizes>) needs { std.tasks.Tasks } {
-    let n = ord.parent.len()
-    let nl = (out.len() - links_at) / LINK
-    let sums = Vec.zeroed_atomic_u64(n)
-    let charged = sums.view_of()
-    let links = out.view_range(links_at, out.len())
-    // Few links settle faster on one thread than threads start.
-    let done: Vec<Settled> = if nl < 20_000u64 {
-        Vec.from_fn<Settled>(PARTS) { k => settle(links, from, ord, sizes[k], k, charged) }
-    } else {
-        std.tasks.run_workers<Settled>(PARTS) { k => settle(links, from, ord, sizes[k], k, charged) }
+@overflow(wrap)
+priv fn put_inodes(
+    mut out: std.bytes.Bytes, hot_at: u64, files_at: u64, fino_at: u64, nf: u64, links_at: u64, nl: u64,
+    from: Vec<u32>, ord: Order, sizes: Vec<Sizes>,
+) needs { std.tasks.Tasks } {
+    // Partition links into per-part buckets in one pass so each worker visits only its own links.
+    let buckets: Vec<Vec<LinkUse>> = []
+    for k in 0..PARTS { buckets.push(Vec.with_capacity(sizes[k].rows.len())) }
+    {
+        let links = out.view_range(links_at, links_at + nl * LINK)
+        let d: u64 = 0u64
+        for l in 0..nl {
+            while from[d + 1u64].to_u64() <= l { d += 1u64 }
+            let id = r32(links, l * LINK)
+            buckets[(id >> PART_BITS).to_u64()].push(LinkUse { dir: d.to_u32(), row: id & ROW_MASK })
+        }
     }
-    for d in 0..n { add(mut out, row(d.to_u32()) + 56u64, charged[d].load(.Relaxed)) }
-    let base: Vec<u32> = []
+    let done: Vec<Settled> = if nl < 20_000u64 {
+        Vec.from_fn<Settled>(PARTS) { k => settle(buckets[k], ord, sizes[k]) }
+    } else {
+        std.tasks.run_workers<Settled>(PARTS) { k => settle(buckets[k], ord, sizes[k]) }
+    }
+    let base: Vec<u32> = Vec.with_capacity(PARTS)
     let inodes: u32 = 0u32
+    {
+        let dst = out.slice_mut(0u64, out.len())
+        for s in done {
+            base.push(inodes)
+            inodes += s.inodes.len().to_u32()
+            for c in s.charges { add_u48(mut dst, hot_at + (c.dir.to_u64() << 5u64) + 20u64, c.delta) }
+            for i in s.inodes {
+                if i.outside == 0u16 { add_u48(mut dst, hot_at + (i.top.to_u64() << 5u64) + 26u64, i.disk >> 9u64) }
+            }
+        }
+        std.bytes.store_u64_le_slice(mut dst, 112u64, inodes.to_u64())
+        for l in 0..nl {
+            let at = links_at + l * LINK
+            let id = std.bytes.load_u32_le(dst, at)
+            let k = (id >> PART_BITS).to_u64()
+            std.bytes.store_u32_le_slice(mut dst, at, base[k] + done[k].inode_of[(id & ROW_MASK).to_u64()])
+        }
+        // A large file that was taken from the last scan may have lost a name since.
+        for f in 0..nf {
+            let fat = files_at + f * FILE_HOT
+            if std.bytes.load_u16_le(dst, fat + 12u64) > 1u16 {
+                let ino = std.bytes.load_u64_le(dst, fino_at + f * 8u64)
+                let k = part_of(ino)
+                if sizes[k].find(ino) is .Some(i) {
+                    std.bytes.store_u16_le_slice(mut dst, fat + 12u64, done[k].inodes[done[k].inode_of[i.to_u64()].to_u64()].nlink)
+                }
+            }
+        }
+    }
     for s in done {
-        base.push(inodes)
-        inodes += s.inodes.len().to_u32()
         for i in s.inodes {
-            if i.outside == 0u16 { add(mut out, row(i.top) + 64u64, i.disk) }
             out.push_u64_le(i.ino)
             out.push_u16_le(i.nlink)
-            out.push_u32_le((i.disk / 512u64).to_u32())
+            out.push_u32_le((i.disk >> 9u64).to_u32())
         }
-    }
-    out.put_u64_le(112u64, inodes.to_u64())
-    for l in 0..nl {
-        let id = r32(out.view_of(), links_at + l * LINK)
-        let k = (id >> PART_BITS).to_u64()
-        out.put_u32_le(links_at + l * LINK, base[k] + done[k].inode_of[(id & ((1u32 << PART_BITS) - 1u32)).to_u64()])
-    }
-    // A large file that was taken from the last scan may have lost a name since.
-    let at = row(n.to_u32())
-    while at < links_at {
-        let ino = r64(out.view_of(), at + 32u64)
-        let k = part_of(ino)
-        if std.bytes.load_u16_le(out.view_of(), at + 10u64) > 1u16 && sizes[k].find(ino) is .Some(i) {
-            out.put_u16_le(at + 10u64, done[k].inodes[done[k].inode_of[i.to_u64()].to_u64()].nlink)
-        }
-        at += FILE
     }
 }
 
 /// Adds what each directory holds itself to its sums, and those to the sums of its parent.
-priv fn sum_up(mut out: std.bytes.Bytes, parent: Vec<u32>) {
+/// Touches only the hot 32-byte rows, own sectors, and direct counts (never cold metadata).
+@overflow(wrap)
+priv fn sum_up(mut dst: [u8], hot_at: u64, own_at: u64, extra_at: u64, parent: Vec<u32>) {
     let r = parent.len()
     while r > 0u64 {
         r -= 1u64
-        let at = row(r.to_u32())
-        let own = r64(out.view_of(), at + 48u64)
-        let entries = r32(out.view_of(), at + 20u64) + r32(out.view_of(), at + 16u64) + 1u32
-        let newest = std.num.max(r32(out.view_of(), at + 72u64), r32(out.view_of(), at + 76u64))
-        out.put_u32_le(at + 20u64, entries)
-        add(mut out, at + 56u64, own)
-        add(mut out, at + 64u64, own)
-        out.put_u32_le(at + 72u64, newest)
+        let h = hot_at + (r << 5u64)
+        let ex = extra_at + r * DIR_EXTRA
+        let own = std.bytes.load_u64_le(dst, own_at + r * OWN_W) & MASK48
+        let entries = std.bytes.load_u32_le(dst, h + 12u64) + std.bytes.load_u32_le(dst, ex) + 1u32
+        let nw = std.bytes.load_u32_le(dst, h + 16u64)
+        let nwd = std.bytes.load_u32_le(dst, ex + 4u64)
+        let newest = if nwd > nw { nwd } else { nw }
+        let disk = ((std.bytes.load_u64_le(dst, h + 20u64) & MASK48) + own) & MASK48
+        let frees = ((std.bytes.load_u64_le(dst, h + 26u64) & MASK48) + own) & MASK48
+        std.bytes.store_u32_le_slice(mut dst, h + 12u64, entries)
+        std.bytes.store_u32_le_slice(mut dst, h + 16u64, newest)
+        store_u48(mut dst, h + 20u64, disk)
+        store_u48(mut dst, h + 26u64, frees)
         if r == 0u64 { break }
-        let p = row(parent[r])
-        out.put_u32_le(p + 20u64, r32(out.view_of(), p + 20u64) + entries)
-        add(mut out, p + 56u64, r64(out.view_of(), at + 56u64))
-        add(mut out, p + 64u64, r64(out.view_of(), at + 64u64))
-        out.put_u32_le(p + 72u64, std.num.max(r32(out.view_of(), p + 72u64), newest))
+        let ph = hot_at + (parent[r].to_u64() << 5u64)
+        std.bytes.store_u32_le_slice(mut dst, ph + 12u64, std.bytes.load_u32_le(dst, ph + 12u64) + entries)
+        if newest > std.bytes.load_u32_le(dst, ph + 16u64) { std.bytes.store_u32_le_slice(mut dst, ph + 16u64, newest) }
+        add_u48(mut dst, ph + 20u64, disk)
+        add_u48(mut dst, ph + 26u64, frees)
     }
 }
 
-/// The image of all that is in `pool`, and of what the workers kept in `found`.
-priv fn build(move pool: Pool, move found: Vec<Found>, path: [u8], plan: Plan, measured: u64) -> std.bytes.Bytes needs { std.tasks.Tasks } {
+/// Ingests worker `found` buffers directly into `(g, sizes)` with zero mutexes and zero copying of `DirRec` blocks.
+@overflow(wrap)
+priv fn ingest_found(mut g: Gathered, mut sizes: Vec<Sizes>, move found: Vec<Found>) needs { std.tasks.Tasks } {
+    let extra_files: u64 = 0u64
+    let extra_links: u64 = 0u64
+    let extra_names: u64 = 0u64
+    let extra_extra: u64 = 0u64
+    for f in found {
+        extra_files += f.files.len()
+        extra_links += f.links.len()
+        extra_names += f.names.len()
+        extra_extra += f.extra.len()
+    }
+    if extra_names > 0u64 { g.names.reserve(extra_names) }
+    if extra_files > 0u64 { g.files.reserve(extra_files) }
+    if extra_extra > 0u64 { g.extra.reserve(extra_extra) }
+
+    // Collect link vectors for parallel part ingestion when large.
+    let raw_links: Vec<Vec<LinkRec>> = []
     let k: u32 = 0u32
-    for f in move found { pool.gather(mut f, k << DIR_BITS); k += 1u32 }
+    for f in move found {
+        let Found { dirs, files, links, extra, names, skips, errors, .. } = move f
+        let name_base = g.names.len().to_u32()
+        if dirs.len() > 0u64 {
+            for d in mut dirs { d.name_at += name_base }
+            g.runs.push((k << DIR_BITS).to_u64() << 32u64 | g.dir_count)
+            g.dir_count += dirs.len()
+            g.dirs.push(move dirs)
+        }
+        for r in files { g.files.push(FileRec { name_at: name_base + r.name_at, ..r }) }
+        for x in extra { g.extra.push(x) }
+        if names.len() > 0u64 { g.names.push_bytes(names.view_of()) }
+        if skips.len() > 0u64 { g.skips.push_bytes(skips.view_of()) }
+        g.errors += errors
+        if links.len() > 0u64 { raw_links.push(move links) }
+        k += 1u32
+    }
+    if extra_links == 0u64 { return }
+
+    // Build groups and bucket links into PARTS once; process sizes[k] in parallel with zero locks.
+    let part_recs: Vec<Vec<(u32, LinkRec)>> = []
+    for _ in 0..PARTS { part_recs.push([]) }
+    let total: u64 = 0u64
+    for lv in move raw_links {
+        for r in lv {
+            let gn = g.groups.len()
+            if gn > 0u64 && g.groups[gn - 1u64].dir == r.dir { g.groups[gn - 1u64].links += 1u32 } else { g.groups.push(Group { dir: r.dir, links: 1u32 }) }
+            part_recs[part_of(r.ino)].push((total.to_u32(), r))
+            total += 1u64
+        }
+    }
+    let per_part: Vec<Vec<(u32, u32)>> = if extra_links < 20_000u64 {
+        Vec.from_fn<Vec<(u32, u32)>>(PARTS) { p =>
+            let out: Vec<(u32, u32)> = Vec.with_capacity(part_recs[p].len())
+            let hi = p.to_u32() << PART_BITS
+            for (idx, r) in part_recs[p] { out.push((idx, hi | sizes[p].row_of(r))) }
+            out
+        }
+    } else {
+        let taken = std.mem.replace(mut sizes, [])
+        let res = std.tasks.run_workers<(Sizes, Vec<(u32, u32)>)>(PARTS) { p =>
+            let s = Sizes { rows: taken[p].rows.clone(), slots: taken[p].slots.clone() }
+            let out: Vec<(u32, u32)> = Vec.with_capacity(part_recs[p].len())
+            let hi = p.to_u32() << PART_BITS
+            for (idx, r) in part_recs[p] { out.push((idx, hi | s.row_of(r))) }
+            (move s, move out)
+        }
+        let pairs: Vec<Vec<(u32, u32)>> = []
+        for item in move res {
+            let (s, pv) = move item
+            sizes.push(move s)
+            pairs.push(move pv)
+        }
+        pairs
+    }
+    let flat_links: Vec<u32> = Vec.filled(total, 0u32)
+    for pv in per_part { for (idx, val) in pv { flat_links[idx.to_u64()] = val } }
+    g.links.push(move flat_links)
+}
+
+/// The image of all that is in `pool`, and of what the workers kept in `found`.
+@overflow(wrap)
+priv fn build(move pool: Pool, move found: Vec<Found>, path: [u8], plan: Plan, measured: u64) -> std.bytes.Bytes needs { std.tasks.Tasks } {
     let (g, sizes) = Pool.open(move pool)
+    ingest_found(mut g, mut sizes, move found)
     g.runs.sort_u64()
-    let (n, nl) = (0u64, 0u64)
-    for block in g.dirs { n += block.len() }
+    let runs = std.mem.replace(mut g.runs, [])
+    let rm = RunMap.of(move runs)
+    let n = g.dir_count
+    let nl: u64 = 0u64
     for block in g.links { nl += block.len() }
     let nf = g.files.len()
-    let ord = order(g, n)
-    // From here on a directory goes by its row in the image, and no longer by its id.
-    for x in mut g.extra { x.dir = ord.rank[flat(g.runs, x.dir).to_u64()] }
-    for x in mut g.files { x.dir = ord.rank[flat(g.runs, x.dir).to_u64()] }
-    for x in mut g.groups { x.dir = ord.rank[flat(g.runs, x.dir).to_u64()] }
 
-    let files_at = HEAD + n * DIR
-    let links_at = files_at + nf * FILE
-    let out = std.bytes.Bytes.zeroed(links_at + nl * LINK)
+    let ord = order(g.dirs, rm, n)
+    // From here on a directory goes by its row in the image, and no longer by its id.
+    for x in mut g.extra { x.dir = ord.rank[rm.flat(x.dir).to_u64()] }
+    for x in mut g.files { x.dir = ord.rank[rm.flat(x.dir).to_u64()] }
+    for x in mut g.groups { x.dir = ord.rank[rm.flat(x.dir).to_u64()] }
+
+    // Exact length-prefixed names size in one sequential pass; names write straight into `out` with zero intermediate pool.
+    let names_len: u64 = 1u64
+    for block in g.dirs { for d in block { names_len += name_encoded_len(d.name_len.to_u64()) } }
+    for r in g.files { names_len += name_encoded_len(r.name_len.to_u64()) }
+
+    let hot_at = align8(HEAD + n)
+    let own_at = hot_at + n * HOT_ROW
+    let extra_at = align8(own_at + n * OWN_W + 2u64)
+    let ffrom_at = extra_at + n * DIR_EXTRA
+    let lfrom_at = ffrom_at + (if nf > 0u64 { n * 4u64 } else { 0u64 })
+    let files_at = align8(lfrom_at + (if nl > 0u64 { n * 4u64 } else { 0u64 }))
+    let fino_at = align8(files_at + nf * FILE_HOT)
+    let links_at = fino_at + nf * 8u64
+    let meta_at = align8(links_at + nl * LINK)
+    let names_at = meta_at + n * META_ROW
+    let skips_at = names_at + names_len
+    let root_at = skips_at + g.skips.len()
+    let inodes_at = root_at + path.len
+
     let most: u64 = 0u64
     for s in sizes { most += s.rows.len() }
-    out.reserve(most * INODE + g.names.len() + g.skips.len() + path.len)
-    let head: [u64; 12] = [MAGIC, n, nf, nl, g.names.len(), g.skips.len(), path.len, plan.now, measured, plan.dev, g.errors, plan.used]
-    for i in 0..head.len { out.put_u64_le(i * 8u64, head[i]) }
-    out.put_u64_le(96u64, plan.journal.id)
-    out.put_u64_le(104u64, plan.journal.next)
+    let exact_cap = inodes_at + most * INODE + FOOT
+    let out = std.bytes.Bytes.with_capacity(exact_cap)
+    out.resize(inodes_at, 0u8)
+    if g.skips.len() > 0u64 { out.copy_from_slice(skips_at, g.skips.view_of(), 0u64, g.skips.len()) }
+    if path.len > 0u64 { out.copy_from_slice(root_at, path, 0u64, path.len) }
+    {
+        let dst = out.slice_mut(0u64, inodes_at)
+        let head: [u64; 12] = [MAGIC, n, nf, nl, names_len, g.skips.len(), path.len, plan.now, measured, plan.dev, g.errors, plan.used]
+        for i in 0..head.len { std.bytes.store_u64_le_slice(mut dst, i * 8u64, head[i]) }
+        std.bytes.store_u64_le_slice(mut dst, 96u64, plan.journal.id)
+        std.bytes.store_u64_le_slice(mut dst, 104u64, plan.journal.next)
 
-    put_dirs(mut out, std.mem.replace(mut g.dirs, []), ord)
-    ord.rank = []
-    put_extra(mut out, g.extra)
-    put_files(mut out, files_at, g.files, n)
-    let from = put_links(mut out, links_at, std.mem.replace(mut g.links, []), g.groups, n)
+        let (ncur, hints) = put_dirs(mut dst, hot_at, own_at, extra_at, meta_at, names_at, g.names.view_of(), std.mem.replace(mut g.dirs, []), ord)
+        std.bytes.store_u64_le_slice(mut dst, HINTS, hints)
+        ord.rank = []
+        put_extra(mut dst, own_at, extra_at, g.extra)
+        g.extra = []
+        put_files(mut dst, ffrom_at, files_at, fino_at, names_at, ncur, g.names.view_of(), g.files, n)
+        g.files = []
+    }
+    g.names = std.bytes.Bytes.new()
+    g.skips = std.bytes.Bytes.new()
+    let from = {
+        let dst = out.slice_mut(0u64, inodes_at)
+        put_links(mut dst, lfrom_at, links_at, std.mem.replace(mut g.links, []), g.groups, n)
+    }
     g.groups = []
-    if nl > 0u64 { put_inodes(mut out, links_at, from, ord, sizes) }
-    sum_up(mut out, ord.parent)
+    if nl > 0u64 { put_inodes(mut out, hot_at, files_at, fino_at, nf, links_at, nl, from, ord, sizes) }
+    from = []
+    sizes = []
+    {
+        let dst = out.slice_mut(0u64, inodes_at)
+        sum_up(mut dst, hot_at, own_at, extra_at, ord.parent)
+    }
+    ord.end = []
+    ord.parent = []
 
     // What changed in the tree changed on the disk as well. What the disk has beyond that is what the tree does not know of.
     let used = plan.used
     if plan.was is .Some(was) {
-        let disk = Tree.over(out.view_of()).disk(0u32)
+        let disk = (r48(out.view_of(), hot_at + 20u64)) << 9u64
         let known = (was.used + disk).saturating_sub(was.disk)
-        // A tree that stays a scan of its time must not hide what the disk lost since.
         out.put_u64_le(88u64, if was.stays { known } else { std.num.min(plan.used, known) })
         if was.stays { used = (was.in_use + disk).saturating_sub(was.disk) }
     }
     out.put_u64_le(120u64, used)
-    out.push_bytes(g.names.view_of())
-    out.push_bytes(g.skips.view_of())
-    out.push_bytes(path)
-    out.put_u64_le(SUM, sum_of(out.view_of()))
+    let foot = out.len()
+    out.push_u64_le(0u64)
+    out.push_u64_le(FOOTER_MAGIC)
+    let s = sum_of(out.view_of())
+    out.put_u64_le(SUM, s)
+    out.put_u64_le(foot, s)
+    out.put_u64_le(HEAD_CRC, std.hash.crc32(out.view_range(0u64, HEAD_CRC)).to_u64())
     out
 }
 
-@inline priv fn meet(ord: Order, a: u32, b: u32) -> u32 {
+@inline @overflow(wrap)
+priv fn meet(ord: Order, a: u32, b: u32) -> u32 {
     let at = a
     while b < at || b >= ord.end[at.to_u64()] { at = ord.parent[at.to_u64()] }
     at
 }
 
-/// Settles the inodes of part `k`, whose measurements are `sizes`. `from` says where the links of each directory start.
+/// Settles the inodes of one part from its DFS-ordered `uses`.
 ///
 /// Every name charges its directory with the file's size. Names arrive in depth-first order, so taking one charge back
 /// where each name meets the one before leaves exactly one in every subtree sum. The directory that holds all of an
 /// inode's names is where deleting frees it.
-priv fn settle(links: [u8], from: Vec<u32>, ord: Order, sizes: Sizes, k: u64, charged: [std.sync.Atomic<u64>]) -> Settled {
-    let out = Settled { inodes: Vec.with_capacity(sizes.rows.len()), inode_of: Vec.filled(sizes.rows.len(), NO_DIR) }
+@overflow(wrap)
+priv fn settle(uses: Vec<LinkUse>, ord: Order, sizes: Sizes) -> Settled {
+    let out = Settled {
+        inodes: Vec.with_capacity(sizes.rows.len()),
+        inode_of: Vec.filled(sizes.rows.len(), NO_DIR),
+        charges: Vec.with_capacity(uses.len() * 2u64),
+    }
     if sizes.rows.len() == 0u64 { return out }
-    let d: u64 = 0u64
-    for l in 0..links.len / LINK {
-        let id = r32(links, l * LINK)
-        if (id >> PART_BITS).to_u64() != k { continue }
-        while from[d + 1u64].to_u64() <= l { d += 1u64 }
-        let s = sizes.rows[(id & ((1u32 << PART_BITS) - 1u32)).to_u64()]
+    for u in uses {
+        let d = u.dir
+        let s = sizes.rows[u.row.to_u64()]
         let nlink = if (s.sectors & REUSED) != 0u32 { 0u16 } else { s.nlink }
         let i = out.inode_of[s.first.to_u64()].to_u64()
         if i == NO_DIR.to_u64() {
-            // A file can grow after the first of its names was measured. That one size counts for all of them.
-            let disk = (s.sectors & SECTORS).to_u64() * 512u64
+            let sec = (s.sectors & SECTORS).to_u64()
+            let disk = sec * 512u64
             out.inode_of[s.first.to_u64()] = out.inodes.len().to_u32()
-            out.inodes.push(Inode { ino: s.ino, disk, last: d.to_u32(), top: d.to_u32(), seen: 1u32, nlink, outside: s.outside })
-            let _ = charged[d].fetch_add(disk, .Relaxed)
+            out.inodes.push(Inode { ino: s.ino, disk, last: d, top: d, seen: 1u32, nlink, outside: s.outside })
+            if sec > 0u64 { out.charges.push(Charge { dir: d, delta: sec }) }
             continue
         }
-        let m = meet(ord, out.inodes[i].last, d.to_u32())
-        if m.to_u64() != d {
-            let disk = out.inodes[i].disk
-            let _ = charged[d].fetch_add(disk, .Relaxed)
-            let _ = charged[m.to_u64()].fetch_sub(disk, .Relaxed)
+        let m = meet(ord, out.inodes[i].last, d)
+        if m != d {
+            let sec = out.inodes[i].disk >> 9u64
+            if sec > 0u64 {
+                out.charges.push(Charge { dir: d, delta: sec })
+                out.charges.push(Charge { dir: m, delta: 0u64.wrapping_sub(sec) })
+            }
         }
-        out.inodes[i].last = d.to_u32()
+        out.inodes[i].last = d
         out.inodes[i].seen += 1u32
         if m < out.inodes[i].top { out.inodes[i].top = m }
         if nlink != 0u16 { out.inodes[i].nlink = nlink }

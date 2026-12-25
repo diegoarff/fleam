@@ -54,7 +54,7 @@ priv fn list_manifests(top: str, rel: str, mut into: Map<str, str>) needs { std.
 
 /// What the file of the model `name` is, and how to remove that.
 fn model_text(name: str, fix: bool) -> Option<str> {
-    if !fix { return .Some("part of the AI model $name") }
+    if !fix { return .Some("part of AI model $name") }
     // Only the names of Ollama have a tag.
     if name.contains(":") { .Some("`ollama rm ${name.replace(",", "")}`") } else { .None }
 }

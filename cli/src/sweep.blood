@@ -1,0 +1,593 @@
+/// Deletes folders on many threads, says how far it is, and stops when it is told to.
+///
+/// A folder gets another name first. Then one listing of each folder in it says whether all of it is as the scan saw it, and only
+/// the names from that listing are deleted. So what somebody adds after it stays, and nothing is deleted before all of it was looked at.
+namespace fleam
+
+/// What a running deletion has done so far, for whoever waits for it, and a way to stop it.
+pub struct Sweep {
+    /// Files and folders that are gone, and the bytes that came back with them.
+    items: std.sync.Atomic<u64>, freed: std.sync.Atomic<u64>
+    /// Set by whoever wants it to stop. It is looked at between files.
+    stop: std.sync.Atomic<bool>
+}
+
+pub fn Sweep.new() -> Sweep {
+    Sweep { items: std.sync.Atomic.new<u64>(0u64), freed: std.sync.Atomic.new<u64>(0u64), stop: std.sync.Atomic.new<bool>(false) }
+}
+
+/// Gets ready for the next deletion.
+pub fn Sweep.clear(s: Sweep) { s.items.store(0u64, .Relaxed); s.freed.store(0u64, .Relaxed); s.stop.store(false, .Relaxed) }
+
+/// The end of the name that a directory has while it is deleted. What is left of a deletion that was cut short has it too, and is junk.
+const DOOMED: str = ".fleam-deleting"
+/// Stands for a folder that changed in the last moment and could not get its name back, and what its name ends in then.
+const ASIDE: i32 = -1i32
+const SPARED: str = ".fleam-kept"
+/// Stands for a folder that the user stopped before, and for one of which a part is still there.
+const HALTED: i32 = -2i32
+const PARTED: i32 = -3i32
+/// Stands for a folder that has all it had, but not its name, since the system refuses to give that back while a program has something in it open.
+const NAMELESS: i32 = -4i32
+
+/// How many folders a worker looks at in one go, and how many files it deletes.
+priv const LOOKS: u32 = 16u32
+priv const CUTS: u64 = 64u64
+/// On Linux only one thread at a time can take a name out of a folder, so the files of one stay together up to this many.
+priv const TOGETHER: u64 = 4096u64
+/// More threads than this only wait for each other in NTFS.
+priv const CUTTERS: u64 = 16u64
+/// Files of this size go first, for with them most of the space comes back.
+priv const LARGE: u64 = 1_048_576u64
+
+/// Something to delete, as the last look at its folder found it.
+@derive(Copy)
+priv struct Leaving {
+    /// The row of its folder, or its own when it `is_dir`, which has nothing in it.
+    row: u32, is_dir: bool
+    /// Whether it has another name that the tree does not know of, so that the disk gets nothing back.
+    elsewhere: bool
+    /// Its name among the names beside it.
+    at: u32, len: u32
+    /// One past its inode among those with more than one name, or 0.
+    inode: u32
+    /// Files go in the order of this number.
+    place: u32
+    /// What it occupies, or 0 when it is one of the links.
+    disk: u64
+}
+
+priv struct Haul { items: Vec<Leaving>, names: std.bytes.Bytes }
+
+priv fn Haul.new() -> Haul { Haul { items: [], names: std.bytes.Bytes.new() } }
+
+priv fn Haul.add(mut h: Haul, x: Leaving, name: [u8]) {
+    h.items.push(Leaving { at: h.names.len().to_u32(), len: name.len.to_u32(), ..x })
+    h.names.push_bytes(name)
+}
+
+priv fn Haul.name(h: Haul, x: Leaving) -> [u8] from { h } { h.names.view_range(x.at.to_u64(), x.at.to_u64() + x.len.to_u64()) }
+
+priv enum Task {
+    /// Look at the folders from this row on.
+    Look { lot: u64, from: u32 }
+    Cut { lot: u64, haul: Haul }
+}
+
+/// A folder that has to go.
+priv struct Lot {
+    dir: u32
+    /// Open while it is worked on: the folder, and on Linux the one that holds it. 0 stands for none.
+    top: std.sync.Atomic<u64>, up: std.sync.Atomic<u64>
+    /// Tasks that are not done yet.
+    tasks: std.sync.Atomic<u64>
+    /// Why it stays, or 0: an error of the system, or one of the numbers above.
+    code: std.sync.Atomic<i32>
+    freed: std.sync.Atomic<u64>
+    /// Whether anything in it is gone.
+    went: std.sync.Atomic<bool>
+    found: Mutex<Haul>
+    /// Where it is now.
+    at: Mutex<std.bytes.Bytes>
+}
+
+/// What became of a folder: why it is not gone, or 0; the bytes that came back; and where it is, or its rest.
+struct Fell { code: i32, freed: u64, at: std.path.OsPath }
+
+/// All that the workers share. `since` is when the user saw what goes, and `now` is when it began to go.
+priv struct Yard {
+    lots: Vec<Lot>, tasks: std.sync.Channel<Task>
+    /// For each row of the tree what is left in it, the bytes that come back with the folder itself, and on Windows the open folder.
+    left: Vec<std.sync.Atomic<u32>>, last: Vec<std.sync.Atomic<u64>>, open: Vec<std.sync.Atomic<u64>>
+    /// How many names of each inode went.
+    names: Vec<std.sync.Atomic<u32>>
+    /// The first lot that nobody began yet, and how many are not done.
+    next: std.sync.Atomic<u64>, busy: std.sync.Atomic<u64>
+    since: u64, now: u64
+}
+
+/// What one worker keeps from one task to the next. `dir` is an open folder of Linux, that of `row`.
+priv struct Tools { ask: Asker, list: std.bytes.Bytes, name: std.bytes.Bytes, stx: std.os.StatxBuf, row: u32, dir: i32 }
+
+/// Deletes the folders in the rows `dirs`, none of which is in another one, in this order and as far as they are as the scan saw them. Answers what
+/// became of each.
+fn sweep_away(t: Tree, dirs: Vec<u32>, since: u64, sweep: Sweep, workers: u64) -> Vec<Fell>
+    needs { std.sys.Clock, std.os.Libc, std.tasks.Tasks, DiskSys }
+{
+    let (n, windows) = (t.end(0u32).to_u64(), std.os.target() is .Windows)
+    let lots: Vec<Lot> = []
+    for d in dirs {
+        lots.push(Lot {
+            dir: d, top: std.sync.Atomic.new<u64>(0u64), up: std.sync.Atomic.new<u64>(0u64), tasks: std.sync.Atomic.new<u64>(0u64),
+            code: std.sync.Atomic.new<i32>(0i32), freed: std.sync.Atomic.new<u64>(0u64), went: std.sync.Atomic.new<bool>(false), found: Mutex.new<Haul>(Haul.new()), at: Mutex.new<std.bytes.Bytes>(t.path(d)),
+        })
+    }
+    let y = Yard {
+        lots: move lots,
+        left: Vec.zeroed_atomic_u32(n), last: Vec.zeroed_atomic_u64(n), open: Vec.zeroed_atomic_u64(if windows { n } else { 0u64 }), names: Vec.zeroed_atomic_u32(t.inodes()),
+        tasks: std.sync.Channel.unbounded<Task>(), next: std.sync.Atomic.new<u64>(0u64), busy: std.sync.Atomic.new<u64>(dirs.len()), since,
+        now: std.sys.Clock.wall().ns.to_u64(),
+    }
+    if dirs.len() > 0u64 { std.tasks.parallel_for(if windows { std.num.min(workers, CUTTERS) } else { workers }) { _ => toil(t, y, sweep) } }
+    let Yard { lots: done, left: rest, tasks, .. } = move y
+    std.sync.Channel.release(move tasks)
+    let (out, left): (Vec<Fell>, [std.sync.Atomic<u32>]) = ([], rest.view_of())
+    for l in move done {
+        let Lot { dir, code, freed, found, at, .. } = move l
+        let _ = Mutex.into_inner(move found)
+        let why = code.load(.Relaxed)
+        if why == 0i32 && left[dir.to_u64()].load(.Relaxed) != 0u32 { why = PARTED }
+        out.push(Fell { code: why, freed: freed.load(.Relaxed), at: std.path.OsPath.from_owned_bytes(Mutex.into_inner(move at)) })
+    }
+    out
+}
+
+/// Works until all is done. A worker begins another folder only when those that were begun leave it nothing to do.
+priv fn toil(t: Tree, y: Yard, sweep: Sweep) needs { std.sys.Clock, std.os.Libc, DiskSys } {
+    let tools = Tools { ask: Asker.new(), list: std.bytes.Bytes.zeroed(LIST), name: std.bytes.Bytes.new(), stx: std.os.zero_statx(), row: NO_DIR, dir: -1i32 }
+    loop {
+        let task: Option<Task> = match y.tasks.try_recv() { .Ok(x) => .Some(move x), .Err(_) => .None }
+        if task is .None && y.next.load(.Relaxed) < y.lots.len() {
+            let i = y.next.fetch_add(1u64, .Relaxed)
+            if i < y.lots.len() { begin(t, y, sweep, i, y.lots[i], mut tools); continue }
+        }
+        if task is .None { task = try { .Some(y.tasks.recv()?) } catch { std.sync.ChannelClosed {} => .None } }
+        let .Some(own) = move task else { break }
+        match move own {
+            .Look { lot, from } => look(t, y, sweep, lot, y.lots[lot], from, mut tools),
+            .Cut { lot, haul } => cut(t, y, sweep, y.lots[lot], haul, mut tools),
+        }
+    }
+    tools.keep(NO_DIR, -1i32)
+}
+
+/// Remembers `dir` as the open folder of `row`, and closes the one before.
+priv fn Tools.keep(mut w: Tools, row: u32, dir: i32) needs { std.os.Libc } {
+    if w.dir >= 0i32 { std.os.DirFd.close_quiet(std.os.DirFd.from_raw(w.dir)) }
+    w.row = row
+    w.dir = dir
+}
+
+/// Lets go of a folder that somebody else closes.
+priv fn lend(move dir: std.os.DirFd) { let _ = std.os.DirFd.into_raw(move dir); () }
+
+/// The open folder of `lot` on Linux, or the one that holds it. Both are kept one higher, for a file can have the number 0.
+priv fn held(h: std.sync.Atomic<u64>) -> std.os.DirFd needs { std.os.Libc } { std.os.DirFd.from_raw(h.load(.Relaxed).to_i32() - 1i32) }
+
+/// The path of row `r` below the folder of `lot`; empty for that one.
+priv fn rel_of(t: Tree, lot: Lot, r: u32) -> std.bytes.Bytes {
+    let (own, out) = (t.path(r), std.bytes.Bytes.new())
+    let from = t.path(lot.dir).len() + 1u64
+    if own.len() > from { out.push_bytes(own.view_range(from, own.len())) }
+    out
+}
+
+/// Gives a folder its other name, and has all of it looked at.
+priv fn begin(t: Tree, y: Yard, sweep: Sweep, i: u64, lot: Lot, mut tools: Tools) needs { std.sys.Clock, std.os.Libc, DiskSys } {
+    let code = if sweep.stop.load(.Relaxed) { HALTED } else if std.os.target() is .Windows { doom_windows(t, lot, mut tools) } else { doom(t, lot, mut tools) }
+    if code != 0i32 { lot.code.store(code, .Relaxed); close(t, y, lot); return }
+    let (from, end) = (lot.dir, t.end(lot.dir))
+    lot.tasks.store(((end - from + LOOKS - 1u32) / LOOKS).to_u64(), .Release)
+    while from < end { let _ = y.tasks.send(.Look { lot: i, from }); from += LOOKS }
+}
+
+/// Closes what is open of a folder that is done.
+priv fn close(t: Tree, y: Yard, lot: Lot) needs { std.os.Libc, DiskSys } {
+    if std.os.target() is .Windows { shut_below(t, y, lot) }
+    let (top, up) = (lot.top.swap(0u64, .Relaxed), lot.up.swap(0u64, .Relaxed))
+    if std.os.target() is .Windows { if top != 0u64 { shut(top) } } else {
+        for h in [top, up] { if h != 0u64 { std.os.DirFd.close_quiet(std.os.DirFd.from_raw(h.to_i32() - 1i32)) } }
+    }
+    if y.busy.fetch_sub(1u64, .AcqRel) == 1u64 { y.tasks.close() }
+}
+
+priv fn shut_below(t: Tree, y: Yard, lot: Lot) needs { DiskSys } {
+    let open = y.open.view_of()
+    for r in lot.dir..t.end(lot.dir) { let h = open[r.to_u64()].swap(0u64, .Relaxed); if h != 0u64 { shut(h) } }
+}
+
+/// Gives the folder of `lot` another name and opens it, or answers why it has to stay. So whatever uses it finds all of it or nothing, and what
+/// somebody put in it until this moment is found now.
+///
+/// Windows refuses this while a program has anything in the folder open.
+priv fn doom_windows(t: Tree, lot: Lot, mut tools: Tools) -> i32 needs { std.sys.Clock, DiskSys } {
+    let (d, path) = (lot.dir, t.path(lot.dir))
+    let name: Vec<u16> = []
+    wide(path.view_range(0u64, above_of(path.view_of(), path.len())), mut name)
+    let up = match open_itself(name.view_of(), TRAVERSE | READ_ATTRIBUTES) { .Ok(h) => h, .Err(code) => return code }
+    defer shut(up)
+    // A link that somebody put on the way leads to another one.
+    if !(about(up) is .Some(a) && a.dev == t.dev() && a.id == t.ino(t.parent(d))) { return std.os.ENOENT }
+    let top = match tools.ask.folder(up, units(t.name(d)).view_of()) { .Ok(h) => h, .Err(why) => return refused(why) }
+    let code = if about(top) is .Some(a) && a.dev == t.dev() && a.id == t.ino(d) { std.os.EEXIST } else { std.os.ENOENT }
+    // What is left of a deletion has such a name.
+    if code != std.os.ENOENT && t.name(d).ends_with(DOOMED) { code = 0i32 }
+    let n: u64 = 1u64
+    while code == std.os.EEXIST && n < 100u64 {
+        let at = beside(t, d, n, DOOMED)
+        let status = tools.ask.rename(top, units(leaf_of(at.view_of())).view_of())
+        if status == TAKEN { n += 1u64; continue }
+        if status >= FAILURE { code = std.os.EACCES; break }
+        code = 0i32
+        lot.at.with { own => own = move at }
+    }
+    if code == 0i32 { lot.top.store(top, .Release) } else { shut(top) }
+    code
+}
+
+/// The same for Linux.
+priv fn doom(t: Tree, lot: Lot, mut tools: Tools) -> i32 needs { std.sys.Clock, std.os.Libc, DiskSys } {
+    let (d, own) = (lot.dir, t.path(lot.dir))
+    let .Some(up) = holder(t, d, own.view_of()) else { return std.os.ENOENT }
+    let (code, n) = (if t.name(d).ends_with(DOOMED) { 0i32 } else { std.os.EEXIST }, 1u64)
+    while code == std.os.EEXIST && n < 100u64 {
+        let at = beside(t, d, n, DOOMED)
+        n += 1u64
+        let new = leaf_of(at.view_of())
+        if has_entry(up, new) { continue }
+        // Somebody else may take the name in this moment.
+        code = try { up.rename_at_bytes(t.name(d), up, new)?; 0i32 } catch { std.os.Errno { code: why } => if why == std.os.ENOTEMPTY { std.os.EEXIST } else { why } }
+        if code == 0i32 { lot.at.with { now => now = move at } }
+        // A full disk can have no room for a longer name. Then it goes from where it is.
+        if code == std.os.ENOSPC { code = 0i32 }
+    }
+    if code == 0i32 {
+        let _ = lot.at.with { now => try { lot.top.store(up.open_dir_at_nofollow_bytes(leaf_of(now.view_of()))?.into_raw().to_u64() + 1u64, .Release) } catch { std.os.Errno { code: why } => { code = why } } }
+        lot.up.store(up.raw_fd().to_u64() + 1u64, .Release)
+        lend(move up)
+        if code != 0i32 { return revive(t, lot, code, mut tools) }
+    } else { std.os.DirFd.close_quiet(move up) }
+    code
+}
+
+/// Whether something in the folder `dir` is called `name`.
+priv fn has_entry(dir: std.os.DirFd, name: [u8]) -> bool needs { std.os.Libc } {
+    try { let _ = dir.fstatat_bytes(name, std.os.AT_SYMLINK_NOFOLLOW)?; true } catch { std.os.Errno { code } => code != std.os.ENOENT }
+}
+
+/// Gives a folder its own name back, and answers why it stays: `code`, or [[ASIDE]] when something new has that name, or [[NAMELESS]].
+priv fn revive(t: Tree, lot: Lot, code: i32, mut tools: Tools) -> i32 needs { std.sys.Clock, std.os.Libc, DiskSys } {
+    let d = lot.dir
+    let now = lot.at.with { at => let out = std.bytes.Bytes.new(); out.push_bytes(at.view_of()); out }
+    if leaf_of(now.view_of()).eq(t.name(d)) { return code }
+    let n: u64 = 0u64
+    // The next plan must not take it for what is left of a deletion.
+    while n < 100u64 {
+        let at = if n == 0u64 { t.path(d) } else { beside(t, d, n, SPARED) }
+        let name = leaf_of(at.view_of())
+        let taken = if std.os.target() is .Windows {
+            let status = tools.ask.rename(lot.top.load(.Acquire), units(name).view_of())
+            if status >= FAILURE && status != TAKEN { return NAMELESS }
+            status == TAKEN
+        } else {
+            let up = held(lot.up)
+            defer lend(move up)
+            has_entry(up, name) || (try { up.rename_at_bytes(leaf_of(now.view_of()), up, name)?; false } catch { std.os.Errno { code: why } => {
+                if why != std.os.ENOTEMPTY && why != std.os.EEXIST { return NAMELESS }
+                true
+            } })
+        }
+        if !taken {
+            lot.at.with { own => own = move at }
+            return if n == 0u64 { code } else { ASIDE }
+        }
+        n += 1u64
+    }
+    NAMELESS
+}
+
+/// Looks at the folders from row `from` on. Whoever is the last one to look into a lot gives it its name back, or shares out what is in it.
+priv fn look(t: Tree, y: Yard, sweep: Sweep, i: u64, lot: Lot, from: u32, mut tools: Tools) needs { std.sys.Clock, std.os.Libc, DiskSys } {
+    let (haul, left, last) = (Haul.new(), y.left.view_of(), y.last.view_of())
+    for r in from..std.num.min(from + LOOKS, t.end(lot.dir)) {
+        if sweep.stop.load(.Relaxed) { lot.code.store(HALTED, .Relaxed) }
+        if lot.code.load(.Relaxed) != 0i32 { break }
+        // What does not open cannot be deleted.
+        let code = if (t.flags(r) & UNREADABLE) != 0u16 { std.os.EACCES } else {
+            let now = Folder.of(t, lot.dir, r, y)
+            let code = if std.os.target() is .Windows { list_again_windows(t, y, lot, mut now, mut haul, mut tools) } else { list_again(t, lot, mut now, mut haul, mut tools) }
+            if code == 0i32 && !now.is_same(t) { std.os.ENOENT } else {
+                left[r.to_u64()].store(now.files + now.dirs, .Relaxed)
+                last[r.to_u64()].store(t.own(r).saturating_sub(now.disk), .Relaxed)
+                if now.files + now.dirs == 0u32 { haul.add(Leaving { row: r, is_dir: true, elsewhere: false, at: 0u32, len: 0u32, inode: 0u32, place: 1u32, disk: 0u64 }, b"") }
+                code
+            }
+        }
+        if code != 0i32 { lot.code.store(code, .Relaxed) }
+    }
+    lot.found.with { all => for x in haul.items { all.add(x, haul.name(x)) } }
+    if lot.tasks.fetch_sub(1u64, .AcqRel) != 1u64 { return }
+    if lot.code.load(.Relaxed) != 0i32 { finish(t, y, sweep, lot, mut tools) } else {
+        share_out(t, y, sweep, i, lot, lot.found.with { all => std.mem.replace(mut all, Haul.new()) }, mut tools)
+    }
+}
+
+/// Ends a lot that no task is left of. A folder that lost nothing gets its name back.
+priv fn finish(t: Tree, y: Yard, sweep: Sweep, lot: Lot, mut tools: Tools) needs { std.sys.Clock, std.os.Libc, DiskSys } {
+    if !lot.went.load(.Relaxed) {
+        let why = lot.code.load(.Relaxed)
+        if why == 0i32 { why = if sweep.stop.load(.Relaxed) { HALTED } else { std.os.EACCES } }
+        if std.os.target() is .Windows { shut_below(t, y, lot) }
+        lot.code.store(revive(t, lot, why, mut tools), .Relaxed)
+    }
+    close(t, y, lot)
+}
+
+/// What one more listing of the folder in `row` finds, and the links of the tree that it did not meet yet, as numbers and rows of their inodes.
+priv struct Folder {
+    row: u32
+    files: u32, dirs: u32
+    /// What its files with one name occupy.
+    disk: u64
+    links: Vec<(u64, u32)>
+    /// Whether something came or was edited since the user saw it, and the seconds up to which nothing was.
+    changed: bool, since: u64, newest: u32, now: u64
+}
+
+priv fn Folder.of(t: Tree, top: u32, r: u32, y: Yard) -> Folder {
+    let links: Vec<(u64, u32)> = []
+    let (l, end) = t.links_in(r)
+    for k in l..end { links.push((t.inode_ino(t.link(k)), t.link(k))) }
+    links.sort_unstable_by(|a: (u64, u32), b: (u64, u32)| -> std.Ordering { a.0.cmp(b.0) })
+    Folder { row: r, files: 0u32, dirs: 0u32, disk: 0u64, links, changed: false, since: y.since / NS, newest: t.newest(top), now: y.now }
+}
+
+/// Whether the folder has what the scan saw in it. Some disks do not change the time of a folder that gains or loses something.
+priv fn Folder.is_same(f: Folder, t: Tree) -> bool { !f.changed && (t.journal().id != 0u64 || f.files == t.direct(f.row)) }
+
+/// Notes the file `name`.
+priv fn Folder.file(mut f: Folder, t: Tree, mut haul: Haul, name: [u8], s: Seen) {
+    f.files += 1u32
+    let sec = std.num.min(s.mtime / NS, 0xFFFF_FFFFu64)
+    // An edit leaves no trace in the folder. What the scan saw can be from the same second, or by a clock that is ahead even later.
+    if sec >= f.since && sec > f.newest.to_u64() && s.mtime <= f.now + DAY * NS { f.changed = true }
+    let x = Leaving { row: f.row, is_dir: false, elsewhere: false, at: 0u32, len: 0u32, inode: 0u32, place: 1u32, disk: s.sectors * 512u64 }
+    if std.os.target() is .Windows { x.place = std.num.max((s.ino & 0xFFFF_FFFFu64).to_u32(), 1u32) }
+    if x.disk >= BIG || s.size >= BIG {
+        let (from, to) = t.files_in(f.row)
+        for k in from..to { if t.file_ino(k) == s.ino { x.disk = t.file_disk(k) } }
+    }
+    let k = f.links.view_of().partition_point(|l: (u64, u32)| -> bool { l.0 < s.ino })
+    // One inode can have more than one name here.
+    while k < f.links.len() && f.links[k].0 == s.ino && f.links[k].1 == NO_DIR { k += 1u64 }
+    if k < f.links.len() && f.links[k].0 == s.ino {
+        let inode = f.links[k].1
+        x.inode = inode + 1u32
+        x.elsewhere = s.nlink > t.inode_nlink(inode)
+        f.links[k].1 = NO_DIR
+    } else { x.elsewhere = s.nlink > 1u16; f.disk += x.disk }
+    if x.disk >= LARGE { x.place = 0u32 }
+    if x.inode != 0u32 { x.disk = 0u64 }
+    haul.add(x, name)
+}
+
+/// Lists the folder `f` of `lot` again, and answers 0 when it is still the one from the scan, and nothing came or went in it.
+priv fn list_again_windows(t: Tree, y: Yard, lot: Lot, mut f: Folder, mut haul: Haul, mut tools: Tools) -> i32 needs { DiskSys } {
+    let (r, h) = (f.row, lot.top.load(.Acquire))
+    if r != lot.dir {
+        h = match tools.ask.folder(h, units(rel_of(t, lot, r).view_of()).view_of()) { .Ok(own) => own, .Err(why) => return refused(why) }
+        let open = y.open.view_of()
+        open[r.to_u64()].store(h, .Release)
+    }
+    let was = Prior.of(.Some(t), r)
+    loop {
+        let into = tools.list.slice_mut(0u64, LIST)
+        let got = if std.os.target() is .Windows { if DiskSys.by_handle(h, ID_BOTH, mut into, LIST.to_u32()) != 0i32 { 0u32 } else { DiskSys.last_error() } } else { 18u32 }
+        // `ERROR_NO_MORE_FILES`.
+        if got == 18u32 { break }
+        if got != 0u32 { return std.os.EACCES }
+        let at: u64 = 0u64
+        loop {
+            let e = tools.list.view_range(at, LIST)
+            let attrs = std.bytes.load_u32_le(e, 56u64)
+            let raw = e[104u64..104u64 + std.bytes.load_u32_le(e, 60u64).to_u64()]
+            let link = (attrs & IS_REPARSE) != 0u32 && (std.bytes.load_u32_le(e, 64u64) & NAMES_ANOTHER) != 0u32
+            let (size, disk) = (std.bytes.load_u64_le(e, 40u64), std.bytes.load_u64_le(e, 48u64))
+            if raw.eq(b".\0") || raw.eq(b".\0.\0") {
+            } else if (attrs & IS_DIRECTORY) != 0u32 && !link {
+                tools.name.clear()
+                narrow(raw, mut tools.name)
+                if was.find(tools.name.view_of()) == NO_DIR { f.changed = true }
+                f.dirs += 1u32
+            } else {
+                f.file(t, mut haul, raw, Seen {
+                    size, sectors: if link || disk < IN_TABLE { 0u64 } else { disk / 512u64 }, mtime: from_ticks(std.bytes.load_u64_le(e, 24u64)), born: 0u64,
+                    ino: std.bytes.load_u64_le(e, 96u64), nlink: 0u16,
+                })
+            }
+            let next = std.bytes.load_u32_le(e, 0u64).to_u64()
+            if next == 0u64 { break }
+            at += next
+        }
+        // NTFS fills the buffer while there are entries, so one with this much room left was the last.
+        if at < LIST / 2u64 && t.journal().id != 0u64 { break }
+    }
+    // The name of the folder that has to go is new, and some disks give it another number with that.
+    if about(h) is .Some(a) && a.dev == t.dev() && a.mtime == t.mtime(r) && (a.id == t.ino(r) || r == lot.dir) { 0i32 } else { std.os.ENOENT }
+}
+
+/// The same for Linux.
+priv fn list_again(t: Tree, lot: Lot, mut f: Folder, mut haul: Haul, mut tools: Tools) -> i32 needs { std.os.Libc } {
+    let r = f.row
+    let code = open_row(t, lot, r, mut tools)
+    if code != 0i32 { return code }
+    let dir = std.os.DirFd.from_raw(tools.dir)
+    defer lend(move dir)
+    let (was, cur) = (Prior.of(.Some(t), r), std.os.DirCursor.new())
+    try {
+        while cur.read_chunk(dir, mut tools.list, LIST)? {
+            while cur.next_in_chunk(tools.list)? is .Some(e) {
+                let name = tools.list.view_range(e.name_off, e.name_off + e.name_len)
+                if e.dtype != 4u8 { dir.statx_in(tools.list, e.name_off, e.name_len, STAT_FLAGS, STAT_FIELDS, mut tools.stx)? }
+                let s = tools.stx
+                if e.dtype == 4u8 || (s.mode & 0xF000u16) == 0x4000u16 {
+                    if was.find(name) == NO_DIR { f.changed = true }
+                    f.dirs += 1u32
+                    continue
+                }
+                if (s.attributes & MOUNT_ROOT) != 0u64 { return std.os.EBUSY }
+                f.file(t, mut haul, name, Seen {
+                    size: s.size, sectors: sectors_of(s), mtime: ns(s.mtime_sec, s.mtime_nsec), born: 0u64, ino: number_of(s), nlink: std.num.min(s.nlink, 0xFFFFu32).to_u16(),
+                })
+            }
+        }
+        dir.statx_self(STAT_FIELDS, mut tools.stx)?
+    } catch { std.os.Errno { code } => return code }
+    if ns(tools.stx.mtime_sec, tools.stx.mtime_nsec) != t.mtime(r) { return std.os.ENOENT }
+    // An empty folder goes with the rights to the one that it is in, and an owner can give the rights to their own.
+    let me = std.os.current_euid() ?? 0u32
+    if me != 0u32 && tools.stx.uid != me && f.files + f.dirs > 0u32 && !dir.access_bytes(b".", 7i32) { std.os.EACCES } else { 0i32 }
+}
+
+/// Opens the folder of row `r` in `lot` as `tools.dir`, unless that is open, and answers why it could not.
+priv fn open_row(t: Tree, lot: Lot, r: u32, mut tools: Tools) -> i32 needs { std.os.Libc } {
+    if tools.row == r { return 0i32 }
+    let top = held(lot.top)
+    defer lend(move top)
+    let rel = rel_of(t, lot, r)
+    if rel.len() == 0u64 { rel.push_byte('.') }
+    let len = rel.len()
+    rel.push_byte(0u8)
+    try {
+        let dir = open_below(top, rel, 0u64, len)?
+        tools.keep(r, std.os.DirFd.into_raw(move dir))
+        let own = std.os.DirFd.from_raw(tools.dir)
+        defer lend(move own)
+        own.statx_self(STAT_FIELDS, mut tools.stx)?
+        // A symlink that somebody put on the way leads to another one.
+        if number_of(tools.stx) == t.ino(r) { return 0i32 }
+    } catch { std.os.Errno { code } => return code }
+    tools.keep(NO_DIR, -1i32)
+    std.os.ENOENT
+}
+
+/// Hands `all` that was found in a lot to the workers, the large files first. NTFS works through its file table in blocks, so files that are beside each
+/// other in it go together, which takes about half the time.
+priv fn share_out(t: Tree, y: Yard, sweep: Sweep, i: u64, lot: Lot, all: Haul, mut tools: Tools) needs { std.sys.Clock, std.os.Libc, DiskSys } {
+    let windows = std.os.target() is .Windows
+    let order: Vec<u64> = Vec.with_capacity(all.items.len())
+    for k in 0..all.items.len() { order.push(all.items[k].place.to_u64() << 32u64 | k) }
+    order.sort_u64()
+    // This one counts too, so that the lot is not done before all of it is out.
+    lot.tasks.store(1u64, .Release)
+    let part = Haul.new()
+    for k in 0..order.len() {
+        let x = all.items[order[k] & 0xFFFF_FFFFu64]
+        part.add(x, all.name(x))
+        let n = part.items.len()
+        let last = k + 1u64 == order.len() || x.place == 0u32 || (n >= CUTS && (windows || n >= TOGETHER || all.items[order[k + 1u64] & 0xFFFF_FFFFu64].row != x.row))
+        if !last { continue }
+        let _ = lot.tasks.fetch_add(1u64, .AcqRel)
+        let _ = y.tasks.send(.Cut { lot: i, haul: std.mem.replace(mut part, Haul.new()) })
+    }
+    if lot.tasks.fetch_sub(1u64, .AcqRel) == 1u64 { finish(t, y, sweep, lot, mut tools) }
+}
+
+/// Files and folders that are gone, and bytes that came back, until they are told.
+priv struct Tally { items: u64, freed: u64 }
+
+priv fn Tally.tell(mut own: Tally, lot: Lot, sweep: Sweep) {
+    if own.items > 0u64 { lot.went.store(true, .Relaxed) }
+    let _ = lot.freed.fetch_add(own.freed, .Relaxed)
+    let _ = sweep.freed.fetch_add(own.freed, .Relaxed)
+    let _ = sweep.items.fetch_add(own.items, .Relaxed)
+    own = Tally { items: 0u64, freed: 0u64 }
+}
+
+/// Deletes what is in `haul`, and each folder that nothing is left in.
+priv fn cut(t: Tree, y: Yard, sweep: Sweep, lot: Lot, haul: Haul, mut tools: Tools) needs { std.sys.Clock, std.os.Libc, DiskSys } {
+    let own = Tally { items: 0u64, freed: 0u64 }
+    let (open, left, names) = (y.open.view_of(), y.left.view_of(), y.names.view_of())
+    for x in haul.items {
+        if sweep.stop.load(.Relaxed) { break }
+        let r = x.row.to_u64()
+        if x.is_dir { drop_folders(t, y, lot, x.row, mut own, mut tools); continue }
+        let mine = if std.os.target() is .Windows {
+            let h = if x.row == lot.dir { lot.top.load(.Acquire) } else { open[r].load(.Acquire) }
+            match tools.ask.remove(h, haul.name(x)) { .Ok(mine) => mine, .Err(_) => continue }
+        } else {
+            if open_row(t, lot, x.row, mut tools) != 0i32 { continue }
+            let code = unlink(tools.dir, haul.name(x), 0i32)
+            if code != 0i32 && code != std.os.ENOENT { continue }
+            code == 0i32
+        }
+        let freed = if mine && !x.elsewhere { x.disk } else { 0u64 }
+        if x.inode != 0u32 {
+            let inode = x.inode - 1u32
+            // The space comes back with the last name.
+            if mine && !x.elsewhere && names[inode.to_u64()].fetch_add(1u32, .AcqRel) + 1u32 == t.inode_nlink(inode).to_u32() { freed = t.inode_disk(inode) }
+        }
+        own.items += 1u64
+        own.freed += freed
+        if freed >= LARGE { own.tell(lot, sweep) }
+        if left[r].fetch_sub(1u32, .AcqRel) == 1u32 { drop_folders(t, y, lot, x.row, mut own, mut tools) }
+    }
+    own.tell(lot, sweep)
+    if lot.tasks.fetch_sub(1u64, .AcqRel) == 1u64 { finish(t, y, sweep, lot, mut tools) }
+}
+
+/// Takes `name` out of the open folder `dir`, and answers why it could not, or 0. A folder that is closed to its own owner, as Go leaves its
+/// modules, is opened first.
+priv fn unlink(raw: i32, name: [u8], flags: i32) -> i32 needs { std.os.Libc } {
+    let dir = std.os.DirFd.from_raw(raw)
+    defer lend(move dir)
+    try { dir.unlink_at_bytes(name, flags)?; 0i32 } catch { std.os.Errno { code } => {
+        if code != std.os.EACCES { return code }
+        try {
+            let stx = std.os.zero_statx()
+            dir.statx_self(0x7FFu32, mut stx)?
+            std.os.fchmod(raw, (stx.mode & 0xFFFu16).to_u32() | 0o700u32)?
+            dir.unlink_at_bytes(name, flags)?
+            0i32
+        } catch { std.os.Errno { code: why } => why }
+    } }
+}
+
+/// Deletes the empty folder in row `from`, and each one around it that is empty then, up to that of `lot`.
+priv fn drop_folders(t: Tree, y: Yard, lot: Lot, from: u32, mut own: Tally, mut tools: Tools) needs { std.os.Libc, DiskSys } {
+    let (r, open, left, last) = (from, y.open.view_of(), y.left.view_of(), y.last.view_of())
+    loop {
+        let gone = if std.os.target() is .Windows {
+            let h = if r == lot.dir { lot.top.load(.Acquire) } else { open[r.to_u64()].load(.Acquire) }
+            let gone = tools.ask.dispose(h) < FAILURE
+            if gone {
+                if r == lot.dir { lot.top.store(0u64, .Release) } else { open[r.to_u64()].store(0u64, .Release) }
+                shut(h)
+            }
+            gone
+        } else if r == lot.dir {
+            let code = lot.at.with { at => unlink(lot.up.load(.Acquire).to_i32() - 1i32, leaf_of(at.view_of()), std.os.AT_REMOVEDIR) }
+            code == 0i32 || code == std.os.ENOENT
+        } else if open_row(t, lot, t.parent(r), mut tools) == 0i32 {
+            let code = unlink(tools.dir, t.name(r), std.os.AT_REMOVEDIR)
+            code == 0i32 || code == std.os.ENOENT
+        } else { false }
+        // It is not empty when somebody put something new in it.
+        if !gone { let _ = left[r.to_u64()].fetch_add(1u32, .AcqRel); return }
+        own.items += 1u64
+        own.freed += last[r.to_u64()].load(.Relaxed)
+        if r == lot.dir { return }
+        r = t.parent(r)
+        if left[r.to_u64()].fetch_sub(1u32, .AcqRel) != 1u32 { return }
+    }
+}

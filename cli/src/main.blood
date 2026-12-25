@@ -5,13 +5,13 @@ pub const VERSION: str = "0.1.1"
 
 @derive(cli.Command)
 priv struct Shared {
-    @cli.Command(help: "Print one JSON document instead of text")
+    @cli.Command(help: "Output JSON")
     priv json: bool,
-    @cli.Command(value_name: "SECONDS", default: "600", help: "Answer from the last scan while it is no older than this and the used space of the disk moved by less than 1 GiB; 0 checks the disk")
+    @cli.Command(value_name: "SECONDS", default: "600", help: "Reuse saved scan up to this age if disk usage changed by < 1 GiB (0 rescans)")
     priv max_age: u64,
-    @cli.Command(help: "Measure every file again, ignoring the last scan")
+    @cli.Command(help: "Full rescan, ignoring saved scan")
     priv full: bool,
-    @cli.Command(help: "Windows: measure the whole drive with administrator rights, system folders included; later answers use that scan")
+    @cli.Command(help: "Windows: scan the whole drive as administrator (includes system folders)")
     priv admin: bool,
 }
 
@@ -34,21 +34,21 @@ impl cli.Value for Kind {
 
 @derive(cli.Command)
 priv enum Cmd {
-    @cli.Command(root: true, help: "Show what fills PATH, what can be deleted, and the largest files")
+    @cli.Command(root: true, help: "Summary of disk usage, cleanable folders, and largest files")
     Show {
-        @cli.Command(short: "n", default: "16", value_name: "N", help: "Number of directories to name, and half as many files")
+        @cli.Command(short: "n", default: "16", value_name: "N", help: "Max directories to show (and half as many files)")
         top: u64,
-        @cli.Command(positional: true, value_name: "PATH", help: "Directory to look at (default: the current one)")
+        @cli.Command(positional: true, value_name: "PATH", help: "Directory to scan (default: current directory)")
         path: Option<cli.RawOperand>,
     },
-    @cli.Command(help: "List one directory, largest first, with what deleting each entry frees")
+    @cli.Command(help: "List a directory sorted by size, with bytes freed if deleted")
     Ls {
         @cli.Command(short: "n", default: "40", value_name: "N", help: "Number of rows")
         top: u64,
         @cli.Command(positional: true, value_name: "PATH", help: "Directory to list")
         path: Option<cli.RawOperand>,
     },
-    @cli.Command(help: "List files of 256 KiB and more anywhere below PATH, largest first")
+    @cli.Command(help: "List files >= 256 KiB under PATH, largest first")
     Files {
         @cli.Command(short: "n", default: "40", value_name: "N", help: "Number of rows")
         top: u64,
@@ -57,61 +57,61 @@ priv enum Cmd {
         @cli.Command(positional: true, value_name: "PATH", help: "Directory to search")
         path: Option<cli.RawOperand>,
     },
-    @cli.Command(help: "Add up files of 256 KiB and more below PATH by type")
+    @cli.Command(help: "Group files >= 256 KiB under PATH by extension")
     Types {
         @cli.Command(short: "n", default: "20", value_name: "N", help: "Number of rows")
         top: u64,
         @cli.Command(positional: true, value_name: "PATH", help: "Directory to search")
         path: Option<cli.RawOperand>,
     },
-    @cli.Command(help: "List directories of 1 MiB and more that something can rebuild, and the trash")
+    @cli.Command(help: "List rebuildable directories >= 1 MiB and trash")
     Junk {
         @cli.Command(short: "n", default: "40", value_name: "N", help: "Number of rows")
         top: u64,
         @cli.Command(value_name: "KIND", help: "Only this kind (repeatable)")
         kind: Vec<Kind>,
-        @cli.Command(default: "0", value_name: "DAYS", help: "Leave out projects that changed within this many days")
+        @cli.Command(default: "0", value_name: "DAYS", help: "Skip projects modified within this many days")
         idle: u64,
         @cli.Command(positional: true, value_name: "PATH", help: "Directory to search")
         path: Option<cli.RawOperand>,
     },
-    @cli.Command(help: "List installed programs and games, when they were last opened, and what uninstalls them; on Linux only games of Steam")
+    @cli.Command(help: "List installed apps and games with last-opened date and uninstall command (Steam games only on Linux)")
     Apps {
         @cli.Command(short: "n", default: "40", value_name: "N", help: "Number of rows")
         top: u64,
-        @cli.Command(default: "0", value_name: "DAYS", help: "Only those known to be unopened for this many days")
+        @cli.Command(default: "0", value_name: "DAYS", help: "Only apps unopened for at least this many days")
         idle: u64,
         @cli.Command(positional: true, value_name: "PATH", help: "Directory to search")
         path: Option<cli.RawOperand>,
     },
-    @cli.Command(help: "List groups of your own files of 10 MiB and more that hold the same; compares every byte, and leaves out files with a second name (hard link)")
+    @cli.Command(help: "Find duplicate files >= 10 MiB by full byte comparison (excludes hard links)")
     Copies {
         @cli.Command(short: "n", default: "20", value_name: "N", help: "Number of groups")
         top: u64,
         @cli.Command(positional: true, value_name: "PATH", help: "Directory to search")
         path: Option<cli.RawOperand>,
     },
-    @cli.Command(help: "List linked git worktrees and what would be lost with each: files not committed, commits that are only here")
+    @cli.Command(help: "List linked git worktrees and any uncommitted or unbranched work")
     Worktrees {
         @cli.Command(positional: true, value_name: "PATH", help: "Directory to search")
         path: Option<cli.RawOperand>,
     },
-    @cli.Command(help: "Show which files and directories grew by 1 MiB or more since an earlier scan")
+    @cli.Command(help: "List files and directories that grew by >= 1 MiB since an earlier scan")
     Grew {
         @cli.Command(short: "n", default: "20", value_name: "N", help: "Number of rows")
         top: u64,
         @cli.Command(positional: true, value_name: "PATH", help: "Directory to compare")
         path: Option<cli.RawOperand>,
     },
-    @cli.Command(help: "Plan which rebuildable directories go; with --yes, delete what the last plan lists")
+    @cli.Command(help: "Preview rebuildable directories to delete; pass --yes to execute the last plan")
     Clean {
-        @cli.Command(value_name: "KIND", help: "Only this kind, also one that stays otherwise (repeatable)")
+        @cli.Command(value_name: "KIND", help: "Only this kind, including non-default kinds (repeatable)")
         kind: Vec<Kind>,
-        @cli.Command(default: "14", value_name: "DAYS", help: "Leave projects alone that changed within this many days")
+        @cli.Command(default: "14", value_name: "DAYS", help: "Skip projects modified within this many days")
         idle: u64,
-        @cli.Command(help: "Delete what the last plan lists; without one, only plan")
+        @cli.Command(help: "Delete items in the last plan (creates a plan if none exists)")
         yes: bool,
-        @cli.Command(value_name: "ID", help: "Only when the last plan is this one; needs --yes")
+        @cli.Command(value_name: "ID", help: "Require this plan ID (requires --yes)")
         plan: Option<str>,
         @cli.Command(positional: true, value_name: "PATH", help: "Directory to clean")
         path: Option<cli.RawOperand>,
@@ -163,7 +163,7 @@ priv fn tell(meter: Meter, over: std.sync.Channel<bool>) needs { std.sys.Stdio }
     let (wait, wide) = (NS, 0u64)
     while over.recv_timeout(wait) is .Err(.Timeout) {
         wait = NS / 4u64
-        let line = "${count(meter.entries.load(.Relaxed))} files measured, ${size(meter.bytes.load(.Relaxed))}"
+        let line = "${count(meter.entries.load(.Relaxed))} entries scanned, ${size(meter.bytes.load(.Relaxed))}"
         let _ = try std.sys.Stdio.write_err_bytes("$line${" ".repeat(wide.saturating_sub(line.len()))}\r")
         wide = std.num.max(wide, line.len())
     }
@@ -176,7 +176,7 @@ priv fn ask(path: str, home: str, store: str, shared: Shared) -> Answer
 {
     let how = Ask { max_age: std.num.min(shared.max_age, ANY_AGE - 1u64), full: shared.full, workers: WORKERS }
     if shared.admin {
-        if std.os.target() is .Windows { std.sys.Stdio.eprintln("Windows will ask for permission to read the drive.") }
+        if std.os.target() is .Windows { std.sys.Stdio.eprintln("Windows will prompt for administrator permission.") }
         match ask_admin(path, store) {
             .Scanned => how.full = false,
             .Declined => fail Fault.Declined,
@@ -215,9 +215,9 @@ priv fn picks(got: Answer, home: str, kinds: Vec<str>, idle: u64) -> Vec<Junk> n
 
 /// Whether one of the folders of `list` is another one since the scan, or something in it came or went.
 priv fn outdated(got: Answer, list: Vec<Junk>) -> bool needs { std.os.Libc, std.tasks.Tasks, DiskSys } {
-    let t = got.tree()
-    for j in list { if !is_same(t, j.dir) || trouble(t, j.dir, t.path(j.dir).view_of(), WORKERS) is .Some(Stay { state: .Changed, .. }) { return true } }
-    false
+    let (t, dirs): (Tree, Vec<u32>) = (got.tree(), [])
+    for j in list { if !is_same(t, j.dir) { return true }; dirs.push(j.dir) }
+    trouble(t, dirs, news_since(t), std.sync.Atomic.new<bool>(false), WORKERS).any(|s: Option<Stay>| -> bool { s is .Some(Stay { state: .Changed, .. }) })
 }
 
 fn run(c: Cli, home: str, store: str, color: bool) -> str
@@ -329,7 +329,7 @@ priv fn cleaned(mut got: Answer, path: str, home: str, store: str, kinds: Vec<st
         r.origin.volume = place_of(t.root())?.1
         r.origin.drift = r.origin.volume.used.to_i64() - t.in_use().to_i64() + r.frees.to_i64()
         if r.rows.any(|r: CleanRow| -> bool { r.state == .Changed }) {
-            r.next = .Some("For what is new or changed, run the same command with --max-age 0 and without --yes to get a new plan.")
+            r.next = .Some("Run with --max-age 0 (without --yes) to create a new plan for changed items.")
         }
     }
     r
@@ -341,7 +341,8 @@ priv fn follow(got: Answer, move list: Vec<Junk>, path: str, home: str, store: s
 {
     let t = got.tree()
     let stay = hold_to(t, mut list, plan, path)
-    let Gone { rows, frees, .. } = reclaim(store, got, home, list, idle, [], .Some(plan.scanned), WORKERS)
+    let Gone { rows, frees, touched, .. } = reclaim(got, home, list, idle, [], .Some(plan.scanned), WORKERS, Sweep.new())
+    update(store, got, touched, WORKERS)
     let gone: Map<u64, bool> = Map.new()
     for i in 0..list.len() {
         if rows[i].state == .Deleted || rows[i].state == .Gone { gone.insert(fnv(t.path(list[i].dir).view_of()), true) }
@@ -361,26 +362,27 @@ priv fn propose(got: Answer, list: Vec<Junk>, path: str, home: str, store: str, 
     let t = got.tree()
     let (paths, seals): (Vec<u64>, Vec<u64>) = ([], [])
     for j in list { paths.push(fnv(t.path(j.dir).view_of())); seals.push(seal(t, j.dir)) }
-    let Gone { rows, frees, .. } = reclaim(store, got, home, list, idle, [], .None, WORKERS)
+    let Gone { rows, frees, .. } = reclaim(got, home, list, idle, [], .None, WORKERS, Sweep.new())
     let plan = Planned { id: plan_id(rows, paths, seals), made: std.sys.Clock.wall().ns.to_u64(), scanned: t.scanned(), rows: rows.clone(), paths, seals }
     let (trouble, full) = keep_plan(store, path, kinds, idle, plan, t.dev())
     // On a full disk no plan can be saved, and this is what makes room.
     if full && yes && only is .None {
-        let Gone { rows, frees, .. } = reclaim(store, got, home, list, idle, [], .Some(plan.scanned), WORKERS)
+        let Gone { rows, frees, touched, .. } = reclaim(got, home, list, idle, [], .Some(plan.scanned), WORKERS, Sweep.new())
+        update(store, got, touched, WORKERS)
         return Cleaned { origin: move from, done: true, plan: .None, idle_days: idle, frees, next: .None, rows }
     }
     let next = if !is_ready(plan) {
-        let why = if list.len() > 0u64 { " Each row says why." } else { others(t, got.dir, home, kinds, idle)? }
-        let old = if from.age_seconds >= 60u64 { " This is from a scan ${age(from.age_seconds)} ago, and --max-age 0 looks again." } else { "" }
-        "Nothing here is ready to delete.$why$old"
+        let why = if list.len() > 0u64 { "" } else { others(t, got.dir, home, kinds, idle)? }
+        let old = if from.age_seconds >= 60u64 { " Scan is ${age(from.age_seconds)} old; use --max-age 0 to rescan." } else { "" }
+        "Nothing ready to delete.$why$old"
     } else if trouble != "" {
         trouble.clone()
     } else if only is .Some(id) && id != plan.id {
-        "Plan $id is not the last one for this folder and these options, so nothing was deleted. This is a new plan. The same command with --yes --plan ${plan.id} deletes what is ready."
+        "Plan $id is no longer current, so nothing was deleted. New plan saved; run with --yes --plan ${plan.id} to delete."
     } else if yes {
-        "There was no plan with anything to delete yet, and now there is. The same command once more deletes what is ready."
+        "No previous plan existed. Plan saved; run the same command again to delete."
     } else {
-        "The same command with --yes deletes what is ready. With --plan ${plan.id} added, it deletes nothing if another plan took the place of this one."
+        "Run with --yes to delete. Add --plan ${plan.id} to delete nothing if another plan replaces this one."
     }
     let id: Option<str> = if trouble == "" && is_ready(plan) { .Some(plan.id.clone()) } else { .None }
     Cleaned { origin: move from, done: false, plan: id, idle_days: idle, frees, next: .Some(next), rows }
@@ -390,9 +392,9 @@ priv fn propose(got: Answer, list: Vec<Junk>, path: str, home: str, store: str, 
 priv fn others(t: Tree, top: u32, home: str, kinds: Vec<str>, idle: u64) -> str needs { std.sys.Fs, std.os.Libc, DiskSys } fails { std.os.Errno } {
     let (recent, unnamed): (Vec<u32>, Vec<u32>) = ([], [])
     for j in junk(t, top, home, JUNK_MIN)? { if chosen(j, kinds, 0u64, t.scanned()) { recent.push(j.dir) } else { unnamed.push(j.dir) } }
-    if recent.len() + unnamed.len() == 0u64 { return " fleam knows of nothing here that a tool makes again." }
-    let of_recent = " ${size(freed(t, recent, []))} is in projects that changed in the last ${many(idle, "day")}, and --idle 0 includes them."
-    let of_unnamed = " ${size(freed(t, unnamed, []))} is of other kinds, and `fleam junk` says which --kind takes them."
+    if recent.len() + unnamed.len() == 0u64 { return " No rebuildable directories found." }
+    let of_recent = " ${size(freed(t, recent, []))} in projects modified in the last ${many(idle, "day")} (use --idle 0 to include)."
+    let of_unnamed = " ${size(freed(t, unnamed, []))} in other kinds (see 'fleam junk' for --kind names)."
     "${if recent.len() > 0u64 { of_recent } else { "" }}${if unnamed.len() > 0u64 { of_unnamed } else { "" }}"
 }
 
@@ -403,7 +405,7 @@ pub fn main() -> u8 {
             cli.Usage { kind, message, usage, .. } => {
                 // With another word in the place of the command, only the one after it is reported.
                 if kind is .Error { err: .UnexpectedArgument { token, .. } } && usage.contains("<COMMAND>") {
-                    std.sys.Stdio.eprintln("fleam: unexpected argument '$token', because no command comes before it; `fleam --help` lists the commands")
+                    std.sys.Stdio.eprintln("fleam: unknown command or unexpected argument '$token'; see 'fleam --help'")
                     return 2u8
                 }
                 if kind is .Error { .. } { std.sys.Stdio.eprintln(message.trim_end()); return 2u8 }
@@ -412,7 +414,7 @@ pub fn main() -> u8 {
             },
         }
         if c.cmd is .Clean { yes, plan, .. } && plan is .Some(_) && !yes {
-            std.sys.Stdio.eprintln("fleam: --plan needs --yes; without --yes, clean makes a new plan")
+            std.sys.Stdio.eprintln("fleam: --plan requires --yes")
             return 2u8
         }
         let color = std.sys.Stdio.is_tty(1i32) && std.sys.Env.var("NO_COLOR").is_none() && std.sys.Env.var("TERM") != .Some("dumb")
@@ -420,36 +422,36 @@ pub fn main() -> u8 {
             && (!(std.os.target() is .Windows) || std.sys.Env.var("WT_SESSION").is_some())
         let text = try { run(c, home_dir(), store_dir(), color)? } catch {
             Fault.Declined => {
-                std.sys.Stdio.eprintln("fleam: administrator rights were declined; run it without --admin to measure what you can open yourself")
+                std.sys.Stdio.eprintln("fleam: administrator permission declined; run without --admin for a normal scan")
                 return 1u8
             },
             Fault.NoTable => {
                 std.sys.Stdio.eprintln(if std.os.target() is .Windows {
-                    "fleam: this drive's file table could not be read, or the scan of it not saved; --admin works on local NTFS drives and needs room for the scan"
+                    "fleam: couldn't read the NTFS file table or save the scan (--admin requires a local NTFS drive and space for the cache)"
                 } else {
-                    "fleam: --admin is for Windows; here, run fleam with sudo"
+                    "fleam: --admin is Windows-only; use sudo on Linux"
                 })
                 return 1u8
             },
-            Fault.NotText { path } => { std.sys.Stdio.eprintln("fleam: this name is not text; ask about the folder that it is in: $path"); return 1u8 },
+            Fault.NotText { path } => { std.sys.Stdio.eprintln("fleam: invalid UTF-8 path; pass its parent directory instead: $path"); return 1u8 },
             Fault.NotFound { path } => {
                 std.sys.Stdio.eprintln("fleam: ${
-                    if path.contains(NO_TEXT) { "this name is not text; ask about the folder that it is in: $path" } else {
-                        "no such directory: $path${if c.cmd is .Show { .. } { "; `fleam --help` lists the commands" } else { "" }}"
+                    if path.contains(NO_TEXT) { "invalid UTF-8 path; pass its parent directory instead: $path" } else {
+                        "no such directory: $path${if c.cmd is .Show { .. } { " (see 'fleam --help' for commands)" } else { "" }}"
                     }
                 }")
                 return 1u8
             },
-            Fault.NotDirectory { path } => { std.sys.Stdio.eprintln("fleam: not a directory; ask about the one that it is in: $path"); return 1u8 },
+            Fault.NotDirectory { path } => { std.sys.Stdio.eprintln("fleam: not a directory; pass its parent directory instead: $path"); return 1u8 },
             Fault.Closed { path } => { std.sys.Stdio.eprintln("fleam: permission denied: $path"); return 1u8 },
-            Fault.NoBase => { std.sys.Stdio.eprintln("fleam: nothing to compare with yet; there is a saved scan now, and ten minutes after it was made fleam can compare with it"); return 1u8 },
+            Fault.NoBase => { std.sys.Stdio.eprintln("fleam: no baseline scan yet; try again after 10 minutes"); return 1u8 },
             Fault.System { code } | std.os.Errno { code } => {
-                std.sys.Stdio.eprintln("fleam: the system refused: ${std.os.Errno { code }.message()}")
+                std.sys.Stdio.eprintln("fleam: ${std.os.Errno { code }.message()}")
                 return 1u8
             },
         }
         try { std.sys.Stdio.write_out(if text.ends_with("\n") { text } else { "$text\n" })?; 0u8 } catch {
-            std.sys.IoError { kind, .. } => { if !(kind is .BrokenPipe) { std.sys.Stdio.eprintln("fleam: the answer could not be written, or only a part of it") }; 1u8 },
+            std.sys.IoError { kind, .. } => { if !(kind is .BrokenPipe) { std.sys.Stdio.eprintln("fleam: write failed") }; 1u8 },
         }
     }
 }

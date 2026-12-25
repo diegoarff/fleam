@@ -19,7 +19,8 @@ priv const LIFT: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { d
 priv const CLIMB: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.42, bounce: 0.14 }, exit: ui.motion.Spring { duration: 0.42, bounce: 0.14 } }
 
 /// The least room the stack needs, with the names beside it.
-fn roomy(w: f32, h: f32) -> bool { w >= 540.0 && h >= 340.0 }
+const STACKS: f32 = 340.0
+fn roomy(w: f32, h: f32) -> bool { w >= 540.0 && h >= STACKS }
 
 /// The most sheets that a map `h` high shows well.
 priv fn most_floors(h: f32) -> u64 { std.num.clamp((h / 150.0).to_u64(), 3u64, 5u64) }
@@ -110,14 +111,16 @@ priv const APART: f32 = 0.82
 
 /// The eye on `n` sheets at `p`, from 0 for the flat map to 1.
 priv fn Tower.eye(m: Tower, s: State, w: f32, h: f32, p: f32, mut v: ui.View<Msg>) -> Eye {
-    let turn = v.spring("spin turn", s.spin.turn, ui.motion.INSTANT)
+    // A stack that is much wider than high turns less, because its far corners would take up the height.
+    let less = std.num.min(1.8 * h / w, 1.0)
+    let turn = v.spring("spin turn", s.spin.turn, ui.motion.INSTANT) * less
     let tilt = v.spring("spin tilt", s.spin.tilt, ui.motion.INSTANT)
     let (room_w, room_h) = (w - beside(w) - 24.0, h - ABOVE - BELOW)
     let n = m.floors.len()
     let heights = v.spring("heights", 1.0 + APART * (std.num.max(n, 2u64) - 1u64).to_f32(), CLIMB)
     // As deep as leaves no room unused at the angles it starts with. The eye makes what is near a little wider than the room.
     let start = Spin {}
-    let (sn, cs, up) = (0.0 - std.f32.sin(start.turn), std.f32.cos(start.turn), std.f32.sin(start.tilt))
+    let (sn, cs, up) = (0.0 - std.f32.sin(start.turn * less), std.f32.cos(start.turn * less), std.f32.sin(start.tilt))
     let share = room_h / heights / (room_w * 0.95)
     let squash = std.num.clamp(w * (share * cs - sn * up) / (h * (cs * up - share * sn)), 0.3, 0.9)
     let (sin_turn, cos_turn, sin_tilt, cos_tilt) = (std.f32.sin(turn), std.f32.cos(turn), std.f32.sin(tilt), std.f32.cos(tilt))

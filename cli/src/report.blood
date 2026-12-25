@@ -393,10 +393,10 @@ pub fn app_list(t: Tree, home: [u8], top: u32, move from: Origin, idle: u64, wan
     Apps { origin: from, more, unknown, apps: rows }
 }
 
-pub fn copy_list(t: Tree, home: [u8], top: u32, move from: Origin, want: u64) -> Copies needs { std.sys.Fs, std.os.Libc, DiskSys } fails { std.os.Errno } {
+pub fn copy_list(t: Tree, home: [u8], top: u32, move from: Origin, want: u64) -> Copies needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, DiskSys } fails { std.os.Errno } {
     let taken: Vec<u32> = []
     for j in junk(t, top, home, JUNK_MIN)? { taken.push(j.dir) }
-    let all = copies(t, sorted(t, home), top, taken, true)
+    let all = copies(t, sorted(t, home), top, taken, true, mut Map.new())
     let l = Copies { origin: from, min_file: COPY_MIN, wasted: 0u64, more: all.len().saturating_sub(want), groups: [] }
     let named = models(t)
     for g in all {

@@ -52,14 +52,16 @@ const SPECK: f32 = 220.0
 /// levels, in rectangles that a finger can hit.
 priv const SLIM: f32 = 500.0
 priv const LOW: f32 = 300.0
+/// How much wider than high a rectangle is at best on a map that is low and wide itself, so that names have room.
+priv const FLATTER: f32 = 1.7
 
 /// The rectangles of `dir` in `at`, each before the ones inside it. A folder in `units` is drawn whole, unless it is
 /// directly in `dir`: the user came to see what is in there.
 /// What is in `order`, the [[Sheet.order]] of an earlier map, stays in its strip and hardly moves.
 /// Sizes are those of `f`, and what has none there is left out.
-pub fn tiles(t: fleam.Tree, f: Filter, units: Map<u32, bool>, dir: u32, at: Area, order: Map<u64, u64>) -> Vec<Tile> {
+pub fn tiles(t: fleam.Tree, f: Filter, units: Map<u32, bool>, dir: u32, at: Area, order: Map<u64, u64>, stable: bool = false) -> Vec<Tile> {
     let out: Vec<Tile> = []
-    if f.disk(t, dir) > 0u64 { fill(t, f, units, order, dir, at, 0u32, if at.w < SLIM && at.h < LOW { 1u32 } else { 0xFFu32 }, mut out) }
+    if f.disk(t, dir) > 0u64 { fill(t, f, units, order, stable, dir, at, 0u32, if at.w < SLIM && at.h < LOW { 1u32 } else { 0xFFu32 }, if at.w > 2.0 * at.h { FLATTER } else { 1.0 }, mut out) }
     out
 }
 
@@ -121,8 +123,8 @@ priv fn parts_of(t: fleam.Tree, f: Filter, dir: u32, least: u64) -> Vec<(What, u
     out
 }
 
-/// `most` is the deepest level. See [[tiles]] about `order`.
-priv fn fill(t: fleam.Tree, f: Filter, units: Map<u32, bool>, order: Map<u64, u64>, dir: u32, at: Area, depth: u32, most: u32, mut out: Vec<Tile>) {
+/// `most` is the deepest level, and `flat` how much wider than high a rectangle is at best. See [[tiles]] about `order`.
+priv fn fill(t: fleam.Tree, f: Filter, units: Map<u32, bool>, order: Map<u64, u64>, stable: bool, dir: u32, at: Area, depth: u32, most: u32, flat: f32, mut out: Vec<Tile>) {
     let parts = parts_of(t, f, dir, (f.disk(t, dir).to_f64() * (SPECK / (at.w * at.h)).to_f64()).to_u64() + 1u64)
     let seen: u64 = 0u64
     for p in parts { seen += p.1 }
@@ -134,9 +136,9 @@ priv fn fill(t: fleam.Tree, f: Filter, units: Map<u32, bool>, order: Map<u64, u6
     )
     // The strip of each part that was there, and its place in it.
     let was: Vec<u64> = []
-    // Something new belongs before what is smaller, so then all of them get the places of their sizes.
+    // Something new belongs before what is smaller, unless `stable` keeps existing strips in place while a scan grows.
     let (keeps, new) = (order.len() > 0u64, false)
-    for p in parts { if !order.contains(id_at(t, p.0)) { new = true } else if new && !(p.0 is .Rest { .. }) { keeps = false; break } }
+    if !stable { for p in parts { if !order.contains(id_at(t, p.0)) { new = true } else if new && !(p.0 is .Rest { .. }) { keeps = false; break } } }
     if keeps {
         let rows: Vec<(u64, What, u64)> = []
         for p in parts { rows.push((order.get(id_at(t, p.0)) ?? 0xFFFF_FFFF_FFFF_FFFFu64, p.0, p.1)) }
@@ -145,13 +147,13 @@ priv fn fill(t: fleam.Tree, f: Filter, units: Map<u32, bool>, order: Map<u64, u6
         for row in rows { was.push(row.0 >> 32u64); parts.push((row.1, row.2)) }
     }
 
-    // Squarified: fill the shorter side with a strip for as long as its worst rectangle gets squarer.
+    // Squarified: fill the shorter side with a strip for as long as its worst rectangle gets nearer to that shape.
     let left = at
     let scale = (at.w * at.h).to_f64() / seen.to_f64()
     let (i, strip): (u64, u32) = (0u64, 0u32)
     while i < parts.len() {
         let kept = was.len() > 0u64 && was[i] != 0xFFFF_FFFFu64
-        let across = if kept { was[i] % 2u64 == 1u64 } else { left.w < left.h }
+        let across = if kept { was[i] % 2u64 == 1u64 } else { left.w < left.h * flat }
         let side = if across { left.w } else { left.h }
         let (sum, large, small): (f64, f64, f64) = (0.0, 0.0, left.w.to_f64() * left.h.to_f64())
         let worst: f32 = 0.0
@@ -162,7 +164,9 @@ priv fn fill(t: fleam.Tree, f: Filter, units: Map<u32, bool>, order: Map<u64, u6
             let thick = next.to_f32() / side
             large = std.num.max(large, own)
             small = std.num.min(small, own)
-            let ratio = std.num.max(large.to_f32() / thick / thick, thick * thick / small.to_f32())
+            // As if each point were as high as it is wide in the best shape.
+            let square = if across { thick * thick * flat } else { thick * thick / flat }
+            let ratio = std.num.max(large.to_f32() / square, square / small.to_f32())
             if end > i { if kept { if was[end] != was[i] { break } } else if ratio > worst { break } }
             worst = ratio
             sum = next
@@ -174,7 +178,7 @@ priv fn fill(t: fleam.Tree, f: Filter, units: Map<u32, bool>, order: Map<u64, u6
             let len = (parts[k].1.to_f64() * scale).to_f32() / thick
             let r = if across { Area { x: left.x + pos, y: left.y, w: len, h: thick } } else { Area { x: left.x, y: left.y + pos, w: thick, h: len } }
             pos += len
-            put(t, f, units, order, parts[k].0, r, depth, most, k.to_f32() / parts.len().to_f32(), 2u32 * strip + if across { 1u32 } else { 0u32 }, mut out)
+            put(t, f, units, order, stable, parts[k].0, r, depth, most, flat, k.to_f32() / parts.len().to_f32(), 2u32 * strip + if across { 1u32 } else { 0u32 }, mut out)
         }
         left = if across { Area { y: left.y + thick, h: left.h - thick, ..left } } else { Area { x: left.x + thick, w: left.w - thick, ..left } }
         i = end
@@ -182,14 +186,14 @@ priv fn fill(t: fleam.Tree, f: Filter, units: Map<u32, bool>, order: Map<u64, u6
     }
 }
 
-priv fn put(t: fleam.Tree, f: Filter, units: Map<u32, bool>, order: Map<u64, u64>, given: What, at: Area, depth: u32, most: u32, rank: f32, strip: u32, mut out: Vec<Tile>) {
+priv fn put(t: fleam.Tree, f: Filter, units: Map<u32, bool>, order: Map<u64, u64>, stable: bool, given: What, at: Area, depth: u32, most: u32, flat: f32, rank: f32, strip: u32, mut out: Vec<Tile>) {
     let top = if given is .Dir { dir } { dir } else { fleam.NO_DIR }
     let what = if given is .Dir { dir } { chain(t, f, units, dir) } else { given }
     let inner = Area { x: at.x + EDGE, y: at.y + HEADING, w: at.w - 2.0 * EDGE, h: at.h - HEADING - EDGE }
     let open = if what is .Dir { dir } { depth < most && (depth == 0u32 || !closed(t, f, units, dir)) && inner.w >= 44.0 && inner.h >= 24.0 } else { false }
     let n = out.len()
     out.push(Tile { what, top, at, depth, rank, strip, open })
-    if open && what is .Dir { dir } { fill(t, f, units, order, dir, inner, depth + 1u32, most, mut out) }
+    if open && what is .Dir { dir } { fill(t, f, units, order, stable, dir, inner, depth + 1u32, most, flat, mut out) }
     // A folder of only small things says more than a number of them in it.
     if out.len() == n + 2u64 && out[n + 1u64].what is .Rest { .. } { out.truncate(n + 1u64); out[n].open = false }
 }
@@ -294,9 +298,10 @@ priv fn words(s: State, c: Look, t: fleam.Tree, all: Vec<Tile>) -> Vec<Label> {
         // Of what is found so far, the large files are not told apart.
         if tile.what is .Rest { count, .. } { if tile.at.w < 126.0 { leaf = "+${number(count)}" } else if s.no == 0u64 { leaf = many(count, "item") } }
         let beside = tile.open || tile.at.h < 38.0
-        let size = if s.filter.size(t, tile.what) == 0u64 { "" } else { s.filter.says(t, tile.what, true) }
+        let plus = if s.no == 0u64 { "+" } else { "" }
+        let size = if s.filter.size(t, tile.what) == 0u64 { "" } else { "${s.filter.says(t, tile.what, true)}$plus" }
         // Where there is no room to say of how much it is a part, the part itself.
-        if wide(size, c.small) > if beside { room - 16.0 - std.num.min(wide(leaf, font), 90.0) } else { room } { size = s.filter.says(t, tile.what, false) }
+        if wide(size, c.small) > if beside { room - 16.0 - std.num.min(wide(leaf, font), 90.0) } else { room } { size = "${s.filter.says(t, tile.what, false)}$plus" }
         let size_w = wide(size, c.small)
         if (beside && room < size_w + 16.0 + std.num.min(wide(leaf, font), 90.0)) || (!beside && size_w > room) { size = "" }
         let name_w = if beside && size != "" { room - size_w - 16.0 } else { room }
@@ -453,8 +458,8 @@ fn Sheet.beside(sh: Sheet, i: u64, dx: f32, dy: f32) -> Option<fleam.Hit> {
 /// From how many days on something counts as old, and its color then: it bleaches like a bone. Two that follow each other have a contrast of
 /// at least 1.5:1, and none is a gray in the middle, on which words are hard to read.
 const AGES: [(u64, u32, u32, str); 5] = [
-    (0u64, 0x35302Bu32, 0xE0DBD1u32, "Changed lately"), (182u64, 0x5C5244u32, 0xBFAF96u32, "6 months"), (365u64, 0x95866Du32, 0x9C8763u32, "1 year"), (730u64, 0xBDB09Bu32, 0x65563Fu32, "2 years"),
-    (1095u64, 0xF0E8DAu32, 0x2E2822u32, "3 years or more"),
+    (0u64, 0x35302Bu32, 0xE0DBD1u32, "Recent"), (182u64, 0x5C5244u32, 0xBFAF96u32, "6 months"), (365u64, 0x95866Du32, 0x9C8763u32, "1 year"), (730u64, 0xBDB09Bu32, 0x65563Fu32, "2 years"),
+    (1095u64, 0xF0E8DAu32, 0x2E2822u32, "3+ years"),
 ]
 
 /// The same in the printed theme.
@@ -499,7 +504,8 @@ fn words_on(c: Look, fill: ui.Color) -> ui.Color {
 
 /// Gives each tile its color: red when it leaves, or else by the lens; with everything toned down but what should stand out.
 fn Sheet.dress(mut sh: Sheet, s: State, c: Look, t: fleam.Tree) {
-    sh.kinds = s.lens is .Kind
+    let lens = if s.no == 0u64 { Lens.Kind } else { s.lens }
+    sh.kinds = lens is .Kind
     // The tiles around the current one, outermost first, with whether each leaves.
     let around: Vec<(u32, ui.Color, bool)> = []
     for i in 0..sh.tiles.len() {
@@ -511,7 +517,7 @@ fn Sheet.dress(mut sh: Sheet, s: State, c: Look, t: fleam.Tree) {
         let plain = mix(c.canvas, c.dim, 0.05 + 0.02 * std.num.min(tile.depth, 3u32).to_f32())
         // Of a kind that is there alone, a folder holds nothing else.
         tile.kind = if s.filter.narrows() && s.filter.legend is .Some(.Sort { sort }) { sort } else { s.sort_of(t, tile.what).index() }
-        let calm = match s.lens {
+        let calm = match lens {
             .Kind => {
                 let (frame, leaf) = (c.frame[tile.kind], c.leaf[tile.kind])
                 if tile.open { mix(frame, leaf, 0.09 * std.num.min(tile.depth, 4u32).to_f32()) } else if tile.what is .Rest { .. } {
@@ -819,8 +825,17 @@ pub struct Scene {
     /// The size of the window.
     wide: f32 = 1.0
     high: f32 = 1.0
-    /// The list beside the map.
+    /// What stands beside a list above the map.
+    glance: Glance = Glance {}
+    /// The list beside the map or above it.
     pane: Pane = Pane { room: 400.0, w: 400.0 }
+}
+
+/// The thing under the pointer on the map.
+fn Scene.under(m: Scene, s: State) -> Option<fleam.Hit> {
+    let o = s.over?
+    if !s.in_layers() { return if o.tile < m.sheet.tiles.len() { hit_of(m.sheet.tiles[o.tile].what) } else { .None } }
+    if o.floor < m.tower.floors.len() && o.tile < m.tower.floors[o.floor].sheet.tiles.len() { hit_of(m.tower.floors[o.floor].sheet.tiles[o.tile].what) } else { .None }
 }
 
 /// Brings the sheet up to date with the state, and starts what has to move.
@@ -849,13 +864,14 @@ priv fn Scene.update(mut m: Scene, s: State, c: Look, t: fleam.Tree, w: f32, h: 
             s.dir,
             Area { x: 0.0, y: 0.0, w, h },
             if m.within && m.known && m.shape == shape { m.sheet.order() } else { Map.new() },
+            s.no == 0u64,
         ),
         s.dir, w, h,
     )
     m.known = s.known.sorted is .Some(_)
     next.dress(s, c, t)
     m.hinge = .None
-    if m.within { next.follow(m.sheet); m.blend.start() } else if moves && m.no == s.no && s.no != 0u64 {
+    if m.within { next.follow(m.sheet); m.blend.start() } else if moves && m.no == s.no && (s.no != 0u64 || m.units == s.units_rev) {
         m.inward = t.within(s.dir, m.sheet.dir)
         m.hinge = if m.inward { spot(m.sheet, t, s.dir) } else { spot(next, t, m.sheet.dir) }
     }
@@ -904,7 +920,7 @@ fn map(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, mut m: Scene, mut v: ui
     // These also run under the layers, so that the flat map is at rest when they come down to it.
     let p = m.turn.run("turn", if crumbles { ui.motion.DRIFT } else if m.within { ui.motion.REFLOW } else { ui.motion.SETTLE }, mut v)
     let turned = m.blend.run("blend", ui.motion.REFLOW, mut v)
-    let up = s.layers && m.roomy
+    let up = s.no > 0u64 && s.layers && m.roomy
     let lift = v.spring("lift", if up { 1.0 } else { 0.0 }, LIFT)
     if !up || lift <= 0.0 { m.sheet.show(s, t, p < 0.5 && !m.inward, mut m.album) }
     if lift > 0.0 { layers(s, c, t, w, h, lift, mut m, mut v); return }
@@ -938,11 +954,11 @@ fn map(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, mut m: Scene, mut v: ui
                 v.text(
                     "none",
                     if unknown(t, s.dir) {
-                        "fleam may not look in here"
+                        "Access denied"
                     } else if s.filter.narrows() {
-                        "Nothing in here fits"
+                        "No matching items"
                     } else {
-                        "Nothing in here takes space"
+                        "Empty folder"
                     },
                     v.style(ink(c.text, c.dim)),
                 )
@@ -988,8 +1004,7 @@ fn map(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, mut m: Scene, mut v: ui
         }
         if p >= 1.0 && !s.still && s.over is .Some(o) && o.tile < sh.tiles.len() { tip(s, c, t, sh.tiles[o.tile], o.x, o.y, w, h, mut v) }
     }
-    // While a tree grows, what is under the pointer is soon something else.
-    if s.still || s.no == 0u64 { return }
+    if s.still { return }
     v.on_input(|move ev| {
         let at = sh.hit(ev.x, ev.y, 0xFFFF_FFFFu32)
         match ev.kind {
@@ -997,16 +1012,18 @@ fn map(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, mut m: Scene, mut v: ui
             .Leave => .Send(Msg.Over { over: .None }),
             .Down { button: .Left, clicks } => {
                 let .Some(tile) = at else { return .Pass }
-                let hit = hit_of(sh.tiles[tile].what) ?? fleam.Hit.Dir { dir: dir_of(t, sh.tiles[tile].what) }
+                let dir = dir_of(t, sh.tiles[tile].what)
+                if s.no == 0u64 { return if clicks == 1u32 && dir != s.dir { .Send(Msg.Enter { dir }) } else { .Pass } }
+                let hit = hit_of(sh.tiles[tile].what) ?? fleam.Hit.Dir { dir }
                 if ev.mods.ctrl || ev.mods.cmd || ev.mods.shift {
                     .Send(Msg.Mark1 { hit })
                 } else if clicks >= 2u32 {
-                    .Send(Msg.Enter { dir: dir_of(t, sh.tiles[tile].what) })
+                    .Send(Msg.Enter { dir })
                 } else {
                     .Send(Msg.Pick { hit })
                 }
             },
-            .Down { button: .Right, .. } => if at is .Some(tile) {
+            .Down { button: .Right, .. } => if s.no > 0u64 && at is .Some(tile) {
                 .Send(Msg.Ask {
                     about: Context {
                         hit: .Some(hit_of(sh.tiles[tile].what) ?? fleam.Hit.Dir { dir: dir_of(t, sh.tiles[tile].what) }),
@@ -1033,7 +1050,7 @@ fn map(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, mut m: Scene, mut v: ui
         } else {
             .None
         }
-        if to is .Some(hit) { v.key(k.0, ui.Mods {}, Msg.Step { hit }); v.key(k.0, ui.Mods { shift: true }, Msg.Reach { hit }) }
+        if to is .Some(hit) { v.key(k.0, ui.Mods {}, Msg.Step { hit }); if s.no > 0u64 { v.key(k.0, ui.Mods { shift: true }, Msg.Reach { hit }) } }
     }
 }
 
@@ -1045,17 +1062,18 @@ fn tip(s: State, c: Look, t: fleam.Tree, tile: Tile, x: f32, y: f32, w: f32, h: 
     let at = s.filter.newest(t, tile.what)
     let (name, inside) = s.named(t, tile)
     let name = fit_name(if inside == fleam.NO_DIR { name } else { trail(t, tile.top, inside, name, c.title, room) }, c.title, room, 0u64)
+    let plus = if s.no == 0u64 { "+" } else { "" }
     let facts = if disk == 0u64 {
         ""
     } else if slim || disk < size_of(t, tile.what) {
-        s.filter.says(t, tile.what, true)
+        "${s.filter.says(t, tile.what, true)}$plus"
     } else {
-        "${bytes(disk)}, ${percent(disk, s.filter.disk(t, s.dir))}"
+        "${bytes(disk)}$plus, ${percent(disk, s.filter.disk(t, s.dir))}"
     }
-    let days = if at == 0u32 { "" } else { ", changed ${ago(fleam.days_since(t, at))}" }
+    let days = if at == 0u32 || s.no == 0u64 { "" } else { ", changed ${ago(fleam.days_since(t, at))}" }
     if tile.what is .Dir { dir } { for a in s.known.apps { if a.dir == dir && a.idle_days(t.scanned()) is .Some(idle) { days = ", opened ${ago(idle)}" } } }
     let goes = s.goes(t, tile.what)
-    let more = "${if goes { "Leaves" } else { s.meaning(t, tile) ?? s.sort_name(t, tile.what) }}$days"
+    let more = "${if goes { "Selected" } else { s.meaning(t, tile) ?? s.sort_name(t, tile.what) }}$days"
     // Little room has one line: the name and the size.
     let tw = if slim {
         wide(name, c.title) + 10.0 + wide(facts, c.text)

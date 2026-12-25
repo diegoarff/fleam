@@ -20,23 +20,24 @@ struct Deed { sign: Icon, name: str, cap: str, does: Msg }
 /// What the search offers besides folders and files.
 fn State.deeds(s: State) -> Vec<Deed> {
     let out: Vec<Deed> = []
-    for q in [("Files changed in the last 7 days", "<7d"), ("Videos over 100 MB", "videos >100mb")] {
+    for q in [("Changed in the last 7 days", "<7d"), ("Videos over 100 MB", "videos >100mb")] {
         out.push(Deed { sign: .Search, name: q.0.clone(), cap: q.1.clone(), does: .Query { text: q.1.clone() } })
     }
     out.push(Deed { sign: .Copy, name: "Find duplicate files", cap: "", does: .Twins })
-    if s.known.worktrees.len() > 0u64 { out.push(Deed { sign: .Branch, name: "List Git worktrees", cap: "", does: .Tab { tab: .Worktrees } }) }
-    out.push(Deed { sign: .Rise, name: if s.known.since > 0u64 { "See what grew" } else { "See what is new this week" }, cap: "", does: .Tab { tab: .Growth } })
-    out.push(Deed { sign: .Clock, name: if s.lens is .Kind { "Color the map by age" } else { "Change the colors of the map" }, cap: "L", does: .NextLens })
-    if s.roomy { out.push(Deed { sign: .Layers, name: if s.layers { "Show the map flat" } else { "Show the map in layers" }, cap: "V", does: .Layers }) }
-    if s.known.thrown_count > 0u64 { out.push(Deed { sign: .Bin, name: "See what is in the ${bin_name()}", cap: "", does: .Tab { tab: .Trash } }) }
-    if s.known.thrown_count > 0u64 { out.push(Deed { sign: .Bin, name: "Empty the ${bin_name()}…", cap: "", does: .Dialog { dialog: .Empty } }) }
-    if s.undo.len() > 0u64 { out.push(Deed { sign: .Undo, name: "Put back what last went to the ${bin_name()}", cap: "Ctrl Z", does: .Undo }) }
-    out.push(Deed { sign: .Disk, name: "Look at another disk or folder", cap: "Ctrl O", does: .Menu })
-    out.push(Deed { sign: .Refresh, name: "Scan again", cap: "F5", does: .Rescan })
-    if std.os.target() is .Windows { out.push(Deed { sign: .Shield, name: "Scan with administrator rights", cap: "", does: .Admin }) }
+    if s.known.worktrees.len() > 0u64 { out.push(Deed { sign: .Branch, name: "Git worktrees", cap: "", does: .Tab { tab: .Worktrees } }) }
+    out.push(Deed { sign: .Rise, name: if s.known.since > 0u64 { "What grew" } else { "New this week" }, cap: "", does: .Tab { tab: .Growth } })
+    out.push(Deed { sign: .Clock, name: if s.lens is .Kind { "Color map by age" } else { "Switch map coloring" }, cap: "L", does: .Lens { lens: s.next_lens() } })
+    if s.roomy { out.push(Deed { sign: .Layers, name: if s.layers { "Flat map view" } else { "Layered map view" }, cap: "V", does: .Layers { on: !s.layers } }) }
+    if !s.bench.narrow { out.push(Deed { sign: s.other_place().0, name: s.other_place().1, cap: "M", does: .Below }) }
+    if s.known.thrown_count > 0u64 { out.push(Deed { sign: .Bin, name: "Open ${bin_name()}", cap: "", does: .Tab { tab: .Trash } }) }
+    if s.known.thrown_count > 0u64 { out.push(Deed { sign: .Bin, name: "Empty ${bin_name()}…", cap: "", does: .Dialog { dialog: .Empty } }) }
+    if s.undo.len() > 0u64 { out.push(Deed { sign: .Undo, name: "Undo last move to ${bin_name()}", cap: "Ctrl Z", does: .Undo }) }
+    out.push(Deed { sign: .Disk, name: "Open drive or folder", cap: "Ctrl O", does: .Menu })
+    out.push(Deed { sign: .Refresh, name: "Rescan", cap: "F5", does: .Rescan })
+    if std.os.target() is .Windows { out.push(Deed { sign: .Shield, name: "Scan as administrator", cap: "", does: .Admin }) }
     for k in COLORS { out.push(Deed { sign: k.deed().1, name: k.deed().0, cap: if k == s.colors { "now" } else { "" }, does: .Paint { colors: k } }) }
     for z in ZOOMS { out.push(Deed { sign: z.0, name: z.1.clone(), cap: z.2.clone(), does: .Zoom { by: z.3 } }) }
-    out.push(Deed { sign: .Help, name: "Show help and all keys", cap: "?", does: .Dialog { dialog: .Keys } })
+    out.push(Deed { sign: .Help, name: "Keyboard shortcuts", cap: "?", does: .Dialog { dialog: .Keys } })
     out
 }
 
