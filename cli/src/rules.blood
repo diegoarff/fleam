@@ -10,7 +10,7 @@ pub enum Where {
     Beside { file: str }
     /// A directory of this name that holds the evidence, but not the source.
     Holds { file: str }
-    /// Any directory of this name.
+    /// Any directory of this name, in a project if the rule is `safe`.
     Anywhere
     /// Any directory whose name ends with this.
     Ending

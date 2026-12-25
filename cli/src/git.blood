@@ -42,8 +42,9 @@ priv fn borrower(t: Tree, j: Junk, home: [u8]) -> Option<str> needs { std.sys.Fs
 
 /// Why a rebuild would not bring back all of `j`, or what else needs it, or `None`.
 fn kept_by_git(t: Tree, j: Junk, home: [u8]) -> Option<Stay> needs { std.sys.Fs } {
-    // Some tools keep checkouts in their own caches, and make them again.
-    if RULES[j.rule.to_u64()].place is .Home | .Top | .Ending { return .None }
+    // Some tools keep checkouts in their own caches, and make them again. In an environment of Poetry, people work in them.
+    let r = RULES[j.rule.to_u64()]
+    if r.kind == "trash" || r.place is .Ending || (r.place is .Home && r.kind != "shared-packages") { return .None }
     for d in j.dir..t.end(j.dir) { if is_repository(t, d, j.project != 0u32) { return .Some(Stay { state: .Kept, why: "contains a repository" }) } }
     if is_locked(t, j) { return .Some(Stay { state: .Kept, why: "git worktree is locked" }) }
     if borrower(t, j, home) is .Some(why) { return .Some(Stay { state: .Kept, why }) }
