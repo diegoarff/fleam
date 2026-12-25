@@ -179,7 +179,7 @@ Saved scans live in `~/.cache/fleam`, or in `fleam` in `XDG_CACHE_HOME` when tha
 
 ## What clean deletes
 
-fleam finds rebuildable directories by the rules in [`cli/src/rules.blood`](../cli/src/rules.blood). Each rule names what brings the directory back. A matching name is not enough. `node_modules` needs a `package.json` beside it, and a git checkout around it or a lockfile beside it, so the packages of an installed program do not count. Nor does what was built in a git clone in a hidden folder or in `AppData`, because plugins of editors and other programs live there and run it. Linked worktrees in such places do count, because agents work in them. Except for the trash and what is left of an earlier deletion, fleam leaves out directories under 1 MiB.
+fleam finds rebuildable directories by the rules in [`cli/src/rules.blood`](../cli/src/rules.blood). Each rule names what brings the directory back. A matching name is not enough. `node_modules` needs a `package.json` beside it, and a git checkout around it or a lockfile beside it, so the packages of an installed program do not count. The caches of Python need such a project around them too. Nor does what was built in a git clone in a hidden folder or in `AppData`, because plugins of editors and other programs live there and run it. Linked worktrees in such places do count, because agents work in them. Except for the trash and what is left of an earlier deletion, fleam leaves out directories under 1 MiB.
 
 `fleam clean` takes only the kinds marked safe, and only from projects where no file changed for 14 days, what was built or installed there included. fleam looks at the whole git checkout for that, also when you ask about a part of it. Browsers, models, packages that projects and tools run from, the trash and other caches that may hold something you want go only when you name them with `--kind`.
 
@@ -190,7 +190,7 @@ Right before it deletes, fleam checks each directory again. It leaves a director
 - The directory is no longer the one that was scanned, or something inside it came or went since.
 - Its project is in use again: a file in it changed within the last 14 days, or within the days that `--idle` gives.
 - A mount point sits inside it.
-- It holds a repository of git, Mercurial, Jujutsu or Subversion, or git tracks files in it, or fleam cannot read which files git tracks. Caches in which a tool keeps checkouts itself, such as `~/.cargo/git`, are not checked. fleam reads this from git's own files and runs no git command in your projects.
+- It holds a repository of git, Mercurial, Jujutsu or Subversion, or git tracks files in it, or fleam cannot read which files git tracks. The trash and caches in which a tool keeps checkouts itself, such as `~/.cargo/git`, are not checked. fleam reads this from git's own files and runs no git command in your projects.
 - Its git worktree is locked.
 - A command in `~/.local/bin`, `~/bin`, `/usr/local/bin` or another folder of your home directory on the `PATH`, a systemd unit, a cron job, a desktop launcher or an autostart entry names it or its project. The caches of Python are not checked for this, because nothing runs from them.
 - Another worktree of the same repository has a link to it, as when several share one `node_modules`.

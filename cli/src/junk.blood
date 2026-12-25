@@ -286,7 +286,15 @@ priv fn match_rule(t: Tree, d: u32, slash: std.os.DirFd, mut buf: std.bytes.Byte
                 let built = exists(slash, mut buf, own.view_of(), file) && !exists(slash, mut buf, own.view_of(), b"CMakeLists.txt")
                 if built { workplace(slash, mut buf, up.view_of(), home) } else { .None }
             },
-            .Anywhere => .Some(project(slash, mut buf, up.view_of(), home) ?? 0u64),
+            .Anywhere => if RULES[i].safe {
+                // What goes without being asked for has to be in a project. An installed program or a container image does not get it back.
+                let (len, own): (u64, Option<u64>) = (up.len(), .None)
+                while own is .None && len > 1u64 {
+                    own = workplace(slash, mut buf, up.view_range(0u64, len), home)
+                    len = above_of(up.view_of(), len)
+                }
+                own
+            } else { .Some(0u64) },
             _ => .None,
         }
         if at is .Some(len) { return .Some(junk_of(t, d, i.to_u32(), up.view_range(0u64, len), mut last)) }
@@ -319,9 +327,10 @@ priv fn is_made(slash: std.os.DirFd, mut buf: std.bytes.Bytes, path: [u8], r: Ru
     all.len() == 0u64
 }
 
-/// Whether the tag in the folder at `path` says what a tag has to: https://bford.info/cachedir/
+/// Whether the tag in the folder at `path` says what a tag has to, and is no link: https://bford.info/cachedir/
 priv fn is_cache(path: str) -> bool needs { std.sys.Fs } {
-    try { std.sys.Fs.read_regular_bounded("$path/CACHEDIR.TAG", 65_536u64)?.view_of().starts_with(b"Signature: 8a477f597d28d172789f06886806bc55") } catch { _ => false }
+    let tag = "$path/CACHEDIR.TAG"
+    try { std.sys.Fs.stat(tag)?.kind is .File && std.sys.Fs.read_regular_bounded(tag, 65_536u64)?.view_of().starts_with(b"Signature: 8a477f597d28d172789f06886806bc55") } catch { _ => false }
 }
 
 /// Row `d` as what `rule` names, in no project.
