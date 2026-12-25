@@ -23,6 +23,8 @@ pub enum Outcome {
     Denied
     /// A rest of it is still there.
     Partly
+    /// The user stopped before it, and all of it is where it was.
+    Stopped
 }
 
 /// Why something stays, for programs and for people.
@@ -123,11 +125,6 @@ fn hold_to(t: Tree, mut list: Vec<Junk>, plan: Planned, top: str) -> Vec<CleanRo
 /// What a path in an answer has for something that is not text.
 const NO_TEXT: str = "\u{FFFD}"
 
-const MAX_PART: u64 = 20_000u64
-
-/// The end of the name that a directory has while it is deleted. What is left of a deletion that was cut short has it too, and is junk.
-const DOOMED: str = ".fleam-deleting"
-
 /// The path from the root of what `name` is in the folder `cwd`.
 fn joined(cwd: [u8], name: [u8]) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
@@ -150,70 +147,92 @@ fn under(path: str, dir: str) -> bool { path == dir || dir == "/" || path.starts
 /// What [[clean]] says about a folder that is not as the scan saw it.
 priv const CHANGED: str = "changed since the scan"
 
-/// When something in the project of each of `picks` last changed, by the [[fnv]] of the project's path. An edit leaves no trace in the
-/// folder around the file, so a saved scan may not know of it: this looks at every file.
-priv fn activity(t: Tree, picks: Vec<Junk>, workers: u64) -> Map<u64, u32> needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks, DiskSys } {
+/// What the journal of a Windows drive has since the scan of `t`, if it reaches back that far.
+fn news_since(t: Tree) -> Option<Changes> needs { DiskSys } {
+    let (at, news) = (t.journal(), Changes.new())
+    if at.id != 0u64 && read_journal(t.root(), mut at, mut news) { .Some(news) } else { .None }
+}
+
+/// When something in the project of each of `picks` last changed, by the [[fnv]] of the project's path, or `None` when `stop` was set. An edit leaves no
+/// trace in the folder around the file, so a saved scan may not know of it. The journal of a Windows drive does, and `news` is what that says; without it
+/// this looks at every file.
+priv fn activity(t: Tree, picks: Vec<Junk>, news: Option<Changes>, meter: Meter, workers: u64) -> Map<u64, u32> needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks, DiskSys } {
     let out: Map<u64, u32> = Map.new()
     for j in picks {
         let path = t.path(j.dir)
         let own = path.view_range(0u64, j.project.to_u64())
-        if own.len == 0u64 || out.contains(fnv(own)) { continue }
+        if own.len == 0u64 || out.contains(fnv(own)) || meter.stop.load(.Relaxed) { continue }
+        let (prior, row): (Option<Tree>, u32) = (.None, NO_DIR)
+        if news is .Some(n) && at_path(t, own) is .Some(p) {
+            prior = .Some(t)
+            row = p
+            let same = true
+            for r in p..t.end(p) { if (t.flags(r) & HOT) != 0u16 || has<u64>(n.dirs.view_of(), t.ino(r)) { same = false; break } }
+            if same { out.insert(fnv(own), j.active); continue }
+        }
         // What does not open now is as good as changed now.
-        out.insert(fnv(own), try { let now = scan_all(own, workers)?; last_active(Tree.over(now.view_of()), 0u32) } catch {
+        let last = try { let now = scan(own, workers, std.sys.Clock.wall().ns.to_u64(), prior, row, meter)?; last_active(Tree.over(now.view_of()), 0u32) } catch {
             std.os.Errno { .. } => (t.scanned() / NS).to_u32(),
-        })
+        }
+        // A scan that was stopped says nothing.
+        if !meter.stop.load(.Relaxed) { out.insert(fnv(own), last) }
     }
     out
 }
 
-/// Why `j` must not be deleted now, or `None`. Whether a program uses it is for [[user_of]] to say.
-priv fn blocked(t: Tree, j: Junk, mounted: Vec<Mount>, home: [u8], starts: Vec<Starter>, workers: u64) -> Option<Stay> needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, DiskSys } {
+/// Why `j` must not be deleted now, or `None`. Whether a program uses it is for [[user_of]] to say, and what is in it for [[trouble]].
+priv fn blocked(t: Tree, j: Junk, mounted: Vec<Mount>, home: [u8], starts: Vec<Starter>) -> Option<Stay> needs { std.sys.Fs, std.os.Libc, DiskSys } {
     // Every system has a root, so none means that they could not be read.
-    if std.os.target() is .Linux && mounted.len() == 0u64 { return .Some(Stay { state: .Denied, why: "the mounts of this system could not be read" }) }
+    if std.os.target() is .Linux && mounted.len() == 0u64 { return .Some(Stay { state: .Denied, why: "couldn't read system mounts" }) }
     let text = path_text(t, j.dir)
-    for m in mounted { if under(m.at, text) { return .Some(Stay { state: .Kept, why: "holds the mount ${m.at}" }) } }
+    for m in mounted { if under(m.at, text) { return .Some(Stay { state: .Kept, why: "contains mount point ${m.at}" }) } }
     // Nothing runs from the caches of Python.
     if !(RULES[j.rule.to_u64()].place is .Anywhere) {
         let own = t.path(j.dir)
         for s in starts {
             // What is in the folder goes with it.
             if under(s.at, text) { continue }
-            if s.names(own.view_of(), home) { return .Some(Stay { state: .Kept, why: "${s.by} leads to it" }) }
+            if s.names(own.view_of(), home) { return .Some(Stay { state: .Kept, why: "referenced by ${s.by}" }) }
             // A compiled program names the sources that it was made from, and runs without them.
             if j.project != 0u32 && !s.compiled && s.names(own.view_range(0u64, j.project.to_u64()), home) {
-                return .Some(Stay { state: .Kept, why: "${s.by} leads to its project, and may need it" })
+                return .Some(Stay { state: .Kept, why: "project referenced by ${s.by}" })
             }
         }
     }
     if std.os.target() is .Windows && !is_text(t, .Dir { dir: j.dir }) { return .Some(Stay { state: .Denied, why: unnamed() }) }
     if !is_same(t, j.dir) { return .Some(Stay { state: .Changed, why: CHANGED }) }
-    if trouble(t, j.dir, t.path(j.dir).view_of(), workers) is .Some(why) { .Some(why) } else { kept_by_git(t, j, home) }
+    if j.dir != 0u32 && !(std.os.target() is .Windows) && !may_change(t.path(t.parent(j.dir)).view_of()) { return .Some(Stay { state: .Denied, why: "permission denied" }) }
+    kept_by_git(t, j, home)
 }
 
-/// Why the subtree of `d`, which is at `at` now, must not be deleted as the scan saw it, or `None`: a folder in it gained or lost something, for
-/// its time changes then, or this user could not delete it, or only a part of it.
-fn trouble(t: Tree, d: u32, at: [u8], workers: u64) -> Option<Stay> needs { std.os.Libc, std.tasks.Tasks, DiskSys } {
-    if d != 0u32 && !(std.os.target() is .Windows) && !may_change(t.path(t.parent(d)).view_of()) { return .Some(Stay { state: .Denied, why: "you may not delete it" }) }
+/// For each folder of `dirs` why its subtree must not be deleted as the scan saw it, or `None`: a folder in it gained or lost something, for
+/// its time changes then, or this user could not delete it, or only a part of it. With `news` from the journal, only folders in there can have changed.
+fn trouble(t: Tree, dirs: Vec<u32>, news: Option<Changes>, stop: std.sync.Atomic<bool>, workers: u64) -> Vec<Option<Stay>> needs { std.os.Libc, std.tasks.Tasks, DiskSys } {
     let me = std.os.current_euid() ?? 0u32
-    let next = std.sync.Atomic.new<u64>(d.to_u64())
-    let end = t.end(d).to_u64()
-    let from = t.path(d).len()
-    let (changed, closed) = (std.sync.Atomic.new<bool>(false), std.sync.Atomic.new<bool>(false))
-    std.tasks.parallel_for(workers) { _ =>
+    // The rows to look at, each below the place of its folder in `dirs`.
+    let rows: Vec<u64> = []
+    for i in 0..dirs.len() {
+        for r in dirs[i]..t.end(dirs[i]) { if news is .Some(n) && (t.flags(r) & UNREADABLE) == 0u16 && !has<u64>(n.dirs.view_of(), t.ino(r)) { continue }; rows.push(i << 32u64 | r.to_u64()) }
+    }
+    let next = std.sync.Atomic.new<u64>(0u64)
+    let (came, shut) = (Vec.zeroed_atomic_u32(dirs.len()), Vec.zeroed_atomic_u32(dirs.len()))
+    let (changed, closed) = (came.view_of(), shut.view_of())
+    if rows.len() > 0u64 { std.tasks.parallel_for(std.num.min(workers, rows.len() / 16u64 + 1u64)) { _ =>
         let slash = if std.os.target() is .Windows {
             std.os.DirFd.from_raw(-1i32)
         } else {
-            try { std.os.DirFd.open_path_bytes(b"/", true)? } catch { std.os.Errno { .. } => { changed.store(true, .Relaxed); return } }
+            try { std.os.DirFd.open_path_bytes(b"/", true)? } catch { std.os.Errno { .. } => { for i in 0..changed.len { changed[i].store(1u32, .Relaxed) }; return } }
         }
         loop {
             let first = next.fetch_add(64u64, .Relaxed)
-            if first >= end || changed.load(.Relaxed) { break }
-            for r in first.to_u32()..std.num.min(first + 64u64, end).to_u32() {
-                let (path, own) = (std.bytes.Bytes.new(), t.path(r))
-                path.push_bytes(at)
-                path.push_bytes(own.view_range(from, own.len()))
+            if first >= rows.len() || stop.load(.Relaxed) { break }
+            for k in first..std.num.min(first + 64u64, rows.len()) {
+                let (i, r) = (rows[k] >> 32u64, (rows[k] & 0xFFFF_FFFFu64).to_u32())
+                if changed[i].load(.Relaxed) != 0u32 { continue }
+                let path = t.path(r)
+                let hidden = (t.flags(r) & UNREADABLE) != 0u16
                 if std.os.target() is .Windows {
-                    if (t.flags(r) & UNREADABLE) == 0u16 && folder_time(path.view_of()) != .Some(t.mtime(r)) { changed.store(true, .Relaxed) }
+                    if hidden { closed[i].store(1u32, .Relaxed) } else if folder_time(path.view_of()) != .Some(t.mtime(r)) { changed[i].store(1u32, .Relaxed) }
                     continue
                 }
                 let len = path.len()
@@ -229,31 +248,15 @@ fn trouble(t: Tree, d: u32, at: [u8], workers: u64) -> Option<Stay> needs { std.
                     }
                     true
                 } catch { std.os.Errno { .. } => false }
-                if !seen || ((t.flags(r) & UNREADABLE) == 0u16 && ns(stx.mtime_sec, stx.mtime_nsec) != t.mtime(r)) { changed.store(true, .Relaxed) }
+                if !seen || (!hidden && ns(stx.mtime_sec, stx.mtime_nsec) != t.mtime(r)) { changed[i].store(1u32, .Relaxed) }
                 // An empty folder goes with the rights to the one that it is in, and an owner can give the rights to their own.
-                let shut = (t.flags(r) & UNREADABLE) != 0u16
-                if me != 0u32 && (shut || (stx.uid != me && t.entries(r) > 1u32 && !slash.access_bytes(path.view_range(1u64, len), 7i32))) {
-                    closed.store(true, .Relaxed)
-                }
+                if hidden || (me != 0u32 && stx.uid != me && t.entries(r) > 1u32 && !slash.access_bytes(path.view_range(1u64, len), 7i32)) { closed[i].store(1u32, .Relaxed) }
             }
         }
         std.os.DirFd.close_quiet(move slash)
-    }
-    if changed.load(.Relaxed) { return .Some(Stay { state: .Changed, why: CHANGED }) }
-    if closed.load(.Relaxed) { .Some(Stay { state: .Denied, why: "you may not delete all of it" }) } else { .None }
-}
-
-/// Whether the subtree of `d`, which is at `at` now, can go and is as the user saw it at `since`. An edit leaves no trace in the folder around the
-/// file, so this looks at every file.
-priv fn is_ready_at(t: Tree, d: u32, at: [u8], since: u64, workers: u64) -> bool needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks, DiskSys } {
-    if trouble(t, d, at, workers) is .Some(_) { return false }
-    try {
-        let image = scan_all(at, workers)?
-        let last = Tree.over(image.view_of()).newest(0u32)
-        // What the scan saw can be from the same second, or by a clock that is ahead even later.
-        last.to_u64() < since / NS || last <= t.newest(d)
-    } catch {
-        std.os.Errno { .. } => false
+    } }
+    Vec.from_fn<Option<Stay>>(dirs.len()) { i =>
+        if changed[i].load(.Relaxed) != 0u32 { .Some(Stay { state: .Changed, why: CHANGED }) } else if closed[i].load(.Relaxed) != 0u32 { .Some(refusal(PARTED)) } else { .None }
     }
 }
 
@@ -315,231 +318,132 @@ priv fn beside(t: Tree, d: u32, n: u64, tail: str) -> std.bytes.Bytes {
     out
 }
 
-/// Gives the directory of row `d` another name and answers its new path, or fails when it has to stay. So whatever uses it finds all of it or nothing,
-/// and what somebody put in it until this moment is found now.
-///
-/// Windows refuses this while a program has anything in the directory open.
-priv fn doom(t: Tree, d: u32, since: u64, workers: u64) -> std.path.OsPath needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks, DiskSys } fails { std.os.Errno } {
-    let gone = std.os.Errno { code: std.os.ENOENT }
-    // What is left of a deletion has such a name.
-    if t.name(d).ends_with(DOOMED) {
-        let own = t.path(d)
-        if !is_same(t, d) || !is_ready_at(t, d, own.view_of(), since, workers) { fail gone }
-        return std.path.OsPath.from_owned_bytes(move own)
-    }
-    for n in 1..100u64 {
-        let at = std.path.OsPath.from_owned_bytes(beside(t, d, n, DOOMED))
-        if try { std.sys.Fs.exists_os(at)? } catch { _ => true } { continue }
-        if std.os.target() is .Windows {
-            if !is_same(t, d) { fail gone }
-            try { std.sys.Fs.rename(path_text(t, d), at.to_str_lossy())? } catch { _ => fail std.os.Errno { code: std.os.EACCES } }
-            if is_ready_at(t, d, at.view_of(), since, workers) { return at }
-            if try { std.sys.Fs.rename(at.to_str_lossy(), path_text(t, d))?; true } catch { _ => false } { fail gone }
-            // The next plan must not take it for what is left of a deletion.
-            for k in 1..100u64 {
-                let kept = std.text.from_utf8_lossy(beside(t, d, k, SPARED).view_of())
-                if try { std.sys.Fs.rename(at.to_str_lossy(), kept)?; true } catch { _ => false } { break }
-            }
-            fail std.os.Errno { code: ASIDE }
-        }
-        let own = t.path(d)
-        let .Some(dir) = holder(t, d, own.view_of()) else { fail gone }
-        defer std.os.DirFd.close_quiet(move dir)
-        // Somebody else may take the name in this moment.
-        try { dir.rename_at_bytes(t.name(d), dir, leaf_of(at.view_of()))? } catch {
-            std.os.Errno { code } => {
-                if code == std.os.EEXIST || code == std.os.ENOTEMPTY { continue }
-                // A full disk can have no room for a longer name. Then it goes from where it is.
-                if code == std.os.ENOSPC && is_ready_at(t, d, own.view_of(), since, workers) { return std.path.OsPath.from_owned_bytes(move own) }
-                fail std.os.Errno { code }
-            },
-        }
-        if is_ready_at(t, d, at.view_of(), since, workers) { return at }
-        if try { dir.rename_at_bytes(leaf_of(at.view_of()), dir, t.name(d))?; true } catch { std.os.Errno { .. } => false } { fail gone }
-        for k in 1..100u64 {
-            let kept = beside(t, d, k, SPARED)
-            if try { dir.rename_at_bytes(leaf_of(at.view_of()), dir, leaf_of(kept.view_of()))?; true } catch { std.os.Errno { .. } => false } { break }
-        }
-        fail std.os.Errno { code: ASIDE }
-    }
-    fail std.os.Errno { code: std.os.EEXIST }
-}
-
-/// Deletes the directory of row `d`, which is at `path` now, as far as that is allowed.
-priv fn remove(t: Tree, d: u32, path: [u8]) needs { std.sys.Fs, std.os.Libc, DiskSys } {
-    if std.os.target() is .Windows {
-        if is_still_at(t, d, path) { let _ = try { std.sys.Fs.remove_tree(std.text.from_utf8_lossy(path))? } catch { _ => {} } }
-        return
-    }
-    let .Some(dir) = holder(t, d, path) else { return }
-    // This is fast, and gives up where the other one goes on.
-    if !(try { dir.remove_tree_at_bytes(leaf_of(path))?; true } catch { std.os.Errno { .. } => false }) { pry(dir, leaf_of(path)) }
-    std.os.DirFd.close_quiet(move dir)
-}
-
-/// Deletes what it can of the folder `name` in `up`. A folder that is closed to its own owner, as Go leaves its modules, is opened first.
-priv fn pry(up: std.os.DirFd, name: [u8]) needs { std.os.Libc } {
-    let _ = try {
-        let dir = up.open_dir_at_nofollow_bytes(name)?
-        defer std.os.DirFd.close_quiet(move dir)
-        let stx = std.os.zero_statx()
-        dir.statx_self(0x7FFu32, mut stx)?
-        if (stx.attributes & MOUNT_ROOT) != 0u64 { return }
-        if (stx.mode & 0o700u16) != 0o700u16 {
-            let _ = try { std.os.fchmod(dir.raw_fd(), (stx.mode & 0xFFFu16).to_u32() | 0o700u32)? } catch { std.os.Errno { .. } => {} }
-        }
-        let names: Vec<std.bytes.Bytes> = []
-        let (cur, buf) = (std.os.DirCursor.new(), std.bytes.Bytes.new())
-        while cur.next(dir, mut buf, 32_768u64)? is .Some(e) {
-            let n = std.bytes.Bytes.new()
-            n.push_bytes(buf.view_range(e.name_off, e.name_off + e.name_len))
-            names.push(n)
-        }
-        for n in names { if !(try { dir.unlink_at_bytes(n.view_of(), 0i32)?; true } catch { std.os.Errno { .. } => false }) { pry(dir, n.view_of()) } }
-    } catch { std.os.Errno { .. } => {} }
-    let _ = try { up.unlink_at_bytes(name, std.os.AT_REMOVEDIR)? } catch { std.os.Errno { .. } => {} }
-}
-
-/// Deletes the directories in `rows`, many subtrees at a time, and answers which of them have left their place, each with where its rest
-/// would be; and for the others what the system said.
-priv fn remove_all(t: Tree, rows: Vec<u32>, since: u64, workers: u64) -> (Vec<(u32, std.path.OsPath)>, Map<u32, i32>) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks, DiskSys } {
-    let gone: Vec<(u32, std.path.OsPath)> = []
-    let stay: Map<u32, i32> = Map.new()
-    for d in rows { try { gone.push((d, doom(t, d, since, workers)?)) } catch { std.os.Errno { code } => stay.insert(d, code) } }
-    let parts: Vec<(u32, u32, std.bytes.Bytes)> = []
-    for g in gone {
-        let from = t.path(g.0).len()
-        let stack: Vec<u32> = [g.0]
-        while stack.try_pop() is .Some(d) {
-            if t.entries(d).to_u64() <= MAX_PART || t.end(d) == d + 1u32 {
-                let own = t.path(d)
-                let at = std.bytes.Bytes.new()
-                at.push_bytes(g.1.view_of())
-                at.push_bytes(own.view_range(from, own.len()))
-                parts.push((t.entries(d), d, at))
-                continue
-            }
-            let c = d + 1u32
-            while c < t.end(d) { stack.push(c); c = t.end(c) }
-        }
-    }
-    parts.sort_unstable_by(|a: (u32, u32, std.bytes.Bytes), b: (u32, u32, std.bytes.Bytes)| -> std.Ordering { b.0.cmp(a.0) })
-    let next = std.sync.Atomic.new<u64>(0u64)
-    std.tasks.parallel_for(workers) { _ =>
-        loop {
-            let i = next.fetch_add(1u64, .Relaxed)
-            if i >= parts.len() { break }
-            remove(t, parts[i].1, parts[i].2.view_of())
-        }
-    }
-    for g in gone { remove(t, g.0, g.1.view_of()) }
-    (gone, stay)
-}
-
 /// Whether nothing is where row `d` was. Another fleam may have been faster.
 priv fn is_gone(t: Tree, d: u32) -> bool needs { std.sys.Fs } { !(try { std.sys.Fs.exists_os(std.path.OsPath.from_owned_bytes(t.path(d)))? } catch { _ => true }) }
 
-/// Plans the deletion of `picks`, and carries it out when `go` says when the user saw that plan. A project that was idle for `idle` days by the scan has to be so still.
-/// The second answer is the rows that are gone from their place, and the third the bytes that are left of those.
-priv fn clean(t: Tree, picks: Vec<Junk>, home: str, idle: u64, go: Option<u64>, workers: u64) -> (Vec<CleanRow>, Vec<u32>, u64)
+/// Sets the `stop` of `meter` with that of `sweep`, until `done` is closed.
+priv fn pass_on(sweep: Sweep, meter: Meter, done: std.sync.Channel<bool>) {
+    while done.recv_timeout(20_000_000u64) is .Err(why) && why is .Timeout { if sweep.stop.load(.Relaxed) { meter.stop.store(true, .Relaxed) } }
+}
+
+/// The rows of a plan to delete `picks`. A project that was idle for `idle` days by the scan has to be so still.
+priv fn check(t: Tree, picks: Vec<Junk>, home: str, idle: u64, sweep: Sweep, workers: u64) -> Vec<CleanRow>
     needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, std.tasks.Tasks, DiskSys }
 {
     let (mounted, starts) = (mounts("self"), starters(home))
-    let latest: Map<u64, u32> = if idle == 0u64 { Map.new() } else { activity(t, picks, workers) }
+    // Each scan with this meter goes on from what it read here.
+    let meter = Meter.new(false)
+    let news = meter.news(t)
+    let latest: Map<u64, u32> = Map.new()
+    if idle > 0u64 {
+        let done = std.sync.Channel.new<bool>(1u64)
+        let found = std.tasks.run_workers<Map<u64, u32>>(2u64) { k =>
+            if k == 0u64 { let own = activity(t, picks, news, meter, workers); done.close(); own } else { pass_on(sweep, meter, done); Map.new() }
+        }
+        latest = found[0].clone()
+        std.sync.Channel.release(move done)
+    }
+    let next = std.sync.Atomic.new<u64>(0u64)
+    let stay: Vec<Option<Stay>> = Vec.filled(picks.len(), .None)
+    let found = std.tasks.run_workers<Vec<(u64, Stay)>>(std.num.min(workers, picks.len())) { _ =>
+        let own: Vec<(u64, Stay)> = []
+        loop {
+            let i = next.fetch_add(1u64, .Relaxed)
+            if i >= picks.len() || sweep.stop.load(.Relaxed) { break }
+            if blocked(t, picks[i], mounted, home, starts) is .Some(s) { own.push((i, s)) }
+        }
+        own
+    }
+    for list in found { for s in list { stay[s.0] = .Some(s.1.clone()) } }
+    let (free, dirs): (Vec<u64>, Vec<u32>) = ([], [])
+    for i in 0..picks.len() { if stay[i] is .None { free.push(i); dirs.push(picks[i].dir) } }
+    // What came during the checks above counts too.
+    let inside = trouble(t, dirs, meter.news(t), sweep.stop, workers)
+    Meter.release(move meter)
+    for k in 0..free.len() { stay[free[k]] = inside[k].clone() }
     let rows: Vec<CleanRow> = []
-    for j in picks {
-        let why = blocked(t, j, mounted, home, starts, workers)
-        let path = t.path(j.dir)
-        let now = Junk { active: latest.get(fnv(path.view_range(0u64, j.project.to_u64()))) ?? j.active, ..j }
-        if go is .Some(_) && why is .Some(Stay { state: .Changed, .. }) && is_gone(t, j.dir) { why = .Some(Stay { state: .Gone, why: GONE }) }
-        if why is .None && (j.idle_days(t.scanned()) ?? 0u64) >= idle && (now.idle_days(t.scanned()) ?? idle) < idle { why = .Some(Stay { state: .Active, why: "its project changed lately" }) }
-        rows.push(row_of(t, j, why))
+    for i in 0..picks.len() {
+        let j = picks[i]
+        let now = Junk { active: latest.get(fnv(t.path(j.dir).view_range(0u64, j.project.to_u64()))) ?? j.active, ..j }
+        if stay[i] is .None && (j.idle_days(t.scanned()) ?? 0u64) >= idle && (now.idle_days(t.scanned()) ?? idle) < idle { stay[i] = .Some(Stay { state: .Active, why: "project modified recently" }) }
+        rows.push(row_of(t, j, stay[i]))
     }
     // The checks above can take seconds, so this one comes last.
     let used = uses(t, picks, workers)
-    let ready: Vec<u32> = []
     for i in 0..picks.len() {
         if rows[i].state != .Ready { continue }
-        if user_of(t, picks[i], used) is .Some(by) { rows[i].stays(Stay { state: .InUse, why: "in use by $by" }) } else { ready.push(picks[i].dir) }
+        if sweep.stop.load(.Relaxed) { rows[i].stays(halted()) } else if user_of(t, picks[i], used) is .Some(by) { rows[i].stays(Stay { state: .InUse, why: "in use by $by" }) }
     }
-    let .Some(since) = go else { return (rows, ready, 0u64) }
-    // Only Windows itself can empty its Recycle Bin.
-    let bin = if std.os.target() is .Windows { recycle_bin(t) ?? NO_DIR } else { NO_DIR }
-    let emptied = ready.contains(bin) && empty_bin(t.root())
-    let rest: Vec<u32> = []
-    for d in ready { if d != bin { rest.push(d) } }
-    let (left, stay) = remove_all(t, rest, since, workers)
-    let gone: Vec<u32> = []
-    let kept: u64 = 0u64
-    for i in 0..picks.len() {
-        if rows[i].state != .Ready { continue }
-        let d = picks[i].dir
-        if d == bin && emptied { rows[i].state = .Deleted; gone.push(d); continue }
-        let code = stay.get(d) ?? std.os.EACCES
-        rows[i].stays(if code != ASIDE && is_gone(t, d) { Stay { state: .Gone, why: GONE } } else { refusal(code) })
-        for g in left {
-            if g.0 != d { continue }
-            gone.push(d)
-            if !(try { std.sys.Fs.exists_os(g.1)? } catch { _ => true }) { rows[i].state = .Deleted; rows[i].why = .None; continue }
-            // It can hold the last name of a file that had others in what is gone.
-            let more = weight(g.1.view_of(), workers)
-            kept += std.num.min(more, t.disk(d))
-            rows[i].frees = rows[i].frees.saturating_sub(more)
-            rows[i].stays(Stay { state: .Partly, why: "not fully deleted: the rest is in ${g.1.to_str_lossy()}" })
-        }
-    }
-    (rows, gone, kept)
+    rows
 }
 
-/// Stands for a folder that changed in the last moment and could not get its name back, and what its name ends in then.
-priv const ASIDE: i32 = -1i32
-priv const SPARED: str = ".fleam-kept"
+/// What the row says about something that stays because the user stopped.
+fn halted() -> Stay { Stay { state: .Stopped, why: "stopped before deletion" } }
 
-/// Why a folder stays, by what [[doom]] failed with.
+/// Why a folder stays, by what [[sweep_away]] says about it.
 priv fn refusal(code: i32) -> Stay {
+    if code == HALTED { return halted() }
+    if code == PARTED { return Stay { state: .Denied, why: "permission denied on part of it" } }
     if code == std.os.ENOENT { return Stay { state: .Changed, why: CHANGED } }
-    if code == ASIDE { return Stay { state: .Changed, why: "$CHANGED, and something new has its name. It is beside that, with $SPARED at the end of its name" } }
-    if code == std.os.EXDEV { return Stay { state: .Kept, why: "it belongs to an image under this container, and would free nothing" } }
-    if code == std.os.EBUSY { return Stay { state: .InUse, why: "the system is using it" } }
-    let why = if code == std.os.EEXIST { "too much is beside it that fleam could not delete before" } else if code != std.os.EACCES && code != std.os.EPERM {
-        "the system refused with error $code"
-    } else if std.os.target() is .Windows { "in use, or you may not delete it" } else { "you may not delete it" }
+    if code == ASIDE { return Stay { state: .Changed, why: "$CHANGED and replaced; original kept with $SPARED suffix" } }
+    if code == std.os.EXDEV { return Stay { state: .Kept, why: "part of container base image (would free nothing)" } }
+    if code == std.os.EBUSY { return Stay { state: .InUse, why: "in use by the system" } }
+    let why = if code == std.os.EEXIST { "too many leftover .fleam-deleting folders beside it" } else if code != std.os.EACCES && code != std.os.EPERM {
+        "system error $code"
+    } else if std.os.target() is .Windows { "in use or permission denied" } else { "permission denied" }
     Stay { state: .Denied, why }
 }
 
-/// What the folder at `path` still keeps from being free, or a number larger than any when a part of it does not open.
-priv fn weight(path: [u8], workers: u64) -> u64 needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks, DiskSys } {
-    try {
-        let image = scan_all(path, workers)?
-        let t = Tree.over(image.view_of())
-        if t.errors() == 0u64 { t.frees(0u32) } else { 0xFFFF_FFFF_FFFF_FFFFu64 }
-    } catch { std.os.Errno { .. } => 0xFFFF_FFFF_FFFF_FFFFu64 }
-}
+/// What became of a deletion, or would: a line for each thing, what went to the trash, the bytes that are free now, and the folders that
+/// lost or got something, for [[update]].
+pub struct Gone { rows: Vec<CleanRow>, moved: Vec<Moved>, frees: u64, touched: Vec<u32> }
 
-/// What became of a deletion, or would: a line for each thing, what went to the trash, and the bytes that are free now.
-pub struct Gone { rows: Vec<CleanRow>, moved: Vec<Moved>, frees: u64 }
-
-/// Deletes `picks` for good, by the rules of [[clean]], and moves `marks` to the trash. `go` is when the user saw what goes. Without it, this only
-/// checks whether `picks` can go.
-pub fn reclaim(store: str, got: Answer, home: str, picks: Vec<Junk>, idle: u64, marks: Vec<Hit>, go: Option<u64>, workers: u64) -> Gone
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, DiskSys }
+/// Deletes `picks` for good, as far as [[check]] lets it, and moves `marks` to the trash. `go` is when the user saw what goes. Without it, this only
+/// checks whether `picks` can go. `sweep` says how far it is, and stops it.
+pub fn reclaim(got: Answer, home: str, picks: Vec<Junk>, idle: u64, marks: Vec<Hit>, go: Option<u64>, workers: u64, sweep: Sweep) -> Gone
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, std.tasks.Tasks, DiskSys }
 {
     let t = got.tree()
     // A plan from a scan of this moment has nothing to look at again.
-    let (rows, dirs, kept) = clean(t, picks, home, if go is .Some(_) || !(got.source is .Measured) { idle } else { 0u64 }, go, workers)
-    let frees = freed(t, dirs, []).saturating_sub(kept)
-    if go is .None { return Gone { rows, moved: [], frees } }
-    let touched: Vec<u32> = []
-    for d in dirs { touched.push(t.parent(d)) }
-    for i in 0..picks.len() { if rows[i].state == .Gone { touched.push(t.parent(picks[i].dir)) } }
-    let moved = discard(t, home, marks, mut rows, mut touched)
-    if touched.len() > 0u64 { update(store, got, touched, workers) }
-    Gone { rows, moved, frees }
+    let rows = check(t, picks, home, if go is .Some(_) || !(got.source is .Measured) { idle } else { 0u64 }, sweep, workers)
+    let ready: Vec<u32> = []
+    for i in 0..picks.len() { if rows[i].state == .Ready { ready.push(picks[i].dir) } }
+    let .Some(since) = go else { return Gone { rows, moved: [], frees: freed(t, ready, []), touched: [] } }
+    // Only Windows itself can empty its Recycle Bin.
+    let bin = if std.os.target() is .Windows { recycle_bin(t) ?? NO_DIR } else { NO_DIR }
+    let emptied = ready.contains(bin) && empty_bin(t.root())
+    // One that is in another one goes with that.
+    let (whole, dirs): (Vec<u32>, Vec<u32>) = (outermost(t, ready), [])
+    for d in ready { if d != bin && has<u32>(whole.view_of(), d) && !dirs.contains(d) { dirs.push(d) } }
+    let fell = sweep_away(t, dirs, since, sweep, workers)
+    let (touched, frees): (Vec<u32>, u64) = ([], 0u64)
+    for i in 0..picks.len() {
+        let (state, d) = (rows[i].state, picks[i].dir)
+        if state == .Ready && d == bin {
+            if emptied { rows[i].state = .Deleted; frees += t.frees(d) } else { rows[i].stays(refusal(std.os.EACCES)) }
+        } else if state == .Ready {
+            let k = dirs.view_of().find_index(|x: u32| -> bool { x == d })
+            let code = if k is .Some(k) { fell[k].code } else { std.os.ENOENT }
+            if k is .Some(k) { frees += fell[k].freed }
+            if code == 0i32 { rows[i].state = .Deleted } else if code == PARTED && k is .Some(k) {
+                rows[i].frees = fell[k].freed
+                rows[i].stays(Stay { state: .Partly, why: "partly deleted; rest in ${fell[k].at.to_str_lossy()}" })
+            } else if code == NAMELESS && k is .Some(k) {
+                rows[i].stays(Stay { state: .InUse, why: "in use; nothing deleted, renamed to ${fell[k].at.to_str_lossy()}" })
+            } else { rows[i].stays(refusal(code)) }
+            // It has another name now, and is not gone.
+            if code == NAMELESS || code == ASIDE { touched.push(t.parent(d)); continue }
+        }
+        if rows[i].state == .Changed && is_gone(t, d) { rows[i].stays(Stay { state: .Gone, why: GONE }) }
+        if rows[i].state == .Deleted || rows[i].state == .Partly || rows[i].state == .Gone { touched.push(t.parent(d)) }
+    }
+    let moved = discard(t, home, marks, mut rows, mut touched, sweep)
+    Gone { rows, moved, frees, touched }
 }
 
 /// Lists the folders `touched` of `got` again in each saved tree that has one of them. A question about a folder is answered by the latest
 /// tree of that folder or of one above it, which need not be the one that `got` came from.
-fn update(store: str, got: Answer, touched: Vec<u32>, workers: u64) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, DiskSys } {
+pub fn update(store: str, got: Answer, touched: Vec<u32>, workers: u64) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, DiskSys } {
     let (paths, seen): (Vec<std.bytes.Bytes>, Map<u64, bool>) = ([], Map.new())
     for d in touched { paths.push(got.tree().path(d)) }
     for path in paths {

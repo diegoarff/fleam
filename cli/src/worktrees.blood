@@ -103,16 +103,16 @@ priv fn judge(git: Option<Git>, path: str) -> Worktree needs { std.sys.Fs, std.s
     // What could not be checked can hold files that nobody counted.
     if why != "" && files == 0u64 { w.uncommitted = .None }
     let parts: Vec<str> = []
-    if files > 0u64 { parts.push("${many(files, if w.new == files { "new file" } else { "file" })} not committed") }
-    if w.loose > 0u64 { parts.push("${many(w.loose, "commit")} only here, on no branch") }
+    if files > 0u64 { parts.push(many(files, if w.new == files { "untracked file" } else { "uncommitted file" })) }
+    if w.loose > 0u64 { parts.push("${many(w.loose, "commit")} not on any branch") }
     if kept > 0u64 { parts.push("branch ${w.branch} keeps its ${many(kept, "commit")}") }
     if w.fate is .Gone {
-        parts.push("its repository is gone or was moved")
+        parts.push("repository missing or moved")
     } else if files > 0u64 || w.loose > 0u64 {
         w.fate = if files > 0u64 { .Uncommitted } else { .Loose }
-        if why != "" { parts.push("and not all of it could be checked") }
+        if why != "" { parts.push("not fully checked") }
     } else if why != "" {
-        parts.push("${if kept > 0u64 { "but the rest is not known" } else { "cannot tell" }}, because $why")
+        parts.push("${if kept > 0u64 { "rest unknown" } else { "unknown" }}: $why")
     } else if w.ignored.len() > 0u64 {
         w.fate = .Ignored
         // Files first, for somebody may have written those by hand.
@@ -123,25 +123,25 @@ priv fn judge(git: Option<Git>, path: str) -> Worktree needs { std.sys.Fs, std.s
         w.fate = if w.locked is .Some(_) { .Locked } else if kept > 0u64 { .Unpushed } else { .Clean }
         if kept == 0u64 { parts.push("nothing would be lost") }
     }
-    if w.locked is .Some(_) { parts.push(if w.fate is .Locked { "but it is locked" } else { "locked" }) }
+    if w.locked is .Some(_) { parts.push("locked") }
     w.verdict = shown(std.text.join(parts, ", "))
     w
 }
 
 /// Fills in what the files of git and git itself say about `w`, until something stays unknown.
 priv fn Worktree.examine(mut w: Worktree, git: Option<Git>) needs { std.sys.Fs, std.sys.Process } fails { Unsure } {
-    let .Some(own) = own_dir(w.path) else { fail Unsure { why: "its .git file cannot be read" } }
-    if is_foreign(own) { fail Unsure { why: if std.os.target() is .Windows { "git in WSL made it, ask there" } else { "git on Windows made it, ask there" } } }
+    let .Some(own) = own_dir(w.path) else { fail Unsure { why: "couldn't read .git file" } }
+    if is_foreign(own) { fail Unsure { why: if std.os.target() is .Windows { "created in WSL; check from WSL" } else { "created on Windows; check from Windows" } } }
     // It is `worktrees/NAME` in the folder of the repository.
     let common = std.path.parent(std.path.parent(own) ?? "") ?? ""
     w.repository = if common.ends_with("/.git") { std.path.parent(common) ?? common } else { common.clone() }
     if is_missing(common) { w.fate = .Gone; return }
-    if is_missing(own) { fail Unsure { why: "its repository does not list it any more" } }
+    if is_missing(own) { fail Unsure { why: "no longer listed by its repository" } }
     let listed = below(own, text_at("$own/gitdir"))
     if !is_one("${w.path}/.git", listed) {
         let at = std.path.parent(listed) ?? listed
-        if is_missing(listed) { fail Unsure { why: "it was moved, and git looks for it at $at until you run `git worktree repair` in it" } }
-        fail Unsure { why: "it is a copy of $at, which git does not know" }
+        if is_missing(listed) { fail Unsure { why: "moved from $at; run `git worktree repair`" } }
+        fail Unsure { why: "unregistered copy of $at" }
     }
     let head = text_at("$own/HEAD")
     if head.starts_with("ref: refs/heads/") && !head.ends_with("/.invalid") { w.branch = head[16u64..].clone() }
@@ -153,7 +153,7 @@ priv fn Worktree.examine(mut w: Worktree, git: Option<Git>) needs { std.sys.Fs, 
     for name in git_says(git, w.path, [], ["config", "--list", "--name-only", "-z"])?.split("\0") {
         if !name.starts_with("filter.") { continue }
         // After the first `=` comes the value, so no other setting can switch this one off.
-        if name.contains("=") { fail Unsure { why: "its settings name a program that fleam does not let git run" } }
+        if name.contains("=") { fail Unsure { why: "git config runs a program here (not run)" } }
         without.push("$name=${if name.ends_with(".required") { "false" } else { "" }}")
     }
 
@@ -236,15 +236,15 @@ priv fn Worktree.examine(mut w: Worktree, git: Option<Git>) needs { std.sys.Fs, 
             overlooked += 1u64
         }
     }
-    if within { fail Unsure { why: "it has submodules, and fleam does not look in there" } }
+    if within { fail Unsure { why: "contains submodules (not checked)" } }
     // Git keeps there what it took aside for the time of a rebase or a merge, such as changes that are not committed.
     for name in ["rebase-merge", "rebase-apply", "sequencer", "MERGE_HEAD", "BISECT_LOG"] {
-        if !is_missing("$own/$name") { fail Unsure { why: "git has not finished a rebase, a merge or a bisect in it" } }
+        if !is_missing("$own/$name") { fail Unsure { why: "rebase, merge, or bisect in progress" } }
     }
-    if unlike > 0u64 { fail Unsure { why: "${many(unlike, "file")} may differ, and only a filter that fleam does not run can tell" } }
-    if overlooked > 0u64 { fail Unsure { why: "git was told to overlook changes in ${many(overlooked, "file")}" } }
+    if unlike > 0u64 { fail Unsure { why: "${many(unlike, "file")} may differ (git filter not run)" } }
+    if overlooked > 0u64 { fail Unsure { why: "${many(overlooked, "file")} marked assume-unchanged or skip-worktree" } }
     // This takes the longest, and work that was found already says enough.
-    if files + w.loose == 0u64 && other_in(w.path)? is .Some(at) { fail Unsure { why: "$at in it is another repository" } }
+    if files + w.loose == 0u64 && other_in(w.path)? is .Some(at) { fail Unsure { why: "contains nested repository $at" } }
 }
 
 /// A folder in the one at `path`, and written as from there, that is a repository or a worktree of its own. Git says nothing about one in a
@@ -253,7 +253,7 @@ priv fn other_in(path: str) -> Option<str> needs { std.sys.Fs } fails { Unsure }
     let left: Vec<str> = [path.clone()]
     while left.try_pop() is .Some(at) {
         // A build that runs deletes folders all the time.
-        let list = try { std.sys.Fs.list(at)? } catch { e => { if e.kind is .NotFound { continue }; fail Unsure { why: "a folder in it does not open" } } }
+        let list = try { std.sys.Fs.list(at)? } catch { e => { if e.kind is .NotFound { continue }; fail Unsure { why: "unreadable subfolder" } } }
         for e in list {
             if e.name == ".git" { if at != path { return .Some(at[path.len() + 1u64..].clone()) } } else if e.kind is .Dir { left.push("$at/${e.name}") }
         }
@@ -292,7 +292,7 @@ priv fn commits(git: Git, path: str, which: Vec<str>) -> u64 needs { std.sys.Pro
     for a in which { args.push(a.clone()) }
     for a in ["--branches", "--tags", "--remotes", "--"] { args.push(a.clone()) }
     let count = git_says(git, path, [], args)?
-    try { std.num.parse_u64(count.trim())? } catch { _ => fail Unsure { why: "git did not count its commits" } }
+    try { std.num.parse_u64(count.trim())? } catch { _ => fail Unsure { why: "couldn't count commits" } }
 }
 
 /// What git answers to `args` in the worktree at `path`, with `settings` in place of its own.
@@ -309,13 +309,13 @@ priv fn git_says(git: Git, path: str, settings: Vec<str>, args: Vec<str>) -> str
     for s in settings { std.sys.arg(mut cmd, "-c"); std.sys.arg(mut cmd, s) }
     for a in args { std.sys.arg(mut cmd, a) }
     let out = try { std.sys.Process.run_status(cmd)? } catch {
-        std.sys.IoError { kind, .. } => fail Unsure { why: if kind is .TimedOut { "git did not answer within $SECONDS seconds" } else { "git did not start" } },
+        std.sys.IoError { kind, .. } => fail Unsure { why: if kind is .TimedOut { "git timed out after ${SECONDS}s" } else { "couldn't start git" } },
     }
     // Git only warns about it, and leaves out what is in there.
-    if out.stderr.contains("could not open directory") { fail Unsure { why: "a folder in it does not open" } }
+    if out.stderr.contains("could not open directory") { fail Unsure { why: "unreadable subfolder" } }
     if out.status is std.sys.Exit.Code { code: 0u8 } { return out.stdout }
-    if out.stderr.contains("dubious ownership") { fail Unsure { why: "it belongs to another user" } }
-    fail Unsure { why: "git could not read it" }
+    if out.stderr.contains("dubious ownership") { fail Unsure { why: "owned by another user" } }
+    fail Unsure { why: "git failed to read it" }
 }
 
 /// The folder of git that the worktree at `path` belongs to, by its `.git` file; `None` when that does not say.

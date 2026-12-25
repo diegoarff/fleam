@@ -29,14 +29,14 @@ priv fn borrower(t: Tree, j: Junk, home: [u8]) -> Option<str> needs { std.sys.Fs
         (dir, away)
     } catch { std.sys.IoError { .. } => return .None }
     if !std.bytes.is_valid_utf8(path.view_of()) || !std.bytes.is_valid_utf8(dir.view_of()) {
-        return .Some("another git worktree may have a link to it, and fleam cannot look because a name in its path is not text")
+        return .Some("another worktree may link to it (invalid UTF-8 path)")
     }
     let (own, git) = (std.text.from_utf8_lossy(path.view_of()), std.text.from_utf8_lossy(dir.view_of()))
     let all = if away { std.path.parent(git) ?? "" } else { "$git/worktrees" }
     // The main checkout holds `.git/worktrees`.
     let others: Vec<str> = [std.path.parent(std.path.parent(all) ?? "") ?? ""]
     for e in try { std.sys.Fs.list(all)? } catch { _ => [] } { others.push(std.path.parent(below("$all/${e.name}", text_at("$all/${e.name}/gitdir"))) ?? "") }
-    for at in others { if !is_one(at, own[..len]) && is_one("$at${own[len..]}", own) { return .Some("${word(at, home)} has a link to it") } }
+    for at in others { if !is_one(at, own[..len]) && is_one("$at${own[len..]}", own) { return .Some("linked from ${word(at, home)}") } }
     .None
 }
 
@@ -44,8 +44,8 @@ priv fn borrower(t: Tree, j: Junk, home: [u8]) -> Option<str> needs { std.sys.Fs
 fn kept_by_git(t: Tree, j: Junk, home: [u8]) -> Option<Stay> needs { std.sys.Fs } {
     // Some tools keep checkouts in their own caches, and make them again.
     if RULES[j.rule.to_u64()].place is .Home | .Top | .Ending { return .None }
-    for d in j.dir..t.end(j.dir) { if is_repository(t, d, j.project != 0u32) { return .Some(Stay { state: .Kept, why: "holds a repository" }) } }
-    if is_locked(t, j) { return .Some(Stay { state: .Kept, why: "its git worktree is locked" }) }
+    for d in j.dir..t.end(j.dir) { if is_repository(t, d, j.project != 0u32) { return .Some(Stay { state: .Kept, why: "contains a repository" }) } }
+    if is_locked(t, j) { return .Some(Stay { state: .Kept, why: "git worktree is locked" }) }
     if borrower(t, j, home) is .Some(why) { return .Some(Stay { state: .Kept, why }) }
     let path = t.path(j.dir)
     let end = path.len()
@@ -61,7 +61,7 @@ fn kept_by_git(t: Tree, j: Junk, home: [u8]) -> Option<Stay> needs { std.sys.Fs 
         } else if away { .None } else { .Some(false) }
     } catch { std.sys.IoError { .. } => .None }
     if named == .Some(false) { return .None }
-    .Some(Stay { state: .Kept, why: if named is .None { "which files git tracks could not be read" } else { "git tracks files in it" } })
+    .Some(Stay { state: .Kept, why: if named is .None { "couldn't read git index" } else { "git tracks files in it" } })
 }
 
 /// The folder in which git keeps what it knows about the checkout `project`, and whether that is away from it: see [[git_link]].

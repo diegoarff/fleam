@@ -127,7 +127,7 @@ pub fn Answer.release(move a: Answer) { let Answer { image, .. } = move a; drop_
 /// The same answer again, for a second owner. It maps the saved file, or copies the tree when that is another one.
 pub fn Answer.twin(a: Answer, store: str) -> Answer needs { std.sys.Fs } {
     let image = match opened_tree(store, a.tree().root(), false) {
-        .Some(map) => if Tree.over(map.view_of()).scanned() == a.tree().scanned() && map.view_of().len == a.image.view_of().len {
+        .Some(map) => if a.tree().is_twin(Tree.over(map.view_of())) {
             move map
         } else {
             drop_map(move map)
@@ -220,13 +220,13 @@ pub fn keep_plan(store: str, path: [u8], kinds: Vec<str>, idle_days: u64, plan: 
     // The one before must not stand in for it.
     let _ = try { std.sys.Fs.remove(file)? } catch { _ => {} }
     let stays = try { std.sys.Fs.exists(file)? } catch { _ => false }
-    ("This plan could not be saved in $store, so --yes ${
+    ("Couldn't save plan in $store, so --yes ${
         if stays {
-            "keeps to the plan before it"
+            "uses the previous plan"
         } else if full {
-            "looks again and may delete more"
+            "will rescan and may delete more"
         } else {
-            "deletes nothing. Set FLEAM_CACHE to a folder with room that you may write to"
+            "won't delete anything; set FLEAM_CACHE to a writable folder with free space"
         }
     }.", full && !stays && is_ready(plan))
 }
@@ -327,6 +327,8 @@ priv fn tree_of(store: str, path: [u8], how: Ask, meter: Meter) -> Answer
         let moved = std.num.max(before.used, used) - std.num.min(before.used, used)
         let good = how.max_age == ANY_AGE || (past && near.tree().scanned() + how.max_age * NS >= asked && moved < DRIFT)
         if good { return move near }
+        // The journal of a Windows drive names every file that changed. What came into use beside those is where this user cannot look.
+        let traced = meter.news(near.tree()) is .Some(_)
         let fresh: Result<std.bytes.Bytes, i32> = try { .Ok(scan(path, how.workers, asked, .Some(near.tree()), near.dir, meter)?) } catch {
             std.os.Errno { code } => .Err(code),
         }
@@ -336,7 +338,7 @@ priv fn tree_of(store: str, path: [u8], how: Ask, meter: Meter) -> Answer
         match move fresh {
             .Ok(image) => {
                 let t = Tree.over(image.view_of())
-                let known = (t.flags(0u32) & WHOLE) == 0u16 || before.used.saturating_sub(t.used()) < DRIFT
+                let known = traced || (t.flags(0u32) & WHOLE) == 0u16 || before.used.saturating_sub(t.used()) < DRIFT
                 if known && t.disk(0u32) - t.frees(0u32) < loose + LOOSE { return keep(store, move image, path, .Refreshed, before) }
             },
             .Err(code) => fail std.os.Errno { code },
@@ -404,17 +406,20 @@ priv fn is_orphan(file: str) -> bool needs { std.sys.Fs, std.os.Libc, DiskSys } 
     }
 }
 
+/// How much of a file is written at once. Windows takes ten times as long for a large file in one piece.
+const PART: u64 = 4_194_304u64
+
 /// Puts `image` in the place of `file` in one step; when that fails, `file` stays as it was. ext4 writes a file that takes the name of another one to the disk
 /// at once, which can take longer than the scan, but not when its room was reserved before.
 priv fn put(store: str, file: str, image: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
-    if !(std.os.target() is .Linux) { std.os.replace_file(file, image, .RenameOnly)?; return }
     let new = std.os.temp_name(store, std.path.file_name(file) ?? "", std.os.current_pid().to_i32(), Tree.over(image).scanned())
     let fd = std.os.open(new, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL, 0o600u32)?
     defer std.os.close_quiet(move fd)
     try {
         // Some filesystems cannot reserve, and without enough room the write says so.
         let _ = try std.os.preallocate(fd, image.len)
-        std.os.write_all(fd, image)?
+        let from: u64 = 0u64
+        while from < image.len { std.os.write_all(fd, image[from..std.num.min(from + PART, image.len)])?; from += PART }
         std.os.rename(new, file)?
     } catch {
         std.os.Errno { code } => { let _ = try std.os.unlink(new); fail std.os.Errno { code } },
@@ -433,6 +438,6 @@ pub fn keep(store: str, move image: std.bytes.Bytes, path: [u8], source: Source,
         }
         put(store, snapshot_path(store, path, "tree"), image.view_of())?
         if source is .Measured { tidy(store, Tree.over(image.view_of()).scanned()) }
-    } catch { _ => std.sys.Stdio.eprintln("fleam: this scan could not be saved in $store, so the next answer needs a new scan or comes from an older one") }
+    } catch { _ => std.sys.Stdio.eprintln("fleam: couldn't save scan in $store; next run will rescan or use an older scan") }
     Answer { image: std.ReadMap.from_bytes(move image), dir: 0u32, source, volume }
 }

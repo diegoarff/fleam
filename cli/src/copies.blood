@@ -16,8 +16,10 @@ pub fn is_hidden(t: Tree, d: u32, top: u32) -> bool {
 
 /// Groups of large files under `top` with the same contents, the ones that waste most first. Each group
 /// starts with its oldest file. Looks only where people keep files of their own, unless `top` is itself another place. Files whose start, middle and
-/// end are equal count as the same; with `full`, only when every byte is.
-pub fn copies(t: Tree, s: Sorted, top: u32, taken: Vec<u32>, full: bool) -> Vec<Vec<u64>> needs { std.sys.Fs, std.os.Libc } {
+/// end are equal count as the same; with `full`, only when every byte is. `prints` has what [[print_of]] said before, by [[print_name]].
+pub fn copies(t: Tree, s: Sorted, top: u32, taken: Vec<u32>, full: bool, mut prints: Map<u64, Option<u64>>) -> Vec<Vec<u64>>
+    needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks }
+{
     let all: Vec<u64> = []
     for f in t.files_under(top).0..t.files_under(top).1 {
         // A file in the cloud takes no space here, and reading it would download it.
@@ -34,19 +36,29 @@ pub fn copies(t: Tree, s: Sorted, top: u32, taken: Vec<u32>, full: bool) -> Vec<
             if o is .Equal { t.file_mtime(a).cmp(t.file_mtime(b)).then(a.cmp(b)) } else { o }
         },
     )
+    // Those with a size that no other one has are no copies.
+    let new: Vec<(u64, u64)> = []
+    for i in 0..all.len() {
+        let size = t.file_size(all[i])
+        if !((i > 0u64 && t.file_size(all[i - 1u64]) == size) || (i + 1u64 < all.len() && t.file_size(all[i + 1u64]) == size)) { continue }
+        let name = print_name(t, all[i])
+        if !prints.contains(name) { new.push((name, all[i])) }
+    }
+    let found = std.tasks.par_map_dynamic(new, 1u64) { n => print_of(t, n.1) }
+    for i in 0..new.len() { prints.insert(new[i].0, found[i]) }
     let out: Vec<Vec<u64>> = []
     let i: u64 = 0u64
     while i < all.len() {
         let end = i + 1u64
         while end < all.len() && t.file_size(all[end]) == t.file_size(all[i]) { end += 1u64 }
-        let prints: Vec<(u64, u64)> = []
-        if end > i + 1u64 { for k in i..end { if print_of(t, all[k]) is .Some(print) { prints.push((print, k)) } } }
-        prints.sort_unstable()
+        let like: Vec<(u64, u64)> = []
+        if end > i + 1u64 { for k in i..end { if (prints.get(print_name(t, all[k])) ?? .None) is .Some(print) { like.push((print, k)) } } }
+        like.sort_unstable()
         let from: u64 = 0u64
-        while from < prints.len() {
+        while from < like.len() {
             let left: Vec<u64> = []
-            let print = prints[from].0
-            while from < prints.len() && prints[from].0 == print { left.push(all[prints[from].1]); from += 1u64 }
+            let print = like[from].0
+            while from < like.len() && like[from].0 == print { left.push(all[like[from].1]); from += 1u64 }
             if !full { if left.len() > 1u64 { out.push(left) }; continue }
             let paths: Vec<std.bytes.Bytes> = []
             for f in left { paths.push(file_path(t, f)) }
@@ -67,6 +79,13 @@ pub fn wasted(t: Tree, group: Vec<u64>) -> u64 {
     let sum: u64 = 0u64
     for i in 1..group.len() { sum += t.file_disk(group[i]) }
     sum
+}
+
+/// A number for file `f` as it is now. Once it changes, it has another one.
+pub fn print_name(t: Tree, f: u64) -> u64 {
+    let p = file_path(t, f)
+    p.push_str("\n${t.file_size(f)} ${t.file_mtime(f)}")
+    fnv(p.view_of())
 }
 
 /// A hash of the start, the middle and the end of file `f`, or `None` when it cannot be read or by now has another size or a second name.

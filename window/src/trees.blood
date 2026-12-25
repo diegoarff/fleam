@@ -57,10 +57,10 @@ fn State.loses(s: State, t: fleam.Tree, h: fleam.Hit) -> Option<str> {
     if first is .Some(d) && s.trees.told.get_view(d) is .Some(w) {
         if h == (fleam.Hit.Dir { dir: d }) { return .Some(w.verdict.clone()) }
         let name = shown(t.name(d))
-        return .Some(if held == 1u64 { "the git worktree $name is in it: ${w.verdict}" } else { "$held git worktrees in it need a look, such as $name: ${w.verdict}" })
+        return .Some(if held == 1u64 { "contains git worktree $name: ${w.verdict}" } else { "contains $held git worktrees (including $name): ${w.verdict}" })
     }
     if open == 0u64 { return .None }
-    .Some(if s.trees.asked.len() > 0u64 { "git is still looking for work in it" } else { "a git worktree may hold work that is nowhere else" })
+    .Some(if s.trees.asked.len() > 0u64 { "checking git status" } else { "git worktree may have uncommitted work" })
 }
 
 /// Whether git now works in `h`, or in a folder around it.
@@ -114,7 +114,7 @@ fn State.say_worktree(s: State, c: Look, t: fleam.Tree, d: u32, mut r: Row) {
     r.amount = bytes(t.frees(d))
     r.note_tail = false
     let .Some(w) = s.trees.told.get_view(d) else {
-        r.note = if s.trees.asked.contains(d) { "Asking git" } else { "Git worktree" }
+        r.note = if s.trees.asked.contains(d) { "Checking git…" } else { "Git worktree" }
         r.tone = .Plain
         return
     }
@@ -133,17 +133,17 @@ fn State.explain_worktree(s: State, d: u32) -> Told {
         return Told {
             badge: "Git worktree", tone: .Plain, command: "",
             says: if s.trees.asked.contains(d) {
-                "Asking git what would be lost with it."
+                "Checking git status…"
             } else {
-                "A second working copy of a project. Before it leaves, fleam asks git what would be lost with it."
+                "Linked git worktree. Git status is checked before removal."
             },
         }
     }
     let of = if w.repository == "" { "" } else { " of ${std.path.file_name(w.repository) ?? w.repository}" }
     let on = if w.branch == "" { "" } else { ", on branch ${shown(w.branch)}" }
-    let locked = if w.locked is .Some(why) && why != "" { " The lock says: $why." } else { "" }
+    let locked = if w.locked is .Some(why) && why != "" { " Lock reason: $why." } else { "" }
     Told {
-        badge: if w.fate.is_safe() { "No work lost" } else { "Look first" },
+        badge: if w.fate.is_safe() { "Safe to remove" } else { "Check first" },
         tone: if w.fate.is_safe() { .Good } else { .Care },
         says: "Git worktree$of$on. ${sentence(w.verdict)}.$locked",
         command: "",

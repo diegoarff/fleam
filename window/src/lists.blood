@@ -99,12 +99,18 @@ struct Stay { tab: Tab, found: bool, dir: u32, cursor: Option<Item>, pick: Optio
 
 /// The size of the list on the screen.
 @derive(Copy)
-struct Pane { room: f32, w: f32, under: f32 = 0.0 }
+struct Pane {
+    room: f32, w: f32
+    /// Where the list starts in the window, and how far down a menu of the card stands.
+    x: f32 = 0.0, y: f32 = 0.0, foot: f32 = 0.0
+}
 
 /// The height of a row, of one in the list of what can go, and of one in a table.
 const ROW: f32 = 42.0
 const TALL: f32 = 50.0
 const FLAT: f32 = 26.0
+/// The height of a row that has all its words in one line.
+const LINED: f32 = 34.0
 /// From this width on, the files are a table.
 const WIDE: f32 = 600.0
 
@@ -114,7 +120,7 @@ fn State.sortable(s: State) -> bool { s.stage is .Choose && !s.searching() && (s
 /// Whether each row is one line with columns.
 fn State.is_table(s: State) -> bool { s.sortable() && (s.tab is .Tree | .Types || (s.tab is .Files && s.rows.pane.w >= WIDE)) }
 
-fn State.tall(s: State) -> f32 { if s.is_table() { FLAT } else if s.tab is .Clean && s.stage is .Choose && !s.searching() { TALL } else { ROW } }
+fn State.tall(s: State) -> f32 { if s.is_table() { FLAT } else if s.is_flat() { LINED } else if s.tab is .Clean && s.stage is .Choose && !s.searching() { TALL } else { ROW } }
 
 /// How much of the first row is above the top of the list: the space over a heading, which the first one does not need.
 fn State.lead(s: State) -> f32 { if s.rows.lines.len() > 0u64 && s.rows.lines[0].item is .Head { .. } { std.num.max(s.tall() - 28.0, 0.0) } else { 0.0 } }
@@ -327,8 +333,9 @@ priv fn State.list_clean(mut s: State, t: fleam.Tree) {
             for i in 0..s.load.kinds.len() { if s.load.kinds[i].is_safe() && s.load.kinds[i].rule != SAFE { s.list_kind(i, 1u32) } }
         }
     }
-    let thrown = s.sum(t, .Trash).disk
-    if thrown > 0u64 { s.push(.More { list: .Trash }, 0u32) }
+    // An empty trash still takes a few bytes.
+    let thrown = s.sum(t, .Trash)
+    if thrown.count > 0u64 { s.push(.More { list: .Trash }, 0u32) }
     let back: Vec<(u64, u64)> = []
     let rest: Vec<(u64, Item)> = []
     for i in 0..s.load.kinds.len() {
@@ -343,7 +350,7 @@ priv fn State.list_clean(mut s: State, t: fleam.Tree) {
     s.sum_up(t)
     s.load.eased = 0u64
     for j in s.easy(t) { s.load.eased += t.frees(j.dir) }
-    if rest.len() + back.len() + thrown == 0u64 && !safe {
+    if rest.len() + back.len() + thrown.count == 0u64 && !safe {
         let files = fleam.large_files(t, s.dir, 200u64, 0u64, 0xFFFF_FFFFu32)
         if files.len() > 0u64 { s.push(.Head { group: .Largest }, 0u32) }
         for file in files { s.push(.At { what: .File { file } }, 0u32) }
@@ -354,7 +361,7 @@ priv fn State.list_clean(mut s: State, t: fleam.Tree) {
     for r in back { s.list_kind(r.1, 0u32) }
     rest.sort_by(|a: (u64, Item), b: (u64, Item)| -> std.Ordering { b.0.cmp(a.0) })
     if rest.len() == 0u64 { return }
-    s.load.yours = s.load.could.saturating_sub(s.load.back + thrown)
+    s.load.yours = s.load.could.saturating_sub(s.load.back + thrown.disk)
     if rest[0].0 > s.load.yours { s.load.yours = 0u64 }
     s.push(.Head { group: .Yours }, 0u32)
     for r in rest { if r.1 is .Kind { rule } && s.kind(rule) is .Some(i) { s.list_kind(i, 0u32) } else { s.push(r.1, 0u32) } }
@@ -436,7 +443,7 @@ priv fn State.list_types(mut s: State, t: fleam.Tree, was: Vec<fleam.Type>) {
     })
     if s.rows.back { rows.reverse() }
     s.rows.types = rows
-    s.rows.sorts = s.sorts_of(t)
+    s.rows.sorts = s.sorts_of(t, s.rows.types)
     for at in 0..s.rows.types.len() { s.push(.Type { at }, 0u32) }
     if s.rows.cursor is .Some(.Type { at }) {
         s.rows.cursor = .None
@@ -444,18 +451,18 @@ priv fn State.list_types(mut s: State, t: fleam.Tree, was: Vec<fleam.Type>) {
     }
 }
 
-/// What takes most of each of [[Rows.types]] in the folder shown.
-priv fn State.sorts_of(s: State, t: fleam.Tree) -> Vec<fleam.Sort> {
+/// What takes most of each of `types` in the folder shown.
+fn State.sorts_of(s: State, t: fleam.Tree, types: Vec<fleam.Type>) -> Vec<fleam.Sort> {
     let at: Map<str, u64> = Map.new()
-    for i in 0..s.rows.types.len() { at.insert(s.rows.types[i].ext.clone(), i) }
-    let sums: Vec<u64> = Vec.filled(s.rows.types.len() * fleam.SORTS, 0u64)
+    for i in 0..types.len() { at.insert(types[i].ext.clone(), i) }
+    let sums: Vec<u64> = Vec.filled(types.len() * fleam.SORTS, 0u64)
     let (from, to) = t.files_under(s.dir)
     for f in from..to {
         let i = at.get(fleam.ext_of(t.file_name(f))) ?? 0u64
         sums[i * fleam.SORTS + s.sort_of(t, .File { file: f }).index()] += t.file_disk(f)
     }
     let out: Vec<fleam.Sort> = []
-    for i in 0..s.rows.types.len() {
+    for i in 0..types.len() {
         let best: u64 = 0u64
         for k in 1..fleam.SORTS { if sums[i * fleam.SORTS + k] > sums[i * fleam.SORTS + best] { best = k } }
         out.push(fleam.Sort.at(best))

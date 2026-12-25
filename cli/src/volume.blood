@@ -20,6 +20,12 @@ pub shareable extern service DiskSys {
     fn last_error() -> u32 = "GetLastError";
     @target(os: "windows")
     fn by_handle(h: u64, class: u32, @ptr mut buf: [u8], len: u32) -> i32 = "GetFileInformationByHandleEx";
+    /// What the disk knows about what the `OBJECT_ATTRIBUTES` in `target` names, without opening it.
+    @target(os: "windows")
+    fn by_name(@ptr target: [u8], @ptr mut status: [u8], @ptr mut out: [u8], len: u32, class: u32) -> u32 = "NtQueryInformationByName";
+    /// Makes `out` a `UNICODE_STRING` that points to `name`, which ends with a NUL.
+    @target(os: "windows")
+    fn point(@ptr mut out: [u8], @ptr name: [u16]) = "RtlInitUnicodeString";
     @target(os: "windows")
     fn identity(h: u64, @ptr mut info: [u8]) -> i32 = "GetFileInformationByHandle";
     @target(os: "windows")
@@ -30,8 +36,6 @@ pub shareable extern service DiskSys {
     fn control(h: u64, code: u32, @ptr input: [u8], in_len: u32, @ptr mut out: [u8], out_len: u32, mut got: u32, overlapped: u64) -> i32 = "DeviceIoControl";
     @target(os: "windows")
     fn attributes(@ptr path: [u16]) -> u32 = "GetFileAttributesW";
-    @target(os: "windows")
-    fn allocated(@ptr path: [u16], mut high: u32) -> u32 = "GetCompressedFileSizeW";
     /// Starts a read where the `OVERLAPPED` in `place` says.
     @target(os: "windows")
     fn read(h: u64, @ptr mut buf: [u8], len: u32, mut got: u32, @ptr mut place: [u8]) -> i32 = "ReadFile";
@@ -69,6 +73,19 @@ pub shareable extern service DiskSys {
     fn value(root: u64, @ptr at: [u16], @ptr name: [u16], kinds: u32, kind: u64, @ptr mut data: [u8], mut len: u32) -> i32 = "RegGetValueW";
     @target(os: "windows")
     fn close_key(key: u64) -> i32 = "RegCloseKey";
+    @target(os: "windows")
+    fn open_in(mut h: u64, access: u32, @ptr what: [u8], @ptr mut status: [u8], share: u32, options: u32) -> u32 = "NtOpenFile";
+    @target(os: "windows")
+    fn set_about(h: u64, @ptr mut status: [u8], @ptr info: [u8], len: u32, class: u32) -> u32 = "NtSetInformationFile";
+    @target(os: "windows")
+    fn query_dir(
+        h: u64, ev: u64, apc: u64, ctx: u64, @ptr mut status: [u8], @ptr mut buf: [u8], len: u32, class: u32,
+        flags: u32, name: u64,
+    ) -> u32 = "NtQueryDirectoryFileEx";
+    @target(os: "windows")
+    fn query_info(h: u64, @ptr mut status: [u8], @ptr mut info: [u8], len: u32, class: u32) -> u32 = "NtQueryInformationFile";
+    @target(os: "windows")
+    fn nt_close(h: u64) -> u32 = "NtClose";
 }
 
 /// Bytes, as `df` counts them.

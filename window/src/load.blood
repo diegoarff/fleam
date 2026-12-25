@@ -14,10 +14,13 @@ pub struct Load {
     goal: u64 = 0u64
     /// Folders that cannot go now, and why.
     holds: Map<u32, str> = Map.new()
-    /// Whether [[Load.holds]] is about what leaves now, whether the disk was scanned for it, and whether the check that runs is for an earlier question.
+    /// Whether [[Load.holds]] is about what leaves now, when that was found out, and whether the disk was scanned for it.
     checked: bool = false
+    seen: u64 = 0u64
     fresh: bool = false
-    stale: bool = false
+    /// The number of the last question about it, and whether that still waits for its answer.
+    asks: u64 = 0u64
+    asked: bool = false
 
     /// What follows from the choices above: see [[State.tally]].
     kinds: Vec<Kind> = []
@@ -71,7 +74,7 @@ pub struct Leaving { hit: fleam.Hit, junk: Option<fleam.Junk>, group: Group }
 fn is_trash(j: fleam.Junk) -> bool { fleam.RULES[j.rule.to_u64()].kind == "trash" }
 
 /// The first of [[fleam.RULES]] with the kind of rule `i`.
-priv fn kind_no(i: u64) -> u64 {
+fn kind_no(i: u64) -> u64 {
     let k: u64 = 0u64
     while fleam.RULES[k].kind != fleam.RULES[i].kind { k += 1u64 }
     k
@@ -138,7 +141,7 @@ fn State.tally(mut s: State, t: fleam.Tree) {
 fn State.count(mut s: State, t: fleam.Tree) {
     s.load.going = Map.new()
     s.load.going_files = Map.new()
-    let marks: Vec<fleam.Hit> = s.toss.clone()
+    let marks: Vec<fleam.Hit> = s.work.leaving.clone()
     for m in s.load.marked { if m.on { marks.push(m.hit) } }
     for h in marks { match h { .Dir { dir } => s.load.going.insert(dir, true), .File { file } => s.load.going_files.insert(file, true) } }
     let kinds: Vec<Kind> = []
@@ -147,6 +150,7 @@ fn State.count(mut s: State, t: fleam.Tree) {
     let safe = Kind { rule: SAFE, rows: [], frees: 0u64, chosen: 0u64 }
     for j in s.known.junk {
         if is_trash(j) { s.load.trash.push(j); continue }
+        if s.is_leaving(t, .Dir { dir: j.dir }) { continue }
         let on = s.leaves(j)
         // A marked folder takes along what is in it.
         if on && !is_in(t, s.load.going, j.dir) { s.load.picks.push(j) }
@@ -174,7 +178,7 @@ fn State.count(mut s: State, t: fleam.Tree) {
     s.load.binned = []
     let (dirs, files): (Vec<u32>, Vec<u64>) = ([], [])
     for m in s.load.marked {
-        if !m.on || is_in(t, deleted, place(t, m.hit)) { continue }
+        if !m.on || is_in(t, deleted, place(t, m.hit)) || s.is_leaving(t, what_of(m.hit)) { continue }
         s.load.binned.push(m.hit)
         match m.hit { .Dir { dir } => dirs.push(dir), .File { file } => files.push(file) }
     }
@@ -234,11 +238,7 @@ fn State.reach(mut s: State, t: fleam.Tree, h: fleam.Hit) { if !s.goes(t, what_o
 
 /// Marks `h` for the trash, or takes the mark back.
 fn State.mark(mut s: State, t: fleam.Tree, h: fleam.Hit) {
-    for i in 0..s.toss.len() {
-        if !covers(t, s.toss[i], what_of(h)) { continue }
-        if i < s.flying { s.say("It is on its way to the ${bin_name()}. Ctrl+Z puts it back.", true) } else { s.recall(t, i) }
-        return
-    }
+    if s.is_leaving(t, what_of(h)) { s.say("Already being removed.", false); return }
     s.load.cleared = .None
     let rest: Vec<Mark> = []
     let had = false
@@ -247,11 +247,11 @@ fn State.mark(mut s: State, t: fleam.Tree, h: fleam.Hit) {
         if m.hit is .Dir { dir } && covers(t, m.hit, what_of(h)) { s.split(t, dir, h); return }
         if !covers(t, h, what_of(m.hit)) { rest.push(m) }
     }
-    if !had && s.goes(t, what_of(h)) { s.say("It goes with the folder it is in.", true); return }
+    if !had && s.goes(t, what_of(h)) { s.say("Included in selected parent folder.", true); return }
     if !had { rest.push(Mark { hit: h, on: true }) }
     s.load.marked = rest
     s.tally(t)
-    if !had && s.risk(t, h) is .Some(why) { s.say("${full_name(s, t, h)} is selected. Careful: $why.", true) }
+    if !had && s.risk(t, h) is .Some(why) { s.say("Selected ${full_name(s, t, h)}: $why.", true) }
 }
 
 /// Keeps `h`, which is in the marked folder `dir`, and marks what lies around it in there instead.
@@ -271,24 +271,14 @@ priv fn State.split(mut s: State, t: fleam.Tree, dir: u32, h: fleam.Hit) {
     }
     s.load.marked = marked
     s.tally(t)
-    s.say("${full_name(s, t, h)} stays${if small == 0u64 { "" } else { ", and so do ${many(small, "smaller item")} around it" }}.", false)
-}
-
-/// Keeps number `i` of what waits to go to the trash.
-fn State.recall(mut s: State, t: fleam.Tree, i: u64) {
-    let name = full_name(s, t, s.toss[i])
-    let rest: Vec<fleam.Hit> = []
-    for k in 0..s.toss.len() { if k != i { rest.push(s.toss[k]) } }
-    s.toss = rest
-    s.tally(t)
-    s.say("$name stays.", false)
+    s.say("Kept ${full_name(s, t, h)}${if small == 0u64 { "" } else { " and ${many(small, "smaller item")} beside it" }}.", false)
 }
 
 /// Asks which programs use what is about to be deleted.
 fn State.ask_use(mut s: State) {
     s.load.checked = false
     s.load.fresh = false
-    s.load.stale = s.busy is .Checking
+    s.want.push(.Check)
 }
 
 /// Lets every folder of a kind go, or keeps them all when they all go already.
@@ -309,7 +299,7 @@ priv fn ease(t: fleam.Tree, j: fleam.Junk) -> Option<u64> {
 fn State.easy(s: State, t: fleam.Tree) -> Vec<fleam.Junk> {
     let rows: Vec<fleam.Junk> = []
     for j in s.known.junk {
-        if ease(t, j) is .Some(_) && t.within(j.dir, s.dir) && (j.dir == 0u32 || !is_in(t, s.load.going, t.parent(j.dir))) { rows.push(j) }
+        if ease(t, j) is .Some(_) && !s.is_leaving(t, .Dir { dir: j.dir }) && t.within(j.dir, s.dir) && (j.dir == 0u32 || !is_in(t, s.load.going, t.parent(j.dir))) { rows.push(j) }
     }
     rows.sort_by(
         |a: fleam.Junk,
@@ -434,12 +424,12 @@ fn State.on_load(mut s: State, t: fleam.Tree, msg: Msg) {
             if s.about() is .Some(h) {
                 s.tick(t, h)
             } else if s.rows.focus && s.rows.cursor is .Some(.More { .. }) {
-                s.say("Enter lists them, and there you can select each.", false)
+                s.say("Press Enter to open list.", false)
             } else if s.rows_have_keys() {
                 // The first press shows what the next one is for.
                 s.on_list(t, .Move { by: 1i64, mark: false })
             } else {
-                s.say("Pick something first, with a click or with the arrows.", false)
+                s.say("Select an item first.", false)
             }
         },
         // To select many things in a row, nobody has to read about each.
@@ -462,32 +452,32 @@ fn State.on_load(mut s: State, t: fleam.Tree, msg: Msg) {
             s.load.marked = []
             s.load.goal = 0u64
             s.tally(t)
-            s.say("Nothing is selected now.", false)
+            s.say("Selection cleared.", false)
             s.word.offers = true
         },
         .Goal { bytes } => if s.meets(bytes) { s.on_tree(t, .Clear) } else { s.load.goal = bytes; s.plan(t) },
         .Extra => s.mark_copies(t),
         .All => if s.searching() || s.is_listed() { s.mark_all(t) } else if s.rows.twins { s.mark_copies(t) } else {
-            s.say("Ctrl A selects what a search or a filter lists. Without one, that would be everything.", false)
+            s.say("Ctrl+A only works in a search or filter.", false)
         },
         .KeepAll => s.keep_all(t),
         .Review => {
             if s.stage != Stage.Choose { return }
             if !s.any() && s.kind(SAFE) is .Some(_) { s.load.before = .Some(s.load.choice()); s.flip(t, SAFE) }
-            if !s.any() { s.load.before = .None; s.say("Nothing is selected. Pick something and press Space.", false); return }
+            if !s.any() { s.load.before = .None; s.say("Nothing selected.", false); return }
             s.note = Note {}
             // The review shows what a warning was about.
             s.say("", false)
             s.remember()
-            s.ask_use()
             s.review(t)
-            if s.busy is .No && !s.waits(t) { s.want.push(.Check) }
+            s.ask_use()
         },
         .Back => { s.end_review(); s.count(t); s.relist(t); let _ = s.resume(t) },
-        .Go => if s.stage is .Review && s.busy is .No && s.load.checked && !s.waits(t) && s.load.picks.len() + s.load.binned.len() > 0u64 {
+        .Go => if s.stage is .Review && s.load.checked && !s.waits(t) && s.load.picks.len() + s.load.binned.len() > 0u64 {
             s.note = Note {}
             s.want.push(.Go)
         },
+        .Stayed => if s.left.len() > 0u64 { s.stage = .Left; s.pick = .None; s.top(); s.relist(t) },
         .Toss | .Add => s.send_away(t, msg is .Add),
         .Restore { hit } => {
             let .Some(i) = s.thrown_of(t, hit) else { return }
@@ -514,9 +504,9 @@ priv fn State.mark_copies(mut s: State, t: fleam.Tree) {
     let more = s.load.marked.len() - n
     s.say(
         if more == 0u64 {
-            "The newer copies are selected already."
+            "Newer copies already selected."
         } else {
-            "${copies(more, "newer copy")} selected. The oldest ${if more == 1u64 { "copy" } else { "of each" }} stays."
+            "Selected ${copies(more, "newer copy")} (oldest kept)."
         },
         false,
     )
@@ -544,12 +534,12 @@ priv fn State.mark_all(mut s: State, t: fleam.Tree) {
     s.load.marked = marked
     s.load.cleared = .None
     s.tally(t)
-    if s.riskiest(t) is .Some(h) && s.risk(t, h) is .Some(why) { s.say("All of it is selected. Careful with ${full_name(s, t, h)}: $why.", true); return }
+    if s.riskiest(t) is .Some(h) && s.risk(t, h) is .Some(why) { s.say("All selected. Warning for ${full_name(s, t, h)}: $why.", true); return }
     s.say(
         if s.rows.lines.any(|l: Line| -> bool { hit_at(l.item) is .Some(hit) && s.goes(t, what_of(hit)) }) {
-            "All that may leave is selected. Review shows it once more."
+            "Selected all eligible items."
         } else {
-            "None of this can be selected here."
+            "No items here can be selected."
         },
         false,
     )
@@ -575,7 +565,7 @@ priv fn State.keep_all(mut s: State, t: fleam.Tree) {
     s.load.cleared = .None
     s.tally(t)
     let held = s.rows.lines.any(|l: Line| -> bool { hit_at(l.item) is .Some(hit) && s.goes(t, what_of(hit)) })
-    s.say(if held { "The rest is in a folder that is selected." } else { "Nothing in this list is selected now." }, held)
+    s.say(if held { "Remaining items are inside a selected folder." } else { "Selection cleared for this list." }, held)
 }
 
 /// Moves what the user picked to the trash, or shows it in the review when it `adds` to what is selected, or when that is worth a second look.
@@ -588,10 +578,10 @@ priv fn State.send_away(mut s: State, t: fleam.Tree, adds: bool) {
         return
     }
     let .Some(h) = s.about() else {
-        if adds { s.on_tree(t, .Review) } else { s.say("Pick something first, with a click or with the arrows.", false) }
+        if adds { s.on_tree(t, .Review) } else { s.say("Nothing selected.", false) }
         return
     }
-    if s.stays(t, h) is .Some(why) { s.say("${sentence(why)}.${if adds { " R reviews what is selected." } else { "" }}", true); return }
+    if s.stays(t, h) is .Some(why) { s.say("${sentence(why)}.${if adds { " Press R to review selection." } else { "" }}", true); return }
     if !s.goes(t, what_of(h)) && !s.can_go(t, h) { s.tick(t, h); return }
     // What may hurt is worth a second look.
     if adds || s.risk(t, h) is .Some(_) || s.is_asked(t, h) {
@@ -600,20 +590,8 @@ priv fn State.send_away(mut s: State, t: fleam.Tree, adds: bool) {
         s.on_tree(t, .Review)
         return
     }
-    let queue: Vec<fleam.Hit> = []
-    for i in 0..s.toss.len() {
-        if covers(t, s.toss[i], what_of(h)) { s.say("${full_name(s, t, h)} is on its way to the ${bin_name()}.", false); return }
-        // The folder takes along what is in it.
-        if i < s.flying || !covers(t, h, what_of(s.toss[i])) { queue.push(s.toss[i]) }
-    }
-    queue.push(h)
-    s.toss = queue
+    if s.is_leaving(t, what_of(h)) { s.say("${full_name(s, t, h)} is already moving to ${bin_name()}.", false); return }
     s.load.cleared = .None
     s.note = Note {}
-    s.tally(t)
-    if s.busy is .No {
-        s.want.push(.Toss)
-    } else {
-        s.say("${full_name(s, t, h)} goes to the ${bin_name()} as soon as fleam is done with the disk.", false)
-    }
+    s.want.push(.Toss { hits: [h] })
 }

@@ -49,7 +49,7 @@ priv struct Extra { dir: u32, files: u32, newest: u32, flags: u16, own: u64 }
 
 /// One directory still to visit: its path in the owner's `paths`, its row in the last scan, and which of the [[Plan.places]] the directory around it is in.
 @derive(Copy)
-priv struct Job { parent: u32, at: u32, len: u32, name_len: u32, prior: u32, place: u32 }
+priv struct Job { parent: u32, at: u32, len: u32, name_len: u32, prior: u32, place: u32, wide_at: u32, wide_len: u32 }
 
 /// Work sent to an idle worker: directories to walk, or one chunk of a huge directory to measure.
 priv struct Batch { jobs: Vec<Job>, paths: std.bytes.Bytes, list: std.bytes.Bytes, dir: u32 }
@@ -75,6 +75,7 @@ priv struct Worker {
     stx: std.os.StatxBuf
     /// The last path given to Windows.
     wide: Vec<u16>
+    nt: WalkNt
 }
 
 /// What a running scan has found so far, for whoever waits for it, and a way to call it off.
@@ -83,6 +84,7 @@ pub struct Meter {
     /// The number of the scan, and where it was found, for a [[Sketch]]. That is told only when `drawn` says that somebody listens, and
     /// not by a scan that starts from an earlier one, nor by one of the file table of Windows, which learns the paths at its end.
     run: std.sync.Atomic<u64>, heard: std.sync.Channel<Heard>, drawn: bool
+    trail: Mutex<Trail>
 }
 
 /// What a scan that was called off fails with; no system uses it.
@@ -92,10 +94,11 @@ pub fn Meter.new(drawn: bool) -> Meter {
     Meter {
         entries: std.sync.Atomic.new<u64>(0u64), bytes: std.sync.Atomic.new<u64>(0u64), stop: std.sync.Atomic.new<bool>(false),
         run: std.sync.Atomic.new<u64>(0u64), heard: std.sync.Channel.new<Heard>(0u64), drawn,
+        trail: Mutex.new<Trail>(Trail.new()),
     }
 }
 
-pub fn Meter.release(move m: Meter) { let Meter { heard, .. } = move m; std.sync.Channel.release(move heard) }
+pub fn Meter.release(move m: Meter) { let Meter { heard, trail, .. } = move m; std.sync.Channel.release(move heard); let _ = Mutex.into_inner(move trail); () }
 
 /// Gets ready for the next scan.
 pub fn Meter.clear(m: Meter) { m.entries.store(0u64, .Relaxed); m.bytes.store(0u64, .Relaxed); m.stop.store(false, .Relaxed); let _ = m.run.fetch_add(1u64, .Relaxed); () }
@@ -113,7 +116,6 @@ fn Meter.add(m: Meter, mut f: Found) {
 pub struct Was { used: u64, in_use: u64, disk: u64, stays: bool }
 
 /// What a scan covers and what it may reuse.
-@derive(Copy)
 pub struct Plan {
     root: [u8], root_fd: i32, dev: u64, now: u64, workers: u64, journal: Journal
     /// Whether the root is the top of its filesystem or one of the [[drives]], and not a folder that is mounted there.
@@ -239,7 +241,7 @@ priv fn push_child(mut w: Worker, prefix: Job, name: [u8], parent: u32, was: Pri
     w.paths.push_bytes(name)
     let len = w.paths.len() - at
     w.paths.push_byte(0u8)
-    w.stack.push(Job { parent, at: at.to_u32(), len: len.to_u32(), name_len: name.len.to_u32(), prior: was.find(name), place: prefix.place })
+    w.stack.push(Job { parent, at: at.to_u32(), len: len.to_u32(), name_len: name.len.to_u32(), prior: was.find(name), place: prefix.place, wide_at: 0u32, wide_len: 0u32 })
 }
 
 /// The subdirectories a directory had in the last scan, ready to be looked up by name.
@@ -295,6 +297,7 @@ priv fn visit(
     // What does not answer, as a network drive without its network, must not even be opened.
     for m in plan.away {
         if !w.paths.view_range(at, at + len).eq(m) { continue }
+        if job.wide_len > 0u32 { w.nt.wide_names.truncate(job.wide_at.to_u64()) }
         w.out.skips.push_str(m)
         w.out.skips.push_byte(0u8)
         return
@@ -306,6 +309,8 @@ priv fn visit(
         files: 0u32, newest: 0u32, mtime: 0u64, ctime: 0u64, own: 0u64, ino: 0u64,
     }
 
+    // What a deletion took out of such a folder left no trace in the one around it.
+    if plan.touched is .Some(_) && prior is .Some(t) && job.prior != NO_DIR && t.name(job.prior).ends_with(DOOMED) { job.prior = NO_DIR }
     if prior is .Some(t) && job.prior != NO_DIR {
         let same = (t.flags(job.prior) & HIDDEN) != 0u16 || if plan.touched is .Some(rows) { !has<u32>(rows, job.prior) } else if (t.flags(job.prior) & (HOT | UNREADABLE)) != 0u16 { false } else {
             let ok = try { root.statx_in(w.paths, at, len, STAT_FLAGS, STAT_FIELDS, mut w.stx)?; true } catch { std.os.Errno { .. } => false }
@@ -314,7 +319,12 @@ priv fn visit(
                 && ns(w.stx.mtime_sec, w.stx.mtime_nsec) == t.mtime(job.prior) && ns(w.stx.ctime_sec, w.stx.ctime_nsec) == t.ctime(job.prior)
                 && has_same_files(mut w, root, t, job)
         }
-        if same { carry(mut w, plan, t, job, me, rec, 0u16); return }
+        if same {
+            if job.wide_len > 0u32 { w.nt.wide_names.truncate(job.wide_at.to_u64()) }
+            let all = plan.touched is .Some(rows) && plan.away.len == 0u64 && t.skips().len == 0u64 && !any_in(rows, job.prior, t.end(job.prior))
+            if all { carry_all(mut w, plan, t, job.prior, me, rec) } else { carry(mut w, plan, t, job, me, rec, 0u16) }
+            return
+        }
     }
 
     if std.os.target() is .Windows { list_windows(mut w, plan, job, me, rec, prior); return }
@@ -440,7 +450,13 @@ priv fn list_dir(
             let chunk = std.bytes.Bytes.new()
             chunk.push_bytes(list.view_range(0u64, filled))
             let _ = busy.fetch_add(1u64, .AcqRel)
-            let _ = ch.send(Batch { jobs: [Job { at: 0u32, ..job }], paths, list: chunk, dir: me })
+            match ch.try_send(Batch { jobs: [Job { at: 0u32, ..job }], paths, list: chunk, dir: me }) {
+                .Ok(_) => {},
+                .Err(_) => {
+                    let _ = busy.fetch_sub(1u64, .AcqRel)
+                    measure(mut w, plan, dir, list, filled, me, job, was, mut sum)
+                },
+            }
         } else {
             measure(mut w, plan, dir, list, filled, me, job, was, mut sum)
         }
@@ -455,9 +471,14 @@ priv fn list_dir(
     w.out.dirs[slot] = rec
 }
 
-/// Keeps what the last scan knew about a directory, adding `flags`, and queues its subdirectories.
-priv fn carry(mut w: Worker, plan: Plan, t: Tree, job: Job, me: u32, rec: DirRec, flags: u16) {
-    let d = job.prior
+/// Whether the sorted `rows` have one in `[from, to)`.
+priv fn any_in(rows: [u32], from: u32, to: u32) -> bool {
+    let i = rows.partition_point(|r: u32| -> bool { r < from })
+    i < rows.len && rows[i] < to
+}
+
+/// Keeps what the last scan knew about the directory `d` as `me`, adding `flags`.
+priv fn keep_row(mut w: Worker, plan: Plan, t: Tree, d: u32, me: u32, rec: DirRec, flags: u16) {
     let kept = flags | t.flags(d)
     if (kept & UNREADABLE) != 0u16 { w.out.errors += 1u64 }
     w.out.dirs.push(DirRec { files: t.direct(d), newest: t.newest_direct(d), mtime: t.mtime(d), ctime: t.ctime(d), own: t.own(d), ino: t.ino(d), flags: kept, ..rec })
@@ -475,6 +496,22 @@ priv fn carry(mut w: Worker, plan: Plan, t: Tree, job: Job, me: u32, rec: DirRec
         let i = t.link(x)
         w.out.links.push(LinkRec { ino: t.inode_ino(i), dir: me, sectors: t.inode_sectors(i) | REUSED, nlink: t.inode_nlink(i), outside: plan.outside[i.to_u64()] })
     }
+}
+
+/// Keeps what the last scan knew about `d` and all below it.
+priv fn carry_all(mut w: Worker, plan: Plan, t: Tree, d: u32, me: u32, rec: DirRec) {
+    keep_row(mut w, plan, t, d, me, rec, 0u16)
+    for r in d + 1u32..t.end(d) {
+        let (name_at, name) = (w.out.names.len().to_u32(), t.name(r))
+        w.out.names.push_bytes(name)
+        keep_row(mut w, plan, t, r, me + (r - d), DirRec { parent: me + (t.parent(r) - d), name_at, name_len: name.len.to_u16(), ..rec }, 0u16)
+    }
+}
+
+/// Keeps what the last scan knew about a directory, adding `flags`, and queues its subdirectories.
+priv fn carry(mut w: Worker, plan: Plan, t: Tree, job: Job, me: u32, rec: DirRec, flags: u16) {
+    let d = job.prior
+    keep_row(mut w, plan, t, d, me, rec, flags)
     let end = t.end(d)
     let unknown = Prior.of(.None, NO_DIR)
     let c = d + 1u32
@@ -528,12 +565,14 @@ priv fn donate(mut w: Worker, ch: std.sync.Channel<Batch>, busy: std.sync.Atomic
     let paths = std.bytes.Bytes.new()
     for i in w.base..w.base + give {
         let j = w.stack[i]
-        jobs.push(Job { at: paths.len().to_u32(), ..j })
+        jobs.push(Job { at: paths.len().to_u32(), wide_at: 0u32, wide_len: 0u32, ..j })
         paths.push_bytes(w.paths.view_range(j.at.to_u64(), j.at.to_u64() + j.len.to_u64() + 1u64))
     }
-    w.base += give
     let _ = busy.fetch_add(1u64, .AcqRel)
-    let _ = ch.send(Batch { jobs, paths, list: std.bytes.Bytes.new(), dir: NO_DIR })
+    match ch.try_send(Batch { jobs, paths, list: std.bytes.Bytes.new(), dir: NO_DIR }) {
+        .Ok(_) => { w.base += give },
+        .Err(_) => { let _ = busy.fetch_sub(1u64, .AcqRel) },
+    }
 }
 
 /// Brings what the worker found to the `pool` once it has `least` rows. On Windows it keeps them, for [[charge_single]] has to see all of them first.
@@ -551,7 +590,7 @@ priv fn work(
     let draws = meter.drawn && prior is .None
     let traces: Vec<Trace> = []
     let w = Worker {
-        id: k.to_u32(), given: 0u32, out: Found.new(), stack: [], base: 0u64, paths: std.bytes.Bytes.new(), list: std.bytes.Bytes.new(), stx: std.os.zero_statx(), wide: [],
+        id: k.to_u32(), given: 0u32, out: Found.new(), stack: [], base: 0u64, paths: std.bytes.Bytes.new(), list: std.bytes.Bytes.new(), stx: std.os.zero_statx(), wide: [], nt: WalkNt.new(),
     }
     loop {
         let _ = idle.fetch_add(1u32, .AcqRel)
@@ -560,6 +599,7 @@ priv fn work(
         let .Some(batch) = move got else { break }
         w.stack.clear()
         w.base = 0u64
+        w.nt.reset()
         if batch.dir == NO_DIR {
             let Batch { jobs, paths, .. } = move batch
             w.stack = jobs
@@ -577,8 +617,12 @@ priv fn work(
             let job = w.stack[last]
             w.stack.truncate(last)
             w.paths.truncate(job.at.to_u64() + job.len.to_u64() + 1u64)
+            w.nt.unwind(job.parent)
             // Without visits the queue is soon empty, and every worker leaves the way it always does.
-            if meter.stop.load(.Relaxed) { continue }
+            if meter.stop.load(.Relaxed) {
+                if job.wide_len > 0u32 { w.nt.wide_names.truncate(job.wide_at.to_u64()) }
+                continue
+            }
             let (files, disk) = (w.out.entries, w.out.bytes)
             visit(mut w, plan, root, job, prior, ch, busy, idle)
             hand_over(mut w, pool, KEPT)
@@ -592,8 +636,10 @@ priv fn work(
                 }
             }
         }
+        w.nt.reset()
         if busy.fetch_sub(1u64, .AcqRel) == 1u64 { ch.close(); break }
     }
+    w.nt.reset()
     let _ = std.os.DirFd.into_raw(move root)
     hand_over(mut w, pool, 0u64)
     let Worker { out, .. } = move w
@@ -602,28 +648,29 @@ priv fn work(
 
 /// Measures the filesystem under `path`, and answers its tree image. With `prior`, directories
 /// that did not change since that image keep their numbers. Windows learns which those are from the
-/// drive's change journal, and measures everything when the journal does not reach back that far.
+/// drive's change journal or from [[Meter.follow]]. When neither reaches back that far, it asks NTFS
+/// about each directory, and measures any other drive again.
 pub fn scan(path: [u8], workers: u64, now: u64, prior: Option<Tree>, prior_dir: u32, meter: Meter) -> std.bytes.Bytes
     needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, DiskSys } fails { std.os.Errno }
 {
-    let .Some(t) = prior else { return walk(path, workers, now, .None, NO_DIR, .None, [], now, false, meter)? }
+    let .Some(t) = prior else { return walk(path, workers, now, .None, NO_DIR, .None, [], journal(path, 0u64), now, false, meter)? }
     if std.os.target() is .Windows {
         // Another folder can have taken the path since.
         let other = if identity(path) is .Ok(at) { at.1 != t.ino(prior_dir) } else { false }
-        let news: Option<Changes> = if other { .None } else { changes(path, t.journal()) }
-        let .Some(since) = news else { return walk(path, workers, now, .None, NO_DIR, .None, [], now, false, meter)? }
-        let rows: Vec<u32> = []
+        let news: Option<(Journal, Changes)> = if other { .None } else { changes(path, t, prior_dir, workers, meter) }
+        let .Some((at, since)) = news else { return walk(path, workers, now, .None, NO_DIR, .None, [], journal(path, 0u64), now, false, meter)? }
+        let rows = since.rows.clone()
         // The journal mentions a file that a program holds open once, however much it grows after that.
         for d in prior_dir..t.end(prior_dir) { if (t.flags(d) & HOT) != 0u16 || has<u64>(since.dirs.view_of(), t.ino(d)) { rows.push(d) } }
         // A new name for a large file leaves no trace in the folder of its first one.
         if since.relinked.len() > 0u64 {
             let (from, to) = t.files_under(prior_dir)
             for f in from..to { if has<u64>(since.relinked.view_of(), t.file_ino(f)) { rows.push(t.file_dir(f)) } }
-            rows.sort_unstable()
         }
-        return walk(path, workers, now, prior, prior_dir, .Some(rows.view_of()), since.relinked.view_of(), t.measured(), false, meter)?
+        rows.sort_unstable()
+        return walk(path, workers, now, prior, prior_dir, .Some(rows.view_of()), since.relinked.view_of(), at, t.measured(), false, meter)?
     }
-    walk(path, workers, now, prior, prior_dir, .None, [], t.measured(), false, meter)?
+    walk(path, workers, now, prior, prior_dir, .None, [], t.journal(), t.measured(), false, meter)?
 }
 
 /// The image of `t` after something under the directories `touched` was deleted: those are listed
@@ -633,7 +680,7 @@ pub fn patch(t: Tree, workers: u64, touched: Vec<u32>) -> std.bytes.Bytes
 {
     let meter = Meter.new(false)
     defer Meter.release(move meter)
-    walk(t.root(), workers, t.scanned(), .Some(t), 0u32, .Some(touched.view_of()), [], t.measured(), true, meter)?
+    walk(t.root(), workers, t.scanned(), .Some(t), 0u32, .Some(touched.view_of()), [], t.journal(), t.measured(), true, meter)?
 }
 
 /// Measures every file under `path`, for somebody who only waits for the end.
@@ -674,7 +721,7 @@ priv fn away_in(path: str, places: Vec<(str, u64)>, mounted: Vec<Mount>) -> Vec<
 }
 
 priv fn walk(
-    path: [u8], workers: u64, now: u64, prior: Option<Tree>, prior_dir: u32, touched: Option<[u32]>, relinked: [u64], measured: u64, patched: bool, meter: Meter,
+    path: [u8], workers: u64, now: u64, prior: Option<Tree>, prior_dir: u32, touched: Option<[u32]>, relinked: [u64], at: Journal, measured: u64, patched: bool, meter: Meter,
 ) -> std.bytes.Bytes
     needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, DiskSys } fails { std.os.Errno }
 {
@@ -697,26 +744,19 @@ priv fn walk(
     let plan = Plan {
         root: path, root_fd: root.raw_fd(), dev, now, workers, whole, places: places.view_of(), away: away.view_of(), touched, relinked, outside: outside.view_of(),
         used: volume.used, was: if prior is .Some(t) { .Some(Was { used: t.used(), in_use: t.in_use(), disk: t.disk(prior_dir), stays: patched }) } else { .None },
-        // A tree that is only patched still has to catch up from where it was.
-        journal: if patched && prior is .Some(t) {
-            t.journal()
-        } else if std.os.target() is .Windows {
-            journal(path, 0u64)
-        } else {
-            Journal { id: 0u64, next: 0u64 }
-        },
+        journal: at,
     }
-    let ch: std.sync.Channel<Batch> = std.sync.Channel.unbounded<Batch>()
+    let ch: std.sync.Channel<Batch> = std.sync.Channel.new<Batch>(1024u64)
     let busy = std.sync.Atomic.new<u64>(1u64)
     let idle = std.sync.Atomic.new<u32>(0u32)
     let first = std.bytes.Bytes.new()
     first.push_bytes(b".\0")
     let _ = ch.send(Batch {
-        jobs: [Job { parent: NO_DIR, at: 0u32, len: 1u32, name_len: 0u32, prior: if prior is .Some(_) { prior_dir } else { NO_DIR }, place: 0u32 }],
+        jobs: [Job { parent: NO_DIR, at: 0u32, len: 1u32, name_len: 0u32, prior: if prior is .Some(_) { prior_dir } else { NO_DIR }, place: 0u32, wide_at: 0u32, wide_len: 0u32 }],
         paths: first, list: std.bytes.Bytes.new(), dir: NO_DIR,
     })
     let pool = Pool.new()
-    let found = std.tasks.run_workers<Found>(workers) { k => work(k, plan, pool, meter, prior, ch, busy, idle) }
+    let found = std.tasks.run_workers<Found>(crew(path, workers)) { k => work(k, plan, pool, meter, prior, ch, busy, idle) }
     std.sync.Channel.release(move ch)
     if meter.stop.load(.Relaxed) { let _ = Pool.open(move pool); fail std.os.Errno { code: STOPPED } }
     if std.os.target() is .Windows { charge_single(mut found) }

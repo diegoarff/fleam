@@ -35,15 +35,15 @@ pub struct Rule {
     back: str
 }
 
-const WEB: str = "the project's next build or dev server"
-const INSTALL: str = "the project's package install (npm/pnpm/yarn/bun install)"
-const REFETCH: str = "the next install of packages"
-const RELINK: str = "an install in each project, and of each tool, that runs from it"
-const NPX: str = "the next `npx` of each tool, but not the data that a tool kept there"
-const FUZZ: str = "`go build`, and fuzzing for as long again; `go clean -cache` leaves what fuzzing found"
-const GAME: str = "the next start of each game"
-const HISTORY: str = "the next start of the app, but not the Local History of JetBrains IDEs and Android Studio"
-const RERUN: str = "the next run of the tool"
+const WEB: str = "next build or dev server"
+const INSTALL: str = "package install (npm/pnpm/yarn/bun)"
+const REFETCH: str = "next package install"
+const RELINK: str = "reinstalling dependent projects and tools"
+const NPX: str = "next `npx` run, but not tool data stored there"
+const FUZZ: str = "`go build` and re-fuzzing (`go clean -cache` keeps fuzz corpus)"
+const GAME: str = "next game launch"
+const HISTORY: str = "next app launch, but not JetBrains or Android Studio Local History"
+const RERUN: str = "next tool run"
 const PLAYWRIGHT: str = "`npx playwright install`"
 
 pub const RULES: [Rule; 128] = [
@@ -100,7 +100,7 @@ pub const RULES: [Rule; 128] = [
         name: "Library",
         place: .Holds { file: "ArtifactDB" },
         safe: false,
-        back: "the next start of the Unity editor, which imports every asset again",
+        back: "next Unity launch (reimports all assets)",
     },
 
     Rule { kind: "package-cache", name: ".npm/_cacache", place: .Home, safe: true, back: REFETCH },
@@ -144,22 +144,22 @@ pub const RULES: [Rule; 128] = [
         name: ".cache/pre-commit",
         place: .Home,
         safe: false,
-        back: "the next `pre-commit run`, but not the changes that a stopped one put aside",
+        back: "next `pre-commit run`, but not stashed changes from an interrupted run",
     },
     // The history has versions of the user's files that are nowhere else.
     Rule { kind: "app-cache", name: ".cache/JetBrains", place: .Home, safe: false, back: HISTORY },
     Rule { kind: "app-cache", name: ".cache/Google", place: .Home, safe: false, back: HISTORY },
     // A mount writes to this first, and uploads later.
-    Rule { kind: "app-cache", name: ".cache/rclone", place: .Home, safe: false, back: "the next `rclone mount`, but not files that were never uploaded" },
+    Rule { kind: "app-cache", name: ".cache/rclone", place: .Home, safe: false, back: "next `rclone mount`, but not unuploaded files" },
     Rule { kind: "test-browser", name: ".cache/ms-playwright", place: .Each, safe: false, back: PLAYWRIGHT },
     Rule { kind: "test-browser", name: ".cache/puppeteer", place: .Home, safe: false, back: "`npx puppeteer browsers install`" },
     Rule { kind: "test-browser", name: ".cache/Cypress", place: .Home, safe: false, back: "`npx cypress install`" },
     // Beside these, Hugging Face keeps the token of a login.
-    Rule { kind: "model-cache", name: ".cache/huggingface/hub", place: .Home, safe: false, back: "a download that can take hours" },
-    Rule { kind: "model-cache", name: ".cache/huggingface/datasets", place: .Home, safe: false, back: "a download that can take hours" },
-    Rule { kind: "model-cache", name: ".cache/huggingface/xet", place: .Home, safe: false, back: "a download that can take hours" },
-    Rule { kind: "model-cache", name: ".cache/torch", place: .Home, safe: false, back: "a download that can take hours" },
-    Rule { kind: "model-cache", name: ".ollama/models", place: .Home, safe: false, back: "`ollama pull` (but not models that were made only on this machine)" },
+    Rule { kind: "model-cache", name: ".cache/huggingface/hub", place: .Home, safe: false, back: "redownloading (may take hours)" },
+    Rule { kind: "model-cache", name: ".cache/huggingface/datasets", place: .Home, safe: false, back: "redownloading (may take hours)" },
+    Rule { kind: "model-cache", name: ".cache/huggingface/xet", place: .Home, safe: false, back: "redownloading (may take hours)" },
+    Rule { kind: "model-cache", name: ".cache/torch", place: .Home, safe: false, back: "redownloading (may take hours)" },
+    Rule { kind: "model-cache", name: ".ollama/models", place: .Home, safe: false, back: "`ollama pull` (except locally created models)" },
     // Projects and installed tools have links into these, and stop working without them.
     Rule { kind: "shared-packages", name: ".local/share/pnpm/store", place: .Home, safe: false, back: RELINK },
     Rule { kind: "shared-packages", name: "AppData/Local/pnpm/store", place: .Home, safe: false, back: RELINK },
@@ -169,10 +169,10 @@ pub const RULES: [Rule; 128] = [
     // Some tools that `npx` runs keep their data beside their program, such as the memory of an agent.
     Rule { kind: "shared-packages", name: ".npm/_npx", place: .Home, safe: false, back: NPX },
     Rule { kind: "shared-packages", name: "AppData/Local/npm-cache/_npx", place: .Home, safe: false, back: NPX },
-    Rule { kind: "maven-repository", name: ".m2/repository", place: .Home, safe: false, back: "Maven (but not what was installed only on this machine)" },
-    Rule { kind: "trash", name: ".local/share/Trash", place: .Home, safe: false, back: "nothing: these are files somebody deleted" },
-    Rule { kind: "trash", name: ".Trash", place: .Home, safe: false, back: "nothing: these are files somebody deleted" },
-    Rule { kind: "trash", name: "", place: .Top, safe: false, back: "nothing: these are files somebody deleted" },
+    Rule { kind: "maven-repository", name: ".m2/repository", place: .Home, safe: false, back: "Maven (except locally installed artifacts)" },
+    Rule { kind: "trash", name: ".local/share/Trash", place: .Home, safe: false, back: "nothing (deleted files)" },
+    Rule { kind: "trash", name: ".Trash", place: .Home, safe: false, back: "nothing (deleted files)" },
+    Rule { kind: "trash", name: "", place: .Top, safe: false, back: "nothing (deleted files)" },
 
     Rule { kind: "package-cache", name: "AppData/Local/npm-cache/_cacache", place: .Home, safe: true, back: REFETCH },
     Rule { kind: "package-cache", name: "AppData/Local/pnpm-cache", place: .Home, safe: true, back: REFETCH },
@@ -206,10 +206,10 @@ pub const RULES: [Rule; 128] = [
     Rule { kind: "shader-cache", name: "AppData/LocalLow/NVIDIA/PerDriverVersion/DXCache", place: .Home, safe: true, back: GAME },
     Rule { kind: "test-browser", name: "AppData/Local/Cypress/Cache", place: .Home, safe: false, back: "`npx cypress install`" },
     Rule { kind: "test-browser", name: "AppData/Local/ms-playwright", place: .Each, safe: false, back: PLAYWRIGHT },
-    Rule { kind: "temporary", name: "AppData/Local/Temp", place: .Each, safe: false, back: "nothing: programs leave working files here" },
-    Rule { kind: "trash", name: "$$Recycle.Bin", place: .Anywhere, safe: false, back: "nothing: these are files somebody deleted" },
+    Rule { kind: "temporary", name: "AppData/Local/Temp", place: .Each, safe: false, back: "nothing (temporary working files)" },
+    Rule { kind: "trash", name: "$$Recycle.Bin", place: .Anywhere, safe: false, back: "nothing (deleted files)" },
 
-    Rule { kind: "leftover", name: DOOMED, place: .Ending, safe: true, back: "nothing: fleam was deleting this when it was stopped" },
-    Rule { kind: "tagged-cache", name: "", place: .Tagged, safe: false, back: "the tool that marked it as a cache, unless somebody marked it by hand" },
-    Rule { kind: "app-cache", name: ".cache", place: .Each, safe: false, back: "the next run of the app, unless it keeps data of its own there" },
+    Rule { kind: "leftover", name: DOOMED, place: .Ending, safe: true, back: "nothing (leftover from interrupted delete)" },
+    Rule { kind: "tagged-cache", name: "", place: .Tagged, safe: false, back: "the app that created it (unless marked manually)" },
+    Rule { kind: "app-cache", name: ".cache", place: .Each, safe: false, back: "next app run (unless it stores app data here)" },
 ]

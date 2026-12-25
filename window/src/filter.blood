@@ -40,7 +40,7 @@ struct Filter {
 struct Shares { kinds: Vec<u64> = [], ages: Vec<u64> = [] }
 
 /// The names of [[AGES]] where there is little room.
-const SHORT_AGES: [str; 5] = ["Lately", "6 months", "1 year", "2 years", "3 years"]
+const SHORT_AGES: [str; 5] = ["Recent", "6 months", "1 year", "2 years", "3+ years"]
 
 /// Whether the map leaves out what does not fit.
 fn Filter.narrows(f: Filter) -> bool { f.only && f.by.len() > 0u64 }
@@ -119,6 +119,7 @@ fn State.sift(mut s: State, t: fleam.Tree) {
         s.here_at = at
         s.here = if s.dir == 0u32 { Shares { kinds: s.known.all.kinds.clone(), ages: s.known.all.ages.clone() } } else { shares(t, all, s.dir) }
     }
+    s.sort_types(t)
     let by = s.filters()
     if by.len() == 0u64 && s.search.text == "" && s.stage is .Choose { s.filter.only = false }
     if by == s.filter.by && (by.len() == 0u64 || (s.filter.no == s.no && s.filter.units == s.units_rev)) { return }
@@ -135,7 +136,7 @@ fn State.sift(mut s: State, t: fleam.Tree) {
     s.filter.add_up(t)
     if s.filter.by.len() > 1u64 && s.filter.legend is .Some(_) && s.filter.count[s.dir.to_u64()] == 0u32 {
         s.pick_out(t, .None)
-        s.say("None of these fit your pick above the map. All show.", false)
+        s.say("No items match the selected filter. Filter cleared.", false)
         s.sift(t)
         return
     }

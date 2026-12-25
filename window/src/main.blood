@@ -3,33 +3,35 @@ namespace fleamwindow
 
 @derive(cli.Command)
 struct Args {
-    @cli.Command(value_name: "THEME", help: "Start with the light, dark or blood theme (default: as it was left)")
+    @cli.Command(value_name: "THEME", help: "Theme: light, dark, or blood (default: last used)")
     priv theme: Option<str>,
-    @cli.Command(value_name: "TAB", help: "Start on clean, review, tree, files, types, apps, growth, worktrees or trash (default: clean)")
+    @cli.Command(value_name: "TAB", help: "Initial tab: clean, review, tree, files, types, apps, growth, worktrees, or trash")
     priv show: Option<str>,
-    @cli.Command(value_name: "LENS", default: "kind", help: "Color the map by kind, age or growth")
+    @cli.Command(value_name: "LENS", default: "kind", help: "Map coloring: kind, age, or growth")
     priv lens: str,
-    @cli.Command(help: "Start with the map in layers")
+    @cli.Command(help: "Start in layered map view")
     priv layers: bool,
-    @cli.Command(value_name: "TEXT", help: "Start with a search for this text")
+    @cli.Command(help: "Start with the map below the list")
+    priv below: bool,
+    @cli.Command(value_name: "TEXT", help: "Initial search query")
     priv find: Option<str>,
-    @cli.Command(value_name: "PATH", help: "Start with this file or folder picked")
+    @cli.Command(value_name: "PATH", help: "Initial selected file or folder")
     priv pick: Option<str>,
     @cli.Command(default: "1180", value_name: "POINTS", help: "Window width")
     priv width: u64,
     @cli.Command(default: "760", value_name: "POINTS", help: "Window height")
     priv height: u64,
-    @cli.Command(value_name: "PNG", help: "Draw without a screen and save the picture")
+    @cli.Command(value_name: "PNG", help: "Render headlessly to a PNG file")
     priv headless_render: Option<str>,
-    @cli.Command(value_name: "N", help: "Close after this many frames")
+    @cli.Command(value_name: "N", help: "Exit after N frames")
     priv frames: Option<u64>,
-    @cli.Command(positional: true, value_name: "PATH", help: "Directory to show (default: the home directory, or its drive on Windows)")
+    @cli.Command(positional: true, value_name: "PATH", help: "Directory to open (default: home folder, or its drive on Windows)")
     priv path: Option<cli.RawOperand>,
 }
 
-/// How the window was left, for the next time. The panel is 0 wide when nobody changed it.
+/// How the window was left, for the next time. The panel is 0 wide, and the list above the map 0 high, when nobody changed it.
 @derive(std.Json, Eq)
-priv struct Left { theme: str, wide: u64, table: bool, zoom: u64 = 1000u64 }
+priv struct Left { theme: str, wide: u64, table: bool, zoom: u64 = 1000u64, below: bool = false, high: u64 = 0u64 }
 
 priv const TABS: [(str, Tab); 9] = [
     ("clean", .Clean), ("review", .Clean), ("tree", .Tree), ("files", .Files), ("types", .Types), ("apps", .Apps), ("growth", .Growth),
@@ -37,56 +39,55 @@ priv const TABS: [(str, Tab); 9] = [
 ]
 
 /// Applies what the workers found, and hands back the tree to show from now on.
-fn hear(mut s: State, meter: fleam.Meter, move got: Option<fleam.Answer>, move item: News) -> Option<fleam.Answer> {
-    let late = if item is .Tree { visit, .. } {
-        visit != s.visit
-    } else if item is .Copies { visit, .. } {
-        visit != s.visit
+fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>, move item: News) -> Option<fleam.Answer> {
+    if item is .Measured { .. } { s.measuring -= 1u64 }
+    let late = if item is .Tree { visit, look, .. } {
+        visit != s.visit || (look != s.looks && got is .Some(_))
     } else if item is .Compared { visit, .. } {
         visit != s.visit
     } else if item is .Judged { visit, .. } {
         visit != s.visit
     } else if item is .Stale { visit, .. } {
         visit != s.visit
-    } else {
-        got is .None && item is .Found { .. } | .Checked { .. }
-    }
-    if late {
-        // What went to the trash can come back, also from another place.
-        if item is .Tree { cause: .Gone { gone }, .. } && gone.moved.len() > 0u64 { s.undo.push(gone.moved.clone()) }
-        drop_news(move item)
-        return move got
-    }
-    let did = s.busy
-    if !(item is .Asked { .. } | .Copies { .. } | .Compared { .. } | .Removing { .. } | .Chosen { .. } | .Unable { .. } | .Judged { .. } | .Stale { .. }) { s.busy = .No }
-    // Whether something has to be known about what leaves before it can.
-    let asks = !(item is .Failed { .. })
-    s.rev += 1u64
+    } else if item is .Failed { visit, .. } {
+        visit != s.visit
+    } else if item is .Found { no, .. } {
+        no != s.no
+    } else if item is .Copies { no, .. } {
+        no != s.no
+    } else if item is .Checked { no, .. } {
+        no != s.load.asks || got is .None
+    } else if item is .Measured { path, .. } { path != s.path } else { false }
+    if late { drop_news(move item); return move got }
+    // What is free is not on the map.
+    if !(item is .Measured { .. }) { s.rev += 1u64 }
     match move item {
-        .Tree { got: next, no, found, disks, cause, .. } => {
+        .Tree { got: next, no, found, .. } => {
+            // A scan from while the disk changed may show what is gone. There is another one once that is over.
+            if s.work.crossed && got is .Some(_) { s.busy = .No; fleam.Answer.release(move next); return move got }
+            if s.work.crossed && !s.work.open { s.want.push(.Look { max_age: 0u64 }) }
             let first = got is .None
             s.no = no
-            s.disks = disks
             s.lost = ""
             s.path = std.text.from_utf8_lossy(next.tree().root())
-            // Whether it is the review that is done, and not something from before it.
-            let own = did is .Deleting || (did is .Tossing && s.flying == 0u64)
-            // What came back, and whether the row that the keys are at is gone.
-            let back: Option<str> = if cause is .Back { moved, .. } && moved.len() > 0u64 { .Some(moved[0].was.clone()) } else { .None }
+            // Whether the row that the keys are at is gone.
             let stood = s.rows.cursor is .Some(_)
             if got is .Some(old) {
-                s.landed()
                 s.moved(old.tree(), next.tree())
+            } else if rough is .Some(old) && old.root().eq(next.tree().root()) {
+                s.moved(old, next.tree())
             } else {
                 s.dir = next.dir
                 s.search.from = next.dir
-                s.rows.opened = Map.new()
-                s.copies = .None
-                s.proof = Proof {}
+                s.pick = .None
+                s.past = []
+                s.future = []
             }
-            s.came(move cause, own)
-            s.note.free = next.volume.avail
-            if found is .None { s.busy = .Looking }
+            if first { s.rows.opened = Map.new(); s.copies = .None; s.proof = Proof {} }
+            s.free = next.volume.avail
+            s.busy = if found is .None { .Looking } else { .No }
+            if !s.works() && !s.work.open { s.work.paths = [] }
+            s.trace(next.tree())
             if move found is .Some(f) {
                 s.found(next.tree(), move f)
             } else {
@@ -96,30 +97,57 @@ fn hear(mut s: State, meter: fleam.Meter, move got: Option<fleam.Answer>, move i
             let scroll = s.rows.scroll
             s.go(next.tree(), s.dir)
             s.scroll_to(scroll)
-            s.regain(next.tree(), back, stood)
-            s.load.checked = false
-            if s.awaits is .Some((name, path, _)) && fleam.at_path(next.tree(), path) is .None { s.say("$name is gone.", false); s.awaits = .None }
+            s.regain(next.tree(), std.mem.replace(mut s.back, .None), stood)
+            // The rows that were asked about have other numbers now.
+            s.load.asks += 1u64
+            s.load.asked = false
+            if s.awaits is .Some((name, path, _)) && fleam.at_path(next.tree(), path) is .None { s.say("$name uninstalled.", false); s.awaits = .None }
             if move got is .Some(old) {
                 if std.mem.replace(mut s.asked, false) && !first && !s.note.offers {
                     let (was, now) = (old.tree().disk(0u32), next.tree().disk(0u32))
                     s.say(
                         if std.num.max(now, was) - std.num.min(now, was) < 1_000_000u64 {
-                            "Scanned just now, and nothing changed."
+                            "Rescanned: no changes."
                         } else if now > was {
-                            "Scanned just now: ${bytes(now - was)} more than before."
+                            "Rescanned: +${bytes(now - was)}."
                         } else {
-                            "Scanned just now: ${bytes(was - now)} less than before."
+                            "Rescanned: -${bytes(was - now)}."
                         },
                         false,
                     )
                 }
                 fleam.Answer.release(move old)
             }
-            s.next_up(!s.waits(next.tree()))
+            s.recheck(next.tree())
             return .Some(move next)
         },
-        .Found { found } => if got is .Some(a) { s.found(a.tree(), move found) },
-        .Copies { groups, .. } => if got is .Some(a) { s.copies = .Some(groups); s.settle(a.tree()); s.relist(a.tree()) },
+        .Found { found, .. } => if got is .Some(a) { if s.busy is .Looking { s.busy = .No }; s.found(a.tree(), move found) },
+        .Copies { groups, no } => if got is .Some(a) { s.alike = no; s.copies = .Some(groups); s.settle(a.tree()); s.relist(a.tree()) },
+        .Gone { gone, free } => {
+            let (did, back) = s.ended()
+            s.free = free
+            for r in gone.rows {
+                if r.state is .Deleted | .Moved | .Gone { continue }
+                let rest: Vec<str> = []
+                for path in s.work.paths { if path != r.path { rest.push(path.clone()) } }
+                s.work.paths = rest
+            }
+            if got is .Some(a) {
+                // The list of what stayed says how much of it is still there, and not how much went.
+                for i in 0..gone.rows.len() {
+                    let r = gone.rows[i]
+                    if r.state == .Partly && fleam.at_path(a.tree(), r.path) is .Some(d) { gone.rows[i].frees = a.tree().frees(d).saturating_sub(r.frees) }
+                }
+            }
+            s.came(gone, did, back)
+            if got is .Some(a) { s.trace(a.tree()); s.count(a.tree()); s.relist(a.tree()) }
+        },
+        .Back { moved, left, free } => { let _ = s.ended(); s.free = free; s.returned(moved, left) },
+        .Settled => if !s.works() {
+            s.work.open = false
+            if s.no > 0u64 { s.want.push(.Look { max_age: if s.work.crossed { 0u64 } else { fleam.ANY_AGE } }) }
+        },
+        .Measured { free, ntfs, disks, .. } => { s.ntfs = ntfs; if bytes(free) != bytes(s.free) { s.free = free }; if disks is .Some(all) { s.disks = all } },
         .Compared { groups, .. } => if got is .Some(a) {
             for g in groups { for name in g { s.proof.first.insert(name, g[0]) } }
             s.proof.left -= 1u64
@@ -128,66 +156,69 @@ fn hear(mut s: State, meter: fleam.Meter, move got: Option<fleam.Answer>, move i
         },
         .Judged { tree, .. } => if got is .Some(a) { s.judged(a.tree(), tree) },
         .Stale { list, .. } => if got is .Some(a) { s.trees.stale = list; if s.tab is .Worktrees { s.relist(a.tree()) } },
-        .Checked { holds } => if !std.mem.replace(mut s.load.stale, false) {
+        .Checked { holds, at, .. } => if got is .Some(a) {
+            s.load.asked = false
             s.load.holds = Map.new()
             let changed = false
             for h in holds { changed = changed || h.1.state == .Changed; s.load.holds.insert(h.0, "${h.1.why ?? ""}") }
             // What has changed since the scan is worth another scan, once.
-            if changed && !s.load.fresh { s.load.fresh = true; s.want.push(.Look { max_age: 0u64 }) } else { s.load.checked = true }
-            if got is .Some(a) { s.tally(a.tree()) }
+            if changed && !s.load.fresh {
+                if s.busy is .No | .Looking { s.load.fresh = true; s.want.push(.Look { max_age: 0u64 }) }
+            } else {
+                s.load.checked = true
+                s.load.seen = at
+            }
+            s.tally(a.tree())
         },
         .Asked { how } => {
             s.asking = false
             match how {
                 .Scanned => {},
-                .Declined => s.say("Without administrator rights, then.", false),
-                .Failed => s.say("This drive has no file table that fleam can read, or the scan could not be saved.", true),
+                .Declined => s.say("Continuing without administrator rights.", false),
+                .Failed => s.say("Couldn't read the NTFS file table or save the scan.", true),
             }
-            // The scan that still runs would find less than the one just saved.
-            if how is .Scanned { meter.stop.store(true, .Relaxed); s.want.push(.Look { max_age: fleam.ANY_AGE }) }
+            // The scan that still runs would find less than the one just saved, and ends for this one.
+            if how is .Scanned { s.want.push(.Look { max_age: fleam.ANY_AGE }) }
         },
         .Removing { name, path, ok } => {
             if std.mem.replace(mut s.opening, false) { s.dialog = .None }
             if ok {
-                s.say("$name leaves the map when its uninstaller is done.", false)
+                s.say("Waiting for $name uninstaller to finish.", false)
                 s.keep_word()
                 s.awaits = .Some((name, path, 40u64))
             } else { s.stuck = .Some((name, path)); s.dialog = .Some(.Stuck) }
         },
         .Chosen { path } => { s.choosing = false; if path is .Some(p) { s.on(if got is .Some(a) { .Some(a.tree()) } else { .None }, Msg.Place { path: p }) } },
         .Unable { why } => { if s.choosing { s.wrong = why } else { s.say(why, true) }; s.choosing = false },
-        .Failed { why } => {
-            s.landed()
-            s.load.stale = false
+        .Visited { to } => match to {
+            .Ok(path) => s.on(if got is .Some(a) { .Some(a.tree()) } else { .None }, Msg.Place { path }),
+            .Err(why) => s.wrong = why,
+        },
+        .Failed { why, .. } => {
+            s.busy = .No
             s.asked = false
-            if got is .None {
-                s.lost = why
-            } else if did is .Checking && !s.load.fresh {
-                s.load.fresh = true
-                s.want.push(.Look { max_age: 0u64 })
-            } else {
-                s.say("$why.", true)
-            }
+            if got is .None { s.lost = why } else { s.say("$why.", true) }
         },
     }
-    s.next_up(asks && !(got is .Some(a) && s.waits(a.tree())))
+    if got is .Some(a) { s.recheck(a.tree()) }
     move got
 }
 
-/// Forgets what was on its way to the trash. It is there now, or had to stay.
-priv fn State.landed(mut s: State) {
-    let rest: Vec<fleam.Hit> = []
-    for i in s.flying..s.toss.len() { rest.push(s.toss[i]) }
-    s.toss = rest
-    s.flying = 0u64
+/// Asks once more whether what is about to be deleted can go, when nobody knows.
+priv fn State.recheck(mut s: State, t: fleam.Tree) {
+    if !s.load.checked && !s.load.asked && (s.stage is .Review || s.dialog is .Some(.Empty)) && !s.waits(t) { s.want.push(.Check) }
 }
 
-/// Asks for what waited until the worker is free; with `asks`, also for whether what leaves can go.
-priv fn State.next_up(mut s: State, asks: bool) {
-    if !(s.busy is .No) || s.want.len() > 0u64 { return }
-    if s.toss.len() > 0u64 { s.want.push(.Toss) }
-    for want in std.mem.replace(mut s.later, []) { s.want.push(want.clone()) }
-    if asks && !s.load.checked && (s.stage is .Review || s.dialog is .Some(.Empty)) { s.want.push(.Check) }
+/// Takes what is done now off the list of what is under way, and says whether the user wants it back.
+priv fn State.ended(mut s: State) -> (Doing, bool) {
+    let did = s.work.queue[0]
+    let rest: Vec<Doing> = []
+    for i in 1..s.work.queue.len() { rest.push(s.work.queue[i]) }
+    s.work.queue = rest
+    if !s.works() { s.work.frees = 0u64; s.work.items = 0u64 }
+    let back = s.undoes == .Some(0u64)
+    s.undoes = if s.undoes is .Some(i) && i > 0u64 { .Some(i - 1u64) } else { .None }
+    (did, back)
 }
 
 /// The name of what is at `path`, cut to one line of a narrow window.
@@ -197,125 +228,85 @@ priv fn State.brief(s: State, path: str) -> str {
     fit_name(shown("${if up == "" { "" } else { "$up / " }}${std.path.file_name(path) ?? path}"), look(.Dark).small, 230.0, 0u64)
 }
 
-/// Says what became of what the user did; `own` says that the review listed it.
-fn State.came(mut s: State, move cause: Cause, own: bool) {
-    match move cause {
-        .Scan => {},
-        .Gone { gone } => {
-            let kept: Vec<fleam.CleanRow> = []
-            let missing: Vec<str> = []
-            let (count, bin): (u64, u64) = (0u64, 0u64)
-            let last = ""
-            for r in gone.rows {
-                if r.state == .Moved {
-                    count += 1u64
-                    bin += r.frees
-                    last = r.path.clone()
-                } else if r.state == .Deleted {
-                    s.forget(r.path)
-                } else if r.state == .Gone {
-                    missing.push(s.brief(r.path))
-                } else {
-                    kept.push(r.clone())
-                }
-            }
-            let there = if count == 1u64 { s.brief(last) } else { many(count, "thing") }
-            let size = if gone.frees == 0u64 { "" } else { " (${bytes(bin)})" }
-            let went = if count == 0u64 { "" } else { "$there$size went to the ${bin_name()}." }
-            let alone = if s.stage is .Choose { kept.len() == 1u64 } else { !own && kept.len() > 0u64 }
-            // What comes back under the same name is something new, and nobody chose it.
-            if own && !(s.stage is .Choose) {
-                s.end_review()
-                // The first tab shows what came of it.
-                if gone.frees > 0u64 { s.tab = .Clean; s.page = .None; s.search = Search { from: s.search.from } }
-                s.load.chosen = Map.new()
-                s.load.marked = []
-            }
-            if alone { s.say("${s.brief(kept[0].path)} stays: ${kept[0].why ?? ""}.", true) } else {
-                let already = if missing.len() == 0u64 {
-                    ""
-                } else if missing.len() == 1u64 {
-                    "${missing[0]} was gone already."
-                } else {
-                    "${many(missing.len(), "thing")} were gone already."
-                }
-                s.say(std.text.trim("$went $already"), false)
-                if count > 0u64 && gone.frees == 0u64 {
-                    s.word.more = "${if count == 1u64 { "It takes" } else { "They take" }} ${bytes(bin)} until you empty it."
-                }
-                s.word.won = gone.frees
-                if kept.len() > 0u64 {
-                    s.stage = .Left
-                    s.left = kept
-                    s.top()
-                    if gone.frees == 0u64 && count == 0u64 { s.say("Nothing left the disk.", true) }
-                }
-            }
-            s.word.free = s.note.free
-            s.keep_word()
-            s.note.offers = gone.moved.len() > 0u64
-            if s.note.offers { s.undo.push(gone.moved) }
-        },
-        .Back { moved, left } => {
-            let back = moved.len() - left.len()
-            if s.stage is .Left { s.end_review() }
-            s.note = Note {}
-            let name = if moved.len() == 1u64 { s.brief(moved[0].was) } else { "" }
-            s.say(
-                if left.len() == 0u64 {
-                    if name != "" { "$name is back where it was." } else { "${many(back, "thing")} are back where they were." }
-                } else if name != "" {
-                    "$name stays in the ${bin_name()}. Something else has its old name now, or its old place cannot be written to."
-                } else {
-                    "$back of ${many(moved.len(), "thing")} are back. The others stay in the ${bin_name()}, because something else has their old names now, or their old places cannot be written to."
-                },
-                left.len() > 0u64,
-            )
-        },
-    }
+/// Whether the user looks at the window without being about to do something.
+priv fn State.is_at_rest(s: State) -> bool {
+    s.stage is .Choose && !s.search.on && !s.menu && !s.any() && s.dialog is .None && s.context is .None && s.pick is .None
 }
 
-/// The job that does `want`. One that names rows of the tree waits until no other job can change them.
-fn job_for(mut s: State, t: Option<fleam.Tree>, want: Want) -> Option<Job> {
-    let look = Site {
-        path: s.path.clone(),
-        home: s.home.clone(),
-        how: fleam.Ask { max_age: fleam.ANY_AGE, full: false, workers: fleam.WORKERS },
-        visit: s.visit,
+/// Says what became of a deletion, and puts what it moved `back` if so.
+priv fn State.came(mut s: State, gone: fleam.Gone, did: Doing, back: bool) {
+    let kept: Vec<fleam.CleanRow> = []
+    let missing: Vec<str> = []
+    let (count, bin): (u64, u64) = (0u64, 0u64)
+    let last = ""
+    for r in gone.rows {
+        if r.state == .Moved {
+            count += 1u64
+            bin += r.frees
+            last = r.path.clone()
+        } else if r.state == .Deleted {
+            s.forget(r.path)
+        } else if r.state == .Gone {
+            missing.push(s.brief(r.path))
+        } else {
+            kept.push(r.clone())
+        }
     }
-    if want is .Look { max_age } {
-        s.busy = if max_age == fleam.ANY_AGE { .Updating } else { .Scanning }
-        look.how.max_age = max_age
-        return .Some(Job.Look { look })
+    let there = if count == 1u64 { s.brief(last) } else { many(count, "item") }
+    let size = if gone.frees == 0u64 { "" } else { " (${bytes(bin)})" }
+    let went = if count == 0u64 { "" } else { "Moved $there$size to ${bin_name()}." }
+    let stopped = s.work.stopping && kept.len() > 0u64
+    if kept.len() == 1u64 && !stopped && did is .Tossing { .. } { s.say("Skipped ${s.brief(kept[0].path)}: ${kept[0].why ?? ""}.", true) } else {
+        let already = if missing.len() == 0u64 {
+            ""
+        } else if missing.len() == 1u64 {
+            "${missing[0]} was already removed."
+        } else {
+            "${many(missing.len(), "item")} already removed."
+        }
+        let stays = if !stopped {
+            ""
+        } else if !kept.any(|r: fleam.CleanRow| -> bool { r.state != .Partly }) {
+            "Stopped. ${if kept.len() == 1u64 { s.brief(kept[0].path) } else { many(kept.len(), "item") }} partly deleted."
+        } else {
+            "Stopped. ${if kept.len() == 1u64 { s.brief(kept[0].path) } else { many(kept.len(), "item") }} not deleted."
+        }
+        s.say(std.text.trim("$stays $went $already"), false)
+        if count > 0u64 && gone.frees == 0u64 {
+            s.word.more = "Freed when you empty ${bin_name()} (${bytes(bin)})."
+        }
+        s.word.won = gone.frees
+        if kept.len() > 0u64 {
+            if gone.frees == 0u64 && count == 0u64 { s.say(if stopped { "Stopped. Nothing deleted." } else { "Nothing deleted." }, !stopped) }
+            // Whoever is busy with something else finds the list behind a button.
+            if s.is_at_rest() { s.stage = .Left }
+            s.left = kept
+            if s.stage is .Left { s.top() }
+        }
     }
-    if !(s.busy is .No) || t is .None { if want is .Undo { .. } { s.later.push(want.clone()) }; return .None }
-    match want {
-        .Check => {
-            s.busy = .Checking
-            .Some(Job.Check { no: s.no, picks: if s.dialog is .Some(.Empty) { s.load.trash.clone() } else { s.load.picks.clone() }, home: s.home.clone() })
+    s.word.free = s.free
+    s.keep_word()
+    s.note.offers = gone.moved.len() > 0u64 && !back
+    if s.note.offers { s.undo.push(gone.moved.clone()) } else if gone.moved.len() > 0u64 { s.want.push(.Undo { moved: gone.moved.clone() }) }
+}
+
+/// Says what became of putting `moved` back; `left` had to stay.
+priv fn State.returned(mut s: State, moved: Vec<fleam.Moved>, left: Vec<fleam.Moved>) {
+    let back = moved.len() - left.len()
+    if back > 0u64 { s.back = .Some(moved[0].was.clone()) }
+    if s.stage is .Left { s.end_review() }
+    s.note = Note {}
+    let name = if moved.len() == 1u64 { s.brief(moved[0].was) } else { "" }
+    s.say(
+        if left.len() == 0u64 {
+            if name != "" { "Restored $name." } else { "Restored ${many(back, "item")}." }
+        } else if name != "" {
+            "Couldn't restore $name: destination exists or isn't writable."
+        } else {
+            "Restored $back of ${many(moved.len(), "item")}. Remaining destinations exist or aren't writable."
         },
-        .Go => {
-            s.busy = if s.load.picks.len() == 0u64 { .Tossing } else { .Deleting }
-            .Some(Job.Go { no: s.no, picks: s.load.picks.clone(), marks: s.load.binned.clone(), look })
-        },
-        .Empty => {
-            s.busy = .Emptying
-            .Some(Job.Go { no: s.no, picks: s.load.trash.clone(), marks: [], look })
-        },
-        .Toss => {
-            if s.toss.len() == 0u64 { return .None }
-            s.busy = .Tossing
-            s.flying = s.toss.len()
-            .Some(Job.Go { no: s.no, picks: [], marks: s.toss.clone(), look })
-        },
-        .Undo { moved } => {
-            let back = moved.clone()
-            if back.len() == 0u64 { back = s.undo.try_pop() ?? return .None }
-            s.busy = .Returning
-            .Some(Job.Undo { moved: back, look })
-        },
-        _ => .None,
-    }
+        left.len() > 0u64,
+    )
 }
 
 pub fn main() -> u8 {
@@ -330,7 +321,7 @@ pub fn main() -> u8 {
         }
         // As text, a name that is not text could be the name of another folder.
         if args.path is .Some(p) && !p.path.is_valid_utf8() {
-            std.sys.Stdio.eprintln("fleam-window: this name is not text; open the folder that it is in: ${p.path.to_str_lossy()}")
+            std.sys.Stdio.eprintln("fleam-window: invalid UTF-8 path; open its parent folder instead: ${p.path.to_str_lossy()}")
             return 1u8
         }
         let home = fleam.home_dir()
@@ -346,24 +337,22 @@ pub fn main() -> u8 {
         }
         let lens: Lens = match args.lens {
             "kind" => .Kind, "age" => .Age, "growth" => .Growth,
-            _ => { std.sys.Stdio.eprintln("fleam-window: there is no lens ${args.lens}; use kind, age or growth"); return 2u8 },
+            _ => { std.sys.Stdio.eprintln("fleam-window: unknown lens '${args.lens}'; use kind, age, or growth"); return 2u8 },
         }
         let store = fleam.store_dir()
         let still = args.headless_render.is_some()
         let kept = std.path.join(store, "window.json")
         // A picture does not depend on the last time.
         let left = Left { theme: "dark", wide: 0u64, table: false }
-        let new = false
-        if !still { left = try { std.json.decode<Left>(std.sys.Fs.read_text(kept)?)? } catch { _ => { new = true; left } } }
+        if !still { left = try { std.json.decode<Left>(std.sys.Fs.read_text(kept)?)? } catch { _ => left } }
         let theme = args.theme ?? left.theme.clone()
-        let .Some(colors) = colors_of(theme) else { std.sys.Stdio.eprintln("fleam-window: there is no theme $theme; use light, dark or blood"); return 2u8 }
+        let .Some(colors) = colors_of(theme) else { std.sys.Stdio.eprintln("fleam-window: unknown theme '$theme'; use light, dark, or blood"); return 2u8 }
         let tab: Option<Tab> = .None
         for i in TABS { if i.0 == (args.show ?? "clean") { tab = .Some(i.1) } }
-        let .Some(tab) = tab else { std.sys.Stdio.eprintln("fleam-window: there is no tab ${args.show ?? ""}; `fleam-window --help` lists them"); return 2u8 }
+        let .Some(tab) = tab else { std.sys.Stdio.eprintln("fleam-window: unknown tab '${args.show ?? ""}'; see 'fleam-window --help'"); return 2u8 }
         let wide: Option<f32> = if left.wide == 0u64 { .None } else { .Some(left.wide.to_f32()) }
         let s = State {
             folder: path.clone(),
-            disks: fleam.disks(path),
             path,
             home,
             colors,
@@ -372,46 +361,47 @@ pub fn main() -> u8 {
             layers: args.layers,
             wide,
             table: left.table,
+            bench: Bench { on: args.below || left.below, high: if left.high == 0u64 { .None } else { .Some(left.high.to_f32()) } },
             zoom: std.num.clamp(left.zoom, 800u64, 1600u64),
             still,
-            new,
-            want: [.Look { max_age: fleam.ANY_AGE }],
+            want: [.Look { max_age: fleam.ANY_AGE }, .Measure],
         }
 
-        let jobs = std.sync.Channel.new<Job>(0u64)
-        let errands = std.sync.Channel.new<Errand>(0u64)
-        let news = std.sync.Channel.new<News>(0u64)
-        let shots = std.sync.Channel.new<Shot>(0u64)
-        let prints = std.sync.Channel.new<Print>(0u64)
         let cache = std.path.parent(store) ?? store
-        let meter = fleam.Meter.new(!still)
         let git = fleam.find_git()
-        let stop = std.sync.Atomic.new<bool>(false)
+        let desk = Desk.new(store, !still)
         scope {
-            let worker = fork { work(store, meter, jobs, news) }
-            // Git and the bytes of large files take long, and neither holds up the rest.
-            let runner = fork { std.tasks.parallel_for(3u64) { _ => run_errands(store, git, errands, news, stop) } }
-            let makers = fork { std.tasks.parallel_for(MAKERS) { _ => make_photos(cache, shots, prints) } }
-            run(mut s, args, store, meter, jobs, errands, news, shots, prints)
-            meter.stop.store(true, .Relaxed)
-            stop.store(true, .Relaxed)
-            std.sync.Channel.close(jobs)
-            std.sync.Channel.close(errands)
-            std.sync.Channel.close(shots)
-            std.tasks.Task.join_ok(move worker)
-            std.tasks.Task.join_ok(move runner)
+            let looker = fork { look_around(desk) }
+            let twins = fork { look_alike(desk) }
+            let changer = fork { change(desk) }
+            // While one still looks at an earlier question, the other one answers the last.
+            let checkers = fork { std.tasks.parallel_for(2u64) { _ => check(desk) } }
+            // Git, the bytes of large files and the dialogs of the system take long, and none of them holds up the rest.
+            let runners = fork { std.tasks.parallel_for(RUNNERS) { _ => run_errands(desk, git) } }
+            let makers = fork { std.tasks.parallel_for(MAKERS) { _ => make_photos(cache, desk.shots, desk.prints) } }
+            run(mut s, args, desk)
+            let now = Left { theme: s.colors.name().clone(), wide: (s.wide ?? 0.0).to_u64(), table: s.table, zoom: s.zoom, below: s.bench.on, high: (s.bench.high ?? 0.0).to_u64() }
+            if !still && now != left { let _ = try { std.sys.Fs.write_atomic(kept, std.json.encode(now))? } catch { std.sys.IoError { .. } => {} } }
+            if !still {
+                // The window is gone by now. A deletion ends between two files, and a scan with a whole tree saved; whoever else is still in a
+                // call of the system only wanted to know something, and a disk that does not answer can keep that waiting for long.
+                let _ = desk.rests.wait_timeout(20u64 * fleam.NS)
+                let _ = desk.saved.wait_timeout(fleam.NS)
+                std.os.exit(0u8)
+            }
+            std.tasks.Task.join_ok(move looker)
+            std.tasks.Task.join_ok(move twins)
+            std.tasks.Task.join_ok(move changer)
+            std.tasks.Task.join_ok(move checkers)
+            std.tasks.Task.join_ok(move runners)
             std.tasks.Task.join_ok(move makers)
         }
-        let now = Left { theme: s.colors.name().clone(), wide: (s.wide ?? 0.0).to_u64(), table: s.table, zoom: s.zoom }
-        if !still && now != left { let _ = try { std.sys.Fs.write_atomic(kept, std.json.encode(now))? } catch { std.sys.IoError { .. } => {} } }
-        fleam.Meter.release(move meter)
-        std.sync.Channel.release(move jobs)
-        std.sync.Channel.release(move errands)
-        std.sync.Channel.release(move shots)
-        std.sync.Channel.release(move prints)
-        std.sync.Channel.close_drain(move news) { move item => drop_news(move item) }
+        Desk.release(move desk)
         // Whoever only gets a picture does not look at the screen.
-        if still && s.lost != "" { std.sys.Stdio.eprintln("fleam-window: ${s.lost}: $given"); return 1u8 }
+        if s.lost != "" { std.sys.Stdio.eprintln("fleam-window: ${s.lost}: $given"); return 1u8 }
         0u8
     }
 }
+
+/// How many errands run at once.
+priv const RUNNERS: u64 = 6u64

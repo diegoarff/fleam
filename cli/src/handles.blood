@@ -1,0 +1,164 @@
+/// Windows: what is in an open folder, by the handle of that folder. So another folder that takes a place on the way leads nowhere, and
+/// nothing has to be found by its whole path again.
+namespace fleam
+
+priv const DELETE_ACCESS: u32 = 0x1_0000u32
+priv const SYNCHRONIZE: u32 = 0x10_0000u32
+priv const WRITE_ATTRIBUTES: u32 = 0x100u32
+/// `FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT`: opens files, folders and links themselves.
+priv const ITSELF: u32 = 0x20_4000u32
+/// `FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT`.
+priv const FOLDER: u32 = 0x21u32
+
+/// A status from this one on says that nothing was done: a warning, or an error.
+const FAILURE: u32 = 0x8000_0000u32
+/// `STATUS_OBJECT_NAME_NOT_FOUND`, `STATUS_OBJECT_PATH_NOT_FOUND`, `STATUS_DELETE_PENDING` and `STATUS_NOT_A_DIRECTORY`.
+priv const NO_NAME: u32 = 0xC000_0034u32
+priv const NO_PATH: u32 = 0xC000_003Au32
+priv const LEAVING: u32 = 0xC000_0056u32
+priv const NO_FOLDER: u32 = 0xC000_0103u32
+/// `STATUS_OBJECT_NAME_COLLISION`.
+const TAKEN: u32 = 0xC000_0035u32
+/// `STATUS_SHARING_VIOLATION` and `STATUS_ACCESS_DENIED`.
+priv const HELD: u32 = 0xC000_0043u32
+priv const DENIED: u32 = 0xC000_0022u32
+/// `STATUS_CANNOT_DELETE`.
+priv const READ_ONLY: u32 = 0xC000_0121u32
+/// Sorted: `STATUS_NOT_IMPLEMENTED`, `STATUS_INVALID_INFO_CLASS`, `STATUS_INVALID_PARAMETER`, `STATUS_INVALID_DEVICE_REQUEST` and `STATUS_NOT_SUPPORTED`:
+/// this disk cannot take a name away at once.
+priv const UNKNOWN: [u32; 5] = [0xC000_0002u32, 0xC000_0003u32, 0xC000_000Du32, 0xC000_0010u32, 0xC000_00BBu32]
+
+/// What the calls take and answer. `ask` starts with an `OBJECT_ATTRIBUTES` and a `UNICODE_STRING`, and then has the name that this is about.
+struct Asker {
+    ask: std.bytes.Bytes, said: std.bytes.Bytes
+    /// What says to delete, for [[inform]]. Windows does nothing when such a thing is not at a multiple of 4 in memory, as the bytes of a text can be.
+    at_once: std.bytes.Bytes, at_close: std.bytes.Bytes
+}
+
+priv const NAME_AT: u64 = 64u64
+priv const LONGEST_NAME: u64 = 65_534u64
+
+fn Asker.new() -> Asker needs { DiskSys } {
+    // It never grows, so that what points into it stays true.
+    let ask = std.bytes.Bytes.with_capacity(NAME_AT + LONGEST_NAME)
+    ask.resize(NAME_AT, 0u8)
+    ask.put_u32_le(0u64, 48u32)
+    let base = if std.os.target() is .Windows { DiskSys.address(ask.view_of(), 48i32, 1u64) } else { 0u64 }
+    ask.put_u64_le(16u64, base + 48u64)
+    // Without regard to capitals, as Windows itself does.
+    ask.put_u32_le(24u64, 0x40u32)
+    ask.put_u64_le(56u64, base + NAME_AT)
+    let a = Asker { ask, said: std.bytes.Bytes.zeroed(16u64), at_once: std.bytes.Bytes.zeroed(8u64), at_close: std.bytes.Bytes.zeroed(8u64) }
+    // `FILE_DISPOSITION_DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE`.
+    a.at_once.put_u32_le(0u64, 0x13u32)
+    a.at_close.put_u32_le(0u64, 1u32)
+    a
+}
+
+/// Opens what is at `name`, in UTF-16, in the open folder `dir`; or answers why not.
+priv fn Asker.open(mut a: Asker, dir: u64, name: [u8], access: u32, options: u32) -> Result<u64, u32> needs { DiskSys } {
+    if name.len > LONGEST_NAME { return .Err(NO_NAME) }
+    a.ask.truncate(NAME_AT)
+    a.ask.push_bytes(name)
+    a.ask.put_u64_le(8u64, dir)
+    a.ask.put_u16_le(48u64, name.len.to_u16())
+    a.ask.put_u16_le(50u64, name.len.to_u16())
+    let h: u64 = 0u64
+    let into = a.said.slice_mut(0u64, 16u64)
+    let status = if std.os.target() is .Windows { DiskSys.open_in(mut h, access, a.ask.view_of(), mut into, 7u32, options) } else { NO_NAME }
+    if status < FAILURE { .Ok(h) } else { .Err(status) }
+}
+
+/// Opens the folder at `name` below the open folder `dir`, to list and to delete it.
+fn Asker.folder(mut a: Asker, dir: u64, name: [u8]) -> Result<u64, u32> needs { DiskSys } {
+    a.open(dir, name, LIST_DIRECTORY | TRAVERSE | READ_ATTRIBUTES | SYNCHRONIZE | DELETE_ACCESS, ITSELF | FOLDER)
+}
+
+/// Tells Windows something of the kind `class` about what is open as `h`.
+priv fn inform(h: u64, info: [u8], class: u32, mut said: std.bytes.Bytes) -> u32 needs { DiskSys } {
+    let into = said.slice_mut(0u64, 16u64)
+    if std.os.target() is .Windows { DiskSys.set_about(h, mut into, info, info.len.to_u32(), class) } else { 0u32 }
+}
+
+/// Deletes what is open as `h`, which has to be closed then. A folder has to be empty. The name goes at once, also from what is read-only, and on a
+/// disk that cannot do that when all have closed it.
+fn Asker.dispose(mut a: Asker, h: u64) -> u32 needs { DiskSys } {
+    let status = inform(h, a.at_once.view_range(0u64, 4u64), 64u32, mut a.said)
+    if has<u32>(UNKNOWN, status) { inform(h, a.at_close.view_range(0u64, 1u64), 13u32, mut a.said) } else { status }
+}
+
+/// Waits `ms` and doubles them, up to 63 in all, and answers false when that is over. A virus scanner can hold a new file for so long.
+priv fn has_patience(mut ms: u64) -> bool needs { std.sys.Clock } {
+    if ms > 32u64 { return false }
+    std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+    ms *= 2u64
+    true
+}
+
+/// Deletes the file or link `name` in the open folder `dir`. `Ok(false)` says that somebody else did.
+fn Asker.remove(mut a: Asker, dir: u64, name: [u8]) -> Result<bool, u32> needs { std.sys.Clock, DiskSys } {
+    let ms: u64 = 1u64
+    loop {
+        let got = a.remove_now(dir, name)
+        if !(got == .Err(HELD) && has_patience(mut ms)) { return got }
+    }
+}
+
+priv fn Asker.remove_now(mut a: Asker, dir: u64, name: [u8]) -> Result<bool, u32> needs { DiskSys } {
+    let h = match a.open(dir, name, DELETE_ACCESS, ITSELF) {
+        .Ok(h) => h,
+        .Err(why) => return if why == NO_NAME || why == LEAVING { .Ok(false) } else { .Err(why) },
+    }
+    let status = a.dispose(h)
+    shut(h)
+    if status == READ_ONLY {
+        // On a disk that cannot do it at once, what is read-only has to stop being that first.
+        h = a.open(dir, name, DELETE_ACCESS | WRITE_ATTRIBUTES, ITSELF)?
+        let plain = std.bytes.Bytes.zeroed(40u64)
+        plain.put_u32_le(32u64, 0x80u32)
+        let _ = inform(h, plain.view_of(), 4u32, mut a.said)
+        status = a.dispose(h)
+        shut(h)
+    }
+    if status < FAILURE { .Ok(true) } else { .Err(status) }
+}
+
+/// Gives what is open as `h` the name `name` in the same folder, unless something has it. Windows refuses that for a folder while anything in it is open.
+fn Asker.rename(mut a: Asker, h: u64, name: [u8]) -> u32 needs { std.sys.Clock, DiskSys } {
+    let info = std.bytes.Bytes.zeroed(20u64)
+    info.put_u32_le(16u64, name.len.to_u32())
+    info.push_bytes(name)
+    // The least length that Windows takes has room for one letter more.
+    info.push_u32_le(0u32)
+    let ms: u64 = 1u64
+    loop {
+        let status = inform(h, info.view_of(), 10u32, mut a.said)
+        if !((status == HELD || status == DENIED) && has_patience(mut ms)) { return status }
+    }
+}
+
+/// The path of something below an open folder as these calls take it.
+fn units(path: [u8]) -> std.bytes.Bytes {
+    let (wide, out): (Vec<u16>, std.bytes.Bytes) = ([], std.bytes.Bytes.new())
+    utf16(path, mut wide)
+    for u in wide { out.push_u16_le(if u == 0x2Fu16 { 0x5Cu16 } else { u }) }
+    out
+}
+
+/// Why a folder has to stay that did not open with the status `why`.
+fn refused(why: u32) -> i32 { if why == NO_NAME || why == NO_PATH || why == LEAVING || why == NO_FOLDER { std.os.ENOENT } else { std.os.EACCES } }
+
+/// What is open: its volume, its number there, and when it last gained or lost something.
+@derive(Copy)
+struct About { dev: u64, id: u64, mtime: u64 }
+
+fn about(h: u64) -> Option<About> needs { DiskSys } {
+    let info = std.bytes.Bytes.zeroed(52u64)
+    let into = info.slice_mut(0u64, 52u64)
+    if (if std.os.target() is .Windows { DiskSys.identity(h, mut into) } else { 0i32 }) == 0i32 { return .None }
+    let b = info.view_of()
+    .Some(About {
+        dev: std.bytes.load_u32_le(b, 28u64).to_u64(), id: std.bytes.load_u32_le(b, 44u64).to_u64() << 32u64 | std.bytes.load_u32_le(b, 48u64).to_u64(),
+        mtime: from_ticks(std.bytes.load_u64_le(b, 20u64)),
+    })
+}

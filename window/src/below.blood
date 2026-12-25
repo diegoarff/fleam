@@ -1,0 +1,432 @@
+/// The other layout: the list in columns above the map, which has the full width; and beside the list what helps to decide.
+namespace fleamwindow
+
+/// How the list stands above the map.
+struct Bench {
+    /// Whether it does, in a window that has the room.
+    on: bool = false
+    narrow: bool = false
+    /// The height that the user gave the list.
+    high: Option<f32> = .None
+    /// The file types in the folder shown, the largest first, what most of each is, and which folder of which tree that was.
+    types: Vec<fleam.Type> = []
+    sorts: Vec<fleam.Sort> = []
+    at: Place = Place {}
+}
+
+/// The height of the names above the map, with the gap below them.
+priv const NAMES: f32 = 32.0
+/// The least height of the list, of the map, and of a map in layers.
+priv const LIST: f32 = 220.0
+priv const MAP: f32 = 96.0
+/// The space around what is in the panel, with its edge.
+priv const PAD: f32 = 11.0
+/// The height of a line in the lists beside the list.
+priv const THIN: f32 = 24.0
+
+/// Whether the map is below the list.
+fn State.is_below(s: State) -> bool { s.bench.on && !s.bench.narrow }
+
+/// Whether the rows have the width to say all in one line.
+fn State.is_flat(s: State) -> bool { s.is_below() && s.rows.pane.w >= WIDE }
+
+/// The sign and the words for putting the map in its other place.
+fn State.other_place(s: State) -> (Icon, str) { if s.bench.on { (.Beside, "Map beside list") } else { (.Below, "Map below list") } }
+
+/// Puts the map there.
+fn State.switch_place(mut s: State) {
+    if s.bench.narrow { s.say("Widen the window to move the map.", false); return }
+    s.bench.on = !s.bench.on
+    s.rows.leap += 1u64
+    if s.rows.cursor is .Some(_) { s.see(s.rows.spot) } else { s.scroll_to(s.rows.scroll) }
+}
+
+/// Brings [[Bench.types]] up to date.
+fn State.sort_types(mut s: State, t: fleam.Tree) {
+    let at = Place { dir: s.dir, no: s.no, units: s.units_rev }
+    if !s.is_below() || s.known.sorted is .None || s.bench.at == at { return }
+    s.bench.at = at
+    s.bench.types = fleam.types(t, s.dir)
+    s.bench.types.sort_by(|a: fleam.Type, b: fleam.Type| -> std.Ordering { b.disk.cmp(a.disk) })
+    s.bench.sorts = s.sorts_of(t, s.bench.types)
+}
+
+/// Where the parts of a flat row are: its note, a bar, and the right end of its amount.
+@derive(Copy)
+struct Spots { note: f32, note_w: f32, bar: f32, bar_w: f32, end: f32 }
+
+/// The color of a bar that stands for no kind, and for nothing that is safe.
+fn Look.neutral(c: Look) -> ui.Color { mix(c.panel, c.faint, 0.6) }
+
+/// The width of a column with bars in a list `w` wide.
+fn share_wide(w: f32) -> f32 { std.f32.round(std.num.clamp(w * 0.17, 110.0, 230.0)) }
+
+fn State.spots(s: State, w: f32) -> Spots {
+    // What was found also says when it changed.
+    let end = w - s.after() - if s.searching() { 104.0 } else { 0.0 }
+    let bar_w = share_wide(w) - 30.0
+    let bar = end - 84.0 - bar_w
+    let note = std.f32.round(LEFT + std.num.min((bar - LEFT) * 0.45, 420.0))
+    Spots { note, note_w: bar - 16.0 - note, bar, bar_w, end }
+}
+
+/// The bytes that the row of `item` is about.
+fn State.weight(s: State, t: fleam.Tree, item: Item) -> u64 {
+    match item {
+        .Kind { rule } => if s.kind(rule) is .Some(i) { s.load.kinds[i].frees } else { 0u64 },
+        .More { list } => s.sum(t, list).disk,
+        .At { what } => if s.stage is .Choose && s.tab is .Growth && !s.search.on && hit_of(what) is .Some(h) { s.rows.more.get(key_of(h)) ?? 0u64 } else { size_of(t, what) },
+        .Left { at } => s.left[at].frees,
+        _ => 0u64,
+    }
+}
+
+/// The most that any row is about.
+fn State.heaviest(s: State, t: fleam.Tree) -> u64 {
+    let most: u64 = 1u64
+    for l in s.rows.lines { most = std.num.max(most, s.weight(t, l.item)) }
+    most
+}
+
+/// What `h` is, for the column of the tree, and whether it can go.
+fn State.reason(s: State, t: fleam.Tree, h: fleam.Hit) -> (str, Tone) {
+    if h is .Dir { dir } {
+        if s.dir != 0u32 && dir == s.dir { return ("On the map", .Plain) }
+        if s.junk_of(dir) is .Some(j) {
+            let kind = title(fleam.RULES[j.rule.to_u64()].kind)
+            return if is_safe(t, j) { ("$kind, safe", .Good) } else if is_late(t, j) { ("$kind, used recently", .Care) } else { (kind, .Plain) }
+        }
+        if s.app_of(t, h) is .Some(i) && s.is_app(i, h) {
+            let a = s.known.apps[i]
+            return (if a.idle_days(t.scanned()) is .Some(days) { "Opened ${ago(days)}" } else if a.game { "Game" } else { "App" }, .Plain)
+        }
+    }
+    (s.places_what(h) ?? s.meaning(t, Tile { what: what_of(h), top: fleam.NO_DIR, at: Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, depth: 0u32, rank: 0.0, strip: 0u32, open: false }) ?? s.sort_name(t, what_of(h)), .Plain)
+}
+
+/// The height of the list in a place `h` high, and how high the map can be. Layers need more of it than a flat map.
+priv fn State.share_height(s: State, h: f32) -> (f32, f32) {
+    let left = h - GAP - NAMES
+    let most = left - LIST
+    let high = s.bench.high ?? std.f32.round(h * 0.54)
+    (std.num.clamp(high, LIST, std.num.max(left - if s.layers && most >= STACKS { STACKS } else { MAP }, LIST)), most)
+}
+
+/// The list, the names of the colors, and the map under each other.
+fn bench(s: State, c: Look, t: fleam.Tree, volume: fleam.Volume, at: Pulse, w: f32, h: f32, mut m: Scene, mut v: ui.View<Msg>) {
+    let (high, most) = s.share_height(h)
+    if s.no != 0u64 { table(s, c, t, at.now, w, high, mut m, mut v) } else { aside(s, c, t, at, w, high, mut m, mut v) }
+    edge(s, c, HEADER + BAR_ROW, w, GAP, mut v)
+    v.col("names", ui.Box { w: px(w), h: px(NAMES) }) { mut v => legend_row(s, c, t, parts(s, c, t, volume, false), w, false, false, mut v) }
+    map(s, c, t, w, h - high - GAP - NAMES, mut m, mut v)
+    m.roomy = roomy(w, most)
+}
+
+/// The list, and beside it the thing that the user picked or points at.
+priv fn table(s: State, c: Look, t: fleam.Tree, now: u64, w: f32, h: f32, mut m: Scene, mut v: ui.View<Msg>) {
+    let side = std.f32.round(std.num.clamp(w / 3.0, 340.0, 560.0))
+    let inner = w - side - 2.0 * PAD
+    v.row("panel", ui.Box {
+        style: v.style(ui.Style { bg: .Some(c.panel), border_w: 1.0, border: .Some(c.line), radius: c.corner(10.0), clip_children: true }),
+        w: px(w),
+        h: px(h),
+    }) { mut v =>
+        v.col("work", ui.Box { w: px(w - side), h: px(h), pad: ui.Insets.all(PAD) }) { mut v =>
+            let head = heading_row(s, c, t, inner, mut m, mut v)
+            listing(s, c, t, now, inner, h - PAD - head - 1.0, mut m, mut v)
+            m.pane.x = GAP + PAD + LEFT
+            m.pane.y = HEADER + BAR_ROW + h - 1.0 - m.pane.room
+        }
+        if !s.still { v.on_input(|move ev| roll(s, ev)) }
+        v.col("line", ui.Box { w: px(1.0), h: px(h), pad: ui.Insets.xy(0.0, PAD) }) { mut v =>
+            v.rect("it", ui.Box { style: v.style(ui.Style { bg: .Some(c.line) }), w: px(1.0), h: px(h - 2.0 * PAD) })
+        }
+        v.col("about", ui.Box { w: px(side - 1.0), h: px(h), pad: ui.Insets.all(PAD) }) { mut v => about(s, c, t, side - 1.0 - 2.0 * PAD, h - 2.0 * PAD, mut m, mut v) }
+    }
+}
+
+/// What stands above the list, in one line where that fits, and how high it is.
+priv fn heading_row(s: State, c: Look, t: fleam.Tree, w: f32, mut m: Scene, mut v: ui.View<Msg>) -> f32 {
+    let sieved = s.stage is .Choose && !s.searching() && s.is_sieved()
+    let views_on = s.titled() is .None && s.tab is .Tree | .Files | .Types
+    let bold = if c.print { 1.2 } else { 1.0 }
+    // The name of the folder that the list is only about, as far as it is.
+    let only: f32 = if s.dir == 0u32 || s.tab is .Tree || s.searching() { 0.0 } else { 150.0 }
+    let first = only + if s.titled() is .Some((name, _)) { wide(name, c.head) + 40.0 } else if !views_on && !sieved { w - only } else {
+        (wide("Clean up", c.title) + wide("Browse", c.title) + wide(apps_name(), c.title)) * bold + 82.0
+    }
+    let second = if views_on { (wide("Folders", c.title) + wide("Files", c.title) + wide("Types", c.title)) * bold + 82.0 } else { 0.0 }
+    let rest = w - first - second - 24.0
+    // The filters, or the buttons of a search, need this much.
+    let beside = rest >= if c.print { 400.0 } else { 330.0 }
+    v.row("top", ui.Box { w: px(w), h: px(36.0), gap: 12.0 }) { mut v =>
+        if s.titled() is .Some((name, back)) {
+            title_row(s, c, t, name, back, if beside && (sieved || s.searching()) { first } else { w }, mut v)
+        } else {
+            tabs(s, c, t, first, mut m, mut v)
+            if views_on { views(s, c, second, mut m, mut v) }
+        }
+        if beside && s.searching() { let _ = asks(s, c, rest, 0.0, mut v) }
+        if beside && sieved { sieve(s, c, t, rest, mut v) }
+    }
+    if beside { return 36.0 }
+    if s.searching() { return 36.0 - asks(s, c, w, 0.0, mut v) }
+    if sieved { sieve(s, c, t, w, mut v); return 36.0 + SIEVE }
+    36.0
+}
+
+/// What the place beside the list is about while nothing is picked: the thing that the pointer rests on. A pointer that only passes changes nothing.
+struct Glance { on: Shine = .Everything, next: Shine = .Everything, rest: Step = Step {} }
+
+priv fn Glance.follow(mut g: Glance, s: State, now: Shine, mut v: ui.View<Msg>) {
+    if g.next != now { g.next = now.clone(); g.rest.start() }
+    let rested = g.rest.run("glance", ui.motion.SETTLE, mut v) > 0.8
+    // On a row it has rested already. The files of a type are at hand only while it stands out on the map.
+    if rested || s.still || s.shine != Shine.Everything || g.on is .Type { .. } { g.on = g.next.clone() }
+}
+
+/// What helps to decide: how much can go, all about one thing, or else what the folder shown is made of.
+priv fn about(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, mut m: Scene, mut v: ui.View<Msg>) {
+    // In this place itself the pointer asks about nothing.
+    let over = if v.hover_within(v.scope_id()) { Shine.Everything } else if s.shine != Shine.Everything { s.shine.clone() } else if m.under(s) is .Some(hit) { Shine.Only { hit } } else { Shine.Everything }
+    m.glance.follow(s, over, mut v)
+    // What is picked stays, so that the keys are about what is read here.
+    let on = if s.pick is .Some(hit) { Shine.Only { hit } } else if s.rows.focus && s.rows.cursor is .Some(.Kind { rule }) && m.glance.on is .Everything {
+        Shine.Kind { rule }
+    } else { m.glance.on.clone() }
+    let left = h
+    // Without a card, a menu opens at the top of this place.
+    m.pane.foot = HEADER + BAR_ROW + PAD
+    let clean = s.tab is .Clean && s.stage is .Choose && !s.searching()
+    // In a low window, all about the picked thing takes the place of the figure.
+    let low = h < WON + CARD + 60.0
+    m.won = clean && s.is_won() && !(low && s.pick is .Some(_))
+    if s.stage is .Review || (s.stage is .Left && s.advice() != "") {
+        outcome(s, c, t, w, OUTCOME, true, mut v)
+        left -= OUTCOME
+    } else if m.won {
+        won(s, c, if s.still { 1.0 } else { v.spring("gain", 1.0, ui.motion.DRIFT) }, w, mut v)
+        left -= WON
+    } else if clean && !(low && s.pick is .Some(_)) {
+        hero(s, c, t, w, mut v)
+        left -= HERO
+    } else if s.pick is .None && s.page_sum(t) is .Some((label, sum)) {
+        v.col("sum", ui.Box { w: px(w), h: px(HERO), pad: ui.Insets.xy(8.0, 4.0) }) { mut v => figure(c, "sum", label, bytes(sum), c.ink, mut v) }
+        left -= HERO
+    }
+    if left < h {
+        if left < 80.0 { return }
+        v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(c.line) }), w: px(w), h: px(1.0) })
+        v.spacer("then", px(1.0), px(PAD))
+        left -= 1.0 + PAD
+    }
+    match on {
+        .Only { hit } => {
+            let acts = s.stage is .Choose && s.pick == .Some(hit)
+            let need = CARD - if acts { 0.0 } else { DOES }
+            if left < need - 20.0 { return }
+            // A picture has the room that the words leave: above them where that is much, or else beside them.
+            let above = left - need - 60.0
+            let look = portrait(s, c, t, hit, w, if above >= 110.0 { w - 16.0 } else { 128.0 }, if above >= 110.0 { std.num.min(above, 240.0) } else { ABOUT }, above >= 110.0, mut m.album)
+            look.show(c, w, mut v)
+            m.pane.foot = HEADER + BAR_ROW + PAD + h - left + look.above + need + look.more + 4.0
+            card(s, c, t, hit, false, acts, look, w, mut v)
+            v.spacer("under", px(1.0), px(10.0))
+            left -= look.above + need + look.more + 10.0
+            if hit is .Dir { dir } && s.stage is .Choose { if dir == s.dir { types(s, c, t, w, left, mut v) } else { contents(s, c, t, dir, w, left, mut v) } }
+        },
+        .Kind { rule } => if s.kind(rule) is .Some(i) { of_kind_card(s, c, t, i, w, left, mut v) },
+        .Type { ext } => largest_of_type(s, c, t, ext, w, left, mut v),
+        .Everything => if s.stage is .Review {
+            of_each_kind(s, c, t, w, left, mut v)
+        } else if clean {
+            if s.kind(SAFE) is .Some(_) { safe_kinds(s, c, w, left, mut v) } else { contents(s, c, t, s.dir, w, left, mut v) }
+        } else if s.stage is .Choose && s.tab is .Types && !s.searching() { kinds(s, c, t, w, left, mut v) } else { types(s, c, t, w, left, mut v) },
+    }
+}
+
+/// What a page is about together, for the figure beside its list.
+priv fn State.page_sum(s: State, t: fleam.Tree) -> Option<(str, u64)> {
+    if s.searching() || s.stage != Stage.Choose || s.known.sorted is .None { return .None }
+    let (label, list): (str, List) = match s.tab {
+        .Trash => { if s.known.thrown_count == 0u64 { return .None }; ("In ${bin_name()}", .Trash) },
+        .Worktrees => ("Git worktrees", .Worktrees),
+        .Growth => (if s.known.since > 0u64 { "Grew by" } else { "New this week" }, .Grew),
+        .Apps => ("Not opened for 6 months", .Unused),
+        .Files if s.page is .Some(_) || s.rows.twins => if s.rows.twins { ("Newer copies", .Spare) } else { ("Large files unchanged for 1 year", .Old) },
+        _ => return .None,
+    }
+    .Some((label, s.sum(t, list).disk))
+}
+
+/// One line of a list beside the list: a name, what that is, a bar and an amount. `does` is what a click does, and `shine` what stands out on the map meanwhile.
+priv struct Bit { name: str, note: str, hue: Paint, disk: u64, on: bool, does: Option<Msg>, shine: Shine }
+
+/// Such a list under `label`, as far as it fits into `h`.
+priv fn bits(s: State, c: Look, key: str, label: str, rows: Vec<Bit>, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let fit_in = ((h - 26.0) / THIN).to_u64()
+    if rows.len() == 0u64 || fit_in == 0u64 { return }
+    let most: u64 = 1u64
+    for r in rows { most = std.num.max(most, r.disk) }
+    let bar_w = std.f32.round(w * 0.26)
+    v.col(key, ui.Box { w: px(w) }) { mut v =>
+        v.stack("label", ui.Box { w: px(w), h: px(26.0) }) { mut v => word(fit(label, c.small, w - 16.0, false), c.small, c.dim, 8.0, 0.0, 22.0, mut v) }
+        for i in 0..std.num.min(fit_in, rows.len()) {
+            let r = rows[i]
+            let style = v.style(ui.Style {
+                bg: if r.on { .Some(c.raised) } else { .None },
+                hover_bg: if r.does is .Some(_) { .Some(c.raised) } else { .None },
+                radius: c.corner(6.0),
+            })
+            v.row_at("bit", i, ui.Box { style, w: px(w), h: px(THIN), align: .Center, pad: ui.Insets { left: 8.0 } }) { mut v =>
+                let end = w - 8.0
+                let from = end - 70.0 - bar_w
+                let left: f32 = if c.print { 30.0 } else { 26.0 }
+                let name = fit_name(r.name, c.text, from - 12.0 - left, 0u64)
+                word(name, c.text, c.ink, left, 0.0, THIN, mut v)
+                let after = left + wide(name, c.text) + 8.0
+                if after + wide(r.note, c.small) < from - 8.0 { word(r.note, c.small, c.faint, after, 0.0, THIN, mut v) }
+                // A screen of dots says which kind it is, and its color is too dark for a bar.
+                bar(c, if r.hue.screen is .Some(_) { c.dim } else { r.hue.color }, r.disk, most, ui.Rect.new(from, THIN / 2.0 - 2.5, bar_w, 5.0), mut v)
+                cell(bytes(r.disk), c.text, c.ink, end, THIN, mut v)
+                swatch(mut v, c, r.hue)
+            }
+            // The list has the same for the keyboard, so these are no buttons.
+            if s.still { continue }
+            let (does, shine) = (r.does.clone(), r.shine.clone())
+            v.on_input(|move ev| match ev.kind {
+                .Move => if !s.aims_at(shine) { .Send(Msg.Shine { on: shine.clone() }) } else { .Pass },
+                .Leave => if !s.aims_at(.Everything) { .Send(Msg.Shine { on: .Everything }) } else { .Pass },
+                .Down { button: .Left, .. } => if does is .Some(msg) { .Send(msg.clone()) } else { .Pass },
+                _ => .Pass,
+            })
+        }
+    }
+}
+
+/// The types of the files in the folder shown. A click lists only those files.
+priv fn types(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let rows: Vec<Bit> = []
+    for i in 0..std.num.min(s.bench.types.len(), 40u64) {
+        let y = s.bench.types[i]
+        let on = s.tab is .Files && s.rows.ext == .Some(y.ext.clone())
+        let form = form_of(y.ext).split(" or ")[0].replace("An ", "").replace("A ", "")
+        rows.push(Bit {
+            name: if y.ext == "" { "No type" } else { ".${y.ext}" },
+            note: if form == "" { s.bench.sorts[i].name() } else { sentence(form) },
+            hue: s.sort_paint(c, s.bench.sorts[i].index()), disk: y.disk, on,
+            does: if s.stage is .Choose { .Some(.Type { ext: if on { .None } else { .Some(y.ext.clone()) } }) } else { .None },
+            shine: .Type { ext: y.ext.clone() },
+        })
+    }
+    bits(s, c, "types", "Types in ${name_of(s, t, s.dir)}", rows, w, h, mut v)
+}
+
+/// How a kind is painted beside its name.
+priv fn State.sort_paint(s: State, c: Look, k: u64) -> Paint { if c.print { Paint { color: c.leaf[k], screen: .Some(k) } } else { Paint { color: c.dots[k] } } }
+
+/// The kinds in the folder shown. A click picks one out, as in the names above the map.
+priv fn kinds(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let rows: Vec<Bit> = []
+    for k in 0..s.here.kinds.len() {
+        if s.here.kinds[k] == 0u64 { continue }
+        let by = Sift.Sort { sort: k }
+        rows.push(Bit { name: fleam.Sort.at(k).name(), note: "", hue: s.sort_paint(c, k), disk: s.here.kinds[k], on: s.filter.legend == .Some(by), does: .Some(.Legend { by }), shine: .Everything })
+    }
+    rows.sort_by(|a: Bit, b: Bit| -> std.Ordering { b.disk.cmp(a.disk) })
+    bits(s, c, "kinds", "Kinds in ${name_of(s, t, s.dir)}", rows, w, h, mut v)
+}
+
+/// What of each kind leaves for good, and what goes to the trash.
+priv fn of_each_kind(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let rows: Vec<Bit> = []
+    let sums = Map.new<u64, u64>()
+    for j in s.load.picks { let kind = kind_no(j.rule.to_u64()); sums.insert(kind, (sums.get(kind) ?? 0u64) + t.frees(j.dir)) }
+    for rule in sums.keys() {
+        rows.push(Bit { name: title(fleam.RULES[rule].kind), note: "", hue: Paint { color: c.red }, disk: sums.get(rule) ?? 0u64, on: false, does: .None, shine: .Kind { rule } })
+    }
+    let moves: u64 = 0u64
+    for h in s.load.binned { moves += t.hit_disk(h) }
+    if s.load.binned.len() > 0u64 { rows.push(Bit { name: "To ${bin_name()}", note: many(s.load.binned.len(), "item"), hue: Paint { color: c.red }, disk: moves, on: false, does: .None, shine: .Everything }) }
+    rows.sort_by(|a: Bit, b: Bit| -> std.Ordering { b.disk.cmp(a.disk).then(by_name(a.name, b.name)) })
+    bits(s, c, "leaves", "By kind", rows, w, h, mut v)
+}
+
+/// The largest things in the folder `dir`, or in the first one below it that holds more than one.
+priv fn contents(s: State, c: Look, t: fleam.Tree, dir: u32, w: f32, h: f32, mut v: ui.View<Msg>) {
+    if h < 26.0 + THIN { return }
+    let d = dir_of(t, chain(t, s.filter, s.known.units, dir))
+    let all = inside(t, d, t.disk(d) / 200u64 + 1u64)
+    all.sort_by(|a: (What, u64), b: (What, u64)| -> std.Ordering { b.1.cmp(a.1).then(by_name(raw_name(t, a.0), raw_name(t, b.0))) })
+    let rows: Vec<Bit> = []
+    for p in all {
+        let .Some(hit) = hit_of(p.0) else { continue }
+        rows.push(Bit { name: name_at(s, t, hit), note: "", hue: s.paint(c, t, p.0), disk: p.1, on: false, does: .Some(.Pick { hit }), shine: .Only { hit } })
+    }
+    bits(s, c, "contents", "Largest in ${name_of(s, t, d)}", rows, w, h, mut v)
+}
+
+/// What the safe files are.
+priv fn safe_kinds(s: State, c: Look, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let rows: Vec<Bit> = []
+    for k in s.load.kinds {
+        if !k.is_safe() || k.rule == SAFE { continue }
+        rows.push(Bit {
+            name: title(fleam.RULES[k.rule].kind), note: many(k.rows.len(), "folder"), hue: Paint { color: if k.chosen == k.rows.len() { c.red } else { c.good } }, disk: k.frees, on: false,
+            does: .None, shine: .Kind { rule: k.rule },
+        })
+    }
+    bits(s, c, "safe", "Safe to delete", rows, w, h, mut v)
+}
+
+/// The largest files that stand out on the map for their type.
+priv fn largest_of_type(s: State, c: Look, t: fleam.Tree, ext: str, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let files: Vec<u64> = []
+    for f in s.rows.lit { if t.within(t.file_dir(f), s.dir) { files.push(f) } }
+    files.sort_by(|a: u64, b: u64| -> std.Ordering { t.file_disk(b).cmp(t.file_disk(a)) })
+    files.truncate(std.num.min(files.len(), 40u64))
+    let rows: Vec<Bit> = []
+    for file in files {
+        let hit = fleam.Hit.File { file }
+        rows.push(Bit { name: s.file_name(t, file), note: "", hue: s.paint(c, t, what_of(hit)), disk: t.file_disk(file), on: false, does: .Some(.Pick { hit }), shine: .Only { hit } })
+    }
+    bits(s, c, "largest", "Largest ${if ext == "" { "without a type" } else { ".$ext" }}", rows, w, h, mut v)
+}
+
+/// What the kind number `at` is, whether it can go, how it comes back, and which of its folders are the largest.
+priv fn of_kind_card(s: State, c: Look, t: fleam.Tree, at: u64, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let k = s.load.kinds[at]
+    let r = row_for(s, c, t, Line { item: .Kind { rule: k.rule }, depth: 0u32 })
+    let j = k.rows[0]
+    let (badge, tone) = badge_of(t, j)
+    let says = if k.rule == SAFE {
+        "Caches, and build files of projects unchanged for ${fleam.IDLE_DAYS} days. Rebuilt automatically."
+    } else if k.rule == LATELY {
+        "Build files of projects changed in the last ${fleam.IDLE_DAYS} days. The next build recreates them and takes longer."
+    } else if again(j) == 2u64 {
+        "${purpose(fleam.RULES[k.rule].kind)}. They can't be rebuilt."
+    } else {
+        "${purpose(fleam.RULES[k.rule].kind)}. Rebuilt by ${quoted(fleam.RULES[k.rule].back)}."
+    }
+    let more = wrapped(says, c.small, w - 16.0).len().saturating_sub(2u64).to_f32() * 18.0
+    let told = Told { badge, tone, says, command: "" }
+    let high = 28.0 + 6.0 + 28.0 + 40.0 + more
+    v.col("kind", ui.Box { w: px(w), h: px(high) }) { mut v =>
+        v.row("top", ui.Box { w: px(w), h: px(28.0), align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.text("name", fit(r.title, c.head, w - 32.0 - wide(r.amount, c.head), false), v.style(ink(c.head, c.ink)))
+            v.text("size", r.amount, v.style(ink(c.head, if k.chosen == k.rows.len() { c.blood } else { c.ink })))
+        }
+        v.spacer("gap", px(1.0), px(6.0))
+        telling(c, told, many(k.rows.len(), "folder"), w, more - 18.0, mut v)
+    }
+    let all = k.rows.clone()
+    all.sort_by(|a: fleam.Junk, b: fleam.Junk| -> std.Ordering { t.frees(b.dir).cmp(t.frees(a.dir)) })
+    all.truncate(std.num.min(all.len(), 40u64))
+    let rows: Vec<Bit> = []
+    for j in all {
+        let hit = fleam.Hit.Dir { dir: j.dir }
+        let name = if j.idle_days(t.scanned()) is .Some(_) { "${project_of(t, j).0} / ${name_at(s, t, hit)}" } else { full_name(s, t, hit) }
+        rows.push(Bit { name, note: "", hue: Paint { color: if s.goes(t, what_of(hit)) { c.red } else if tone is .Good { c.good } else { c.neutral() } }, disk: t.frees(j.dir), on: false, does: .Some(.Pick { hit }), shine: .Only { hit } })
+    }
+    bits(s, c, "folders", "Largest", rows, w, h - high - 6.0, mut v)
+}

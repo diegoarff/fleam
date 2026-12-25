@@ -38,7 +38,7 @@ fleam saves every scan, so repeat questions about the same disk take a fraction 
 | --- | ---: | ---: |
 | fleam, asked again | 0.13 s | 0.13 s |
 | fleam, first scan | 4.8 s | 7.7 s |
-| fleam, first scan as administrator | | 1.8 s |
+| fleam, first scan as administrator | | 1.6 s |
 | WizTree, as administrator | | 4.2 s |
 | gdu | 5.7 s | 14 s |
 | dust | 14 s | 37 s |

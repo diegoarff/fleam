@@ -42,15 +42,21 @@ struct Known {
     models: Map<u64, str> = Map.new()
 }
 
+/// Sorts the folders of a running scan's sketch so its map has the same colors.
+fn State.found_rough(mut s: State, t: fleam.Tree) {
+    let sorted = fleam.sorted(t, s.home)
+    s.known = Known { most: most_of(t, sorted), all: shares(t, sorted, 0u32), sorted: .Some(sorted) }
+}
+
 /// Takes in what was found about the tree `t`.
 fn State.found(mut s: State, t: fleam.Tree, move f: Found) {
-    let Found { junk, locked, shared, apart, worktrees, sorted, most, all, apps, grew, since, thrown, thrown_count, models } = move f
+    let Found { junk, locked, shared, apart, worktrees, sorted, most, all, apps, grew, since, thrown, thrown_count, models, large, disks } = move f
     // The question names an app of the list that ends here.
     if s.dialog is .Some(.Uninstall { app }) {
         s.dialog = .None
         for i in 0..apps.len() { if apps[i].name == s.known.apps[app].name && apps[i].by == s.known.apps[app].by { s.dialog = .Some(.Uninstall { app: i }) } }
     }
-    s.known = Known { junk, locked, shared, apart, worktrees, most, all, apps, grew, since, thrown, thrown_count, models }
+    s.known = Known { junk, locked, shared, apart, worktrees, most, all, apps, grew, since, thrown, thrown_count, models, disks }
     for g in s.known.grew {
         let more = t.hit_disk(g.hit) - g.old
         s.known.risen.insert(key_of(g.hit), (more.to_f64() / t.hit_disk(g.hit).to_f64()).to_f32())
@@ -78,11 +84,7 @@ fn State.found(mut s: State, t: fleam.Tree, move f: Found) {
         if around is .Some(i) { s.known.places[i] = p } else { s.known.places.push(p) }
     }
     s.known.sorted = .Some(sorted)
-    for f in 0..t.files {
-        if t.file_disk(f) < fleam.COPY_MIN { continue }
-        if s.is_old(t, f, YEAR) { s.known.olds.push(f) }
-        if fleam.known_file(t, s.home, f) is .Some(i) && fleam.KNOWN[i].sort is .Machines { s.known.disks.push(f) }
-    }
+    for f in large { if s.is_old(t, f, YEAR) { s.known.olds.push(f) } }
     let items: Vec<Leaving> = []
     for l in s.items {
         if l.junk is .None {
@@ -189,18 +191,11 @@ fn State.is_old(s: State, t: fleam.Tree, f: u64, days: u64) -> bool {
 
 /// What a comparison of every byte says about the files in [[State.copies]], which look the same.
 struct Proof {
-    /// For each file the first one with the same bytes, both by their [[print_name]].
+    /// For each file the first one with the same bytes, both by their [[fleam.print_name]].
     first: Map<u64, u64> = Map.new()
     /// The files that were compared or will be, and how many groups of them are left.
     asked: Map<u64, bool> = Map.new()
     left: u64 = 0u64
-}
-
-/// A number for file `f` as it is now. Once it changes, it has another one.
-fn print_name(t: fleam.Tree, f: u64) -> u64 {
-    let p = fleam.file_path(t, f)
-    p.push_str("\n${t.file_size(f)} ${t.file_mtime(f)}")
-    fleam.fnv(p.view_of())
 }
 
 /// Has every byte compared of those copies in the folder shown that nobody compared yet.
@@ -212,7 +207,7 @@ fn State.compare(mut s: State, t: fleam.Tree) {
         let new = false
         let twins = Twins { names: [], paths: [], size: t.file_size(g[0]) }
         for f in g {
-            let name = print_name(t, f)
+            let name = fleam.print_name(t, f)
             new = new || !s.proof.asked.contains(name)
             twins.names.push(name)
             twins.paths.push(fleam.file_path(t, f))
@@ -231,13 +226,13 @@ fn State.settle(mut s: State, t: fleam.Tree) {
     let out: Vec<Vec<u64>> = []
     for g in all {
         let names: Vec<u64> = []
-        for f in g { names.push(print_name(t, f)) }
+        for f in g { names.push(fleam.print_name(t, f)) }
         if names.any(|name: u64| -> bool { !s.proof.first.contains(name) }) { out.push(g.clone()); continue }
         let left = g.clone()
         while left.len() > 1u64 {
             let (same, others): (Vec<u64>, Vec<u64>) = ([], [])
-            let first = s.proof.first.get(print_name(t, left[0])) ?? 0u64
-            for f in left { if (s.proof.first.get(print_name(t, f)) ?? 0u64) == first { same.push(f) } else { others.push(f) } }
+            let first = s.proof.first.get(fleam.print_name(t, left[0])) ?? 0u64
+            for f in left { if (s.proof.first.get(fleam.print_name(t, f)) ?? 0u64) == first { same.push(f) } else { others.push(f) } }
             if same.len() > 1u64 { out.push(same) }
             left = others
         }
@@ -253,8 +248,8 @@ fn State.shows(s: State, t: fleam.Tree, g: Vec<u64>) -> bool {
 
 /// Why `h` cannot leave, or `None`.
 fn State.stays(s: State, t: fleam.Tree, h: fleam.Hit) -> Option<str> {
-    let .Some(all) = s.known.sorted else { return .Some("fleam is still looking at it") }
-    if s.in_trash(t, place(t, h)) { return .Some("it is in the ${bin_name()} already") }
+    let .Some(all) = s.known.sorted else { return .Some("still scanning") }
+    if s.in_trash(t, place(t, h)) { return .Some("already in ${bin_name()}") }
     fleam.stays(t, s.home, all, h)
 }
 
@@ -262,15 +257,15 @@ fn State.stays(s: State, t: fleam.Tree, h: fleam.Hit) -> Option<str> {
 fn State.theirs(s: State, t: fleam.Tree, h: fleam.Hit) -> Option<str> {
     if s.app_of(t, h) is .Some(i) {
         let a = s.known.apps[i]
-        return .Some(if s.is_app(i, h) { "${if a.game { "a game" } else { "an app" }} is better uninstalled" } else { "part of ${a.name}, which may not work without it" })
+        return .Some(if s.is_app(i, h) { "uninstall this ${if a.game { "game" } else { "app" }} instead" } else { "part of ${a.name}; uninstall ${a.name} instead" })
     }
     if h is .Dir { dir } {
         let held: Vec<u64> = []
         for i in 0..s.known.apps.len() { if t.within(s.known.apps[i].dir, dir) && s.known.apps[i].dir != dir { held.push(i) } }
-        if held.len() == 1u64 { return .Some("${s.known.apps[held[0]].name} is in it, and is better uninstalled") }
+        if held.len() == 1u64 { return .Some("contains ${s.known.apps[held[0]].name}; uninstall it instead") }
         if held.len() > 1u64 {
             let name = if held.any(|i: u64| -> bool { !s.known.apps[i].game }) { "apps" } else { "games" }
-            return .Some("${held.len()} $name are in it, such as ${s.known.apps[held[0]].name}, and are better uninstalled")
+            return .Some("contains ${held.len()} $name (including ${s.known.apps[held[0]].name}); uninstall them instead")
         }
     }
     // What a tool keeps its own records of, or a folder around it that is.
@@ -294,19 +289,19 @@ fn State.riskiest(s: State, t: fleam.Tree) -> Option<fleam.Hit> {
 /// What is bad about removing `h`, or `None`.
 fn State.risk(s: State, t: fleam.Tree, h: fleam.Hit) -> Option<str> {
     if s.loses(t, h) is .Some(why) { return .Some(why) }
-    if h is .Dir { dir } && s.locked_of(dir) is .Some(_) { return .Some("its git worktree is locked, so something may be using it") }
+    if h is .Dir { dir } && s.locked_of(dir) is .Some(_) { return .Some("git worktree is locked") }
     for j in s.known.junk { if h == (fleam.Hit.Dir { dir: j.dir }) && lost_with(j) is .Some(lost) { return .Some("you may lose $lost") } }
     for f in s.known.disks {
         if !covers(t, h, .File { file: f }) { continue }
         let what = if fleam.known_file(t, s.home, f) is .Some(i) { fleam.KNOWN[i].what.clone() } else { "" }
-        return .Some(if h is .File { .. } { what } else { "it holds ${shown(t.file_name(f))}, $what" })
+        return .Some(if h is .File { .. } { what } else { "contains ${shown(t.file_name(f))} ($what)" })
     }
     if h is .File { file } && s.copies is .Some(all) {
         for g in all {
             if !g.contains(file) { continue }
             let kept = false
             for f in g { kept = kept || !(f == file || s.goes(t, .File { file: f })) }
-            if !kept { return .Some("no copy of this file will be left") }
+            if !kept { return .Some("this would delete the last copy") }
         }
     }
     .None

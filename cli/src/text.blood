@@ -117,17 +117,17 @@ pub fn Page.origin(mut p: Page, o: Origin) {
     let when = if o.source == "saved" {
         "saved scan from ${age(o.age_seconds)} ago"
     } else if o.source == "refreshed" {
-        "changes since the last scan measured now"
+        "refreshed now"
     } else {
-        "every file measured now"
+        "full scan"
     }
     p.ink(DIM, when)
     if o.source == "saved" && (o.drift >= 1_048_576i64 || o.drift <= -1_048_576i64) {
         p.ink(DIM, if o.drift > 0i64 { "; ${size(o.drift.to_u64())} more in use since" } else { "; ${size((-o.drift).to_u64())} less in use since" })
     }
-    if o.unexplained >= 67_108_864u64 { p.ink(YELLOW, "; ${size(o.unexplained)} more came into use, outside this folder or in a file that only --full sees") }
-    if o.unreadable > 0u64 { p.ink(YELLOW, "; ${entries(o.unreadable)} could not be read") }
-    if o.skipped_mounts.len() > 0u64 { p.ink(DIM, "; ${many(o.skipped_mounts.len(), "mount")} inside skipped") }
+    if o.unexplained >= 67_108_864u64 { p.ink(YELLOW, "; ${size(o.unexplained)} unexplained growth (outside this folder or needs --full)") }
+    if o.unreadable > 0u64 { p.ink(YELLOW, "; ${entries(o.unreadable)} unreadable") }
+    if o.skipped_mounts.len() > 0u64 { p.ink(DIM, "; ${many(o.skipped_mounts.len(), "mount")} skipped") }
     p.put("\n")
 }
 
@@ -143,7 +143,7 @@ priv fn Page.dir_rows(mut p: Page, rows: Vec<DirRow>, whole: u64) {
         p.put(p.path(r.path))
         p.ink(DIM, "  ${entries(r.entries)}")
         if r.changed_days is .Some(days) { p.ink(DIM, ", ${changed(days)}") }
-        if r.unreadable { p.ink(YELLOW, ", cannot be read") }
+        if r.unreadable { p.ink(YELLOW, ", unreadable") }
         if r.frees < r.disk - r.disk / 20u64 { p.ink(YELLOW, ", deleting frees ${size(r.frees)}") }
         p.put("\n")
         p.known(r.about, r.fix)
@@ -152,7 +152,7 @@ priv fn Page.dir_rows(mut p: Page, rows: Vec<DirRow>, whole: u64) {
 
 /// Says how many rows there are after the first `shown`.
 priv fn Page.more(mut p: Page, more: u64, shown: u64, what: str) {
-    if more > 0u64 { p.ink(DIM, "          and ${many(more, what)}; --top ${shown + more} lists them\n") }
+    if more > 0u64 { p.ink(DIM, "          and ${many(more, what)} (--top ${shown + more} to show all)\n") }
 }
 
 /// A line under a row that says what it is and what to do about it.
@@ -168,7 +168,7 @@ priv fn Page.file_rows(mut p: Page, rows: Vec<FileRow>) {
         p.put(p.path(r.path))
         p.ink(DIM, "  ${changed(r.changed_days)}")
         if r.links > 1u64 { p.ink(YELLOW, ", ${r.links} hard links") }
-        if r.size > r.disk * 2u64 { p.ink(DIM, ", ${size(r.size)} long but sparse or compressed") }
+        if r.size > r.disk * 2u64 { p.ink(DIM, ", ${size(r.size)} logical (sparse or compressed)") }
         p.put("\n")
         p.known(r.about, r.fix)
     }
@@ -180,7 +180,7 @@ pub fn Page.files(mut p: Page, l: Files, older: u64) {
     p.put("\n")
     p.file_rows(l.files)
     if l.files.len() + l.more == 0u64 {
-        p.put("No files of ${size(BIG)} or more here${if older > 0u64 { " that nobody changed for ${many(older, "day")}" } else { "" }}.\n")
+        p.put("No files >= ${size(BIG)}${if older > 0u64 { " unchanged for ${many(older, "day")}" } else { "" }}.\n")
     }
     p.more(l.more, l.files.len(), "smaller file")
 }
@@ -194,7 +194,7 @@ pub fn Page.types(mut p: Page, l: Types) {
         p.left(if r.ext == "" { "no type" } else { shown(r.ext) }, 14u64)
         p.ink(DIM, "${many(r.files, "file")}\n")
     }
-    if l.types.len() + l.more == 0u64 { p.put("No files of ${size(BIG)} or more here.\n") }
+    if l.types.len() + l.more == 0u64 { p.put("No files >= ${size(BIG)}.\n") }
     p.more(l.more, l.types.len(), "smaller type")
 }
 
@@ -206,24 +206,24 @@ pub fn Page.apps(mut p: Page, l: Apps, idle: u64) {
         p.right(size(r.disk), 8u64)
         p.put("  ")
         p.put(shown(r.name))
-        p.ink(DIM, if r.opened_days is .Some(d) { if d == 0u64 { "  opened today" } else { "  opened ${d}d ago" } } else { "  no record of when it was opened" })
+        p.ink(DIM, if r.opened_days is .Some(d) { if d == 0u64 { "  opened today" } else { "  opened ${d}d ago" } } else { "  last opened unknown" })
         p.put("\n          ")
         p.ink(DIM, shown(r.remove))
         p.put("\n")
     }
     if l.apps.len() + l.more == 0u64 {
-        p.put("No ${if std.os.target() is .Windows { "installed programs or games" } else { "games of Steam" }} here")
-        p.put(if idle > 0u64 { " that are known to be unopened for ${many(idle, "day")}.\n" } else { ".\n" })
+        p.put("No ${if std.os.target() is .Windows { "installed apps or games" } else { "Steam games" }} found")
+        p.put(if idle > 0u64 { " unopened for ${many(idle, "day")}.\n" } else { ".\n" })
     }
-    if l.unknown > 0u64 { p.put("There is no record of when ${many(l.unknown, "more app")} ${if l.unknown == 1u64 { "was" } else { "were" }} opened. Without --idle, the list has all.\n") }
+    if l.unknown > 0u64 { p.put("${many(l.unknown, "more app")} omitted (last-opened date unknown; omit --idle to show all).\n") }
     p.more(l.more, l.apps.len(), "smaller app")
 }
 
 pub fn Page.copies(mut p: Page, l: Copies) {
     p.origin(l.origin)
     p.put("\n")
-    if l.groups.len() + l.more == 0u64 { p.put("No two of your files of 10M or more hold the same. Files with a second name (hard link) are left out.\n"); return }
-    p.ink(BOLD, "${size(l.wasted)} in copies\n")
+    if l.groups.len() + l.more == 0u64 { p.put("No duplicate files >= 10M found (hard links excluded).\n"); return }
+    p.ink(BOLD, "${size(l.wasted)} in duplicates\n")
     for g in l.groups {
         p.put("\n")
         p.right(size(g.wasted), 8u64)
@@ -242,35 +242,35 @@ pub fn Page.overview(mut p: Page, o: Overview) {
     if o.elsewhere > 0u64 {
         p.right(size(o.elsewhere), 8u64)
         p.right(percent(o.elsewhere, o.disk), 5u64)
-        p.ink(DIM, "  everywhere else")
+        p.ink(DIM, "  other")
         p.put("\n")
     }
     if o.unseen >= JUNK_MIN * 1024u64 {
         p.right(size(o.unseen), 8u64)
-        p.ink(DIM, "         in use on the disk, but in no file you can read")
-        if std.os.target() is .Windows { p.ink(DIM, "; --admin finds it") }
+        p.ink(DIM, "         in use, unreadable")
+        if std.os.target() is .Windows { p.ink(DIM, "; run with --admin") }
         p.put("\n")
     }
     if o.sorts.len() > 1u64 {
-        p.head("What it is for")
+        p.head("By category")
         for r in o.sorts { p.right(size(r.disk), 8u64); p.right(percent(r.disk, o.disk), 5u64); p.put("  ${r.sort}\n") }
     }
     if o.junk.len() > 0u64 {
-        p.head("What can go")
+        p.head("Cleanable")
         for k in o.junk {
             p.right(size(k.frees), 8u64)
             p.put("  ")
             p.left(k.kind, 18u64)
             p.ink(DIM, "${many(k.dirs, "dir")}, restored by ${k.back}")
-            if !k.safe { p.ink(YELLOW, "; clean takes it only with --kind ${k.kind}") }
+            if !k.safe { p.ink(YELLOW, "; requires --kind ${k.kind}") }
             p.put("\n")
         }
         p.ink(GREEN, "fleam clean ${p.path(o.path)}")
-        p.put(" would free ${size(o.clean_frees)}: safe kinds, in projects idle for ${IDLE_DAYS} days or more\n")
+        p.put(" would free ${size(o.clean_frees)} (safe kinds, projects idle ${IDLE_DAYS}+ days)\n")
     }
     if o.worktrees > 0u64 {
         p.ink(GREEN, "fleam worktrees ${p.path(o.path)}")
-        p.put(" lists ${many(o.worktrees, "git worktree")} with ${size(o.worktree_frees)}\n")
+        p.put(" (${many(o.worktrees, "git worktree")}, ${size(o.worktree_frees)})\n")
     }
     if o.files.len() > 0u64 { p.head("Largest files"); p.file_rows(o.files) }
 }
@@ -298,13 +298,13 @@ pub fn Page.junk(mut p: Page, l: JunkList) {
         p.left(r.kind, 18u64)
         p.put(p.path(r.path))
         if r.idle_days is .Some(d) { p.ink(DIM, "  project idle ${d}d") }
-        if !r.safe { p.ink(YELLOW, "  clean takes it only with --kind ${r.kind}") }
+        if !r.safe { p.ink(YELLOW, "  requires --kind ${r.kind}") }
         if !r.safe { p.ink(DIM, ", restored by ${r.back}") }
         p.put("\n")
     }
     p.more(l.more, l.junk.len(), "smaller folder")
     let n = l.junk.len() + l.more
-    p.put(if n == 0u64 { "No such directories of 1M or more here.\n" } else if n == 1u64 { "deleting it would free ${size(l.frees)}\n" } else {
+    p.put(if n == 0u64 { "No matching directories >= 1M.\n" } else if n == 1u64 { "deleting it would free ${size(l.frees)}\n" } else {
         "deleting all $n would free ${size(l.frees)}\n"
     })
 }
@@ -315,8 +315,8 @@ pub fn Page.worktrees(mut p: Page, w: Worktrees) {
     let (all, safe, last): (u64, u64, str) = (w.worktrees.len(), 0u64, "")
     for r in w.worktrees {
         let ok = r.state == Fate.Clean.word() || r.state == Fate.Unpushed.word()
-        let head = if ok { "No work would be lost" } else if r.state == Fate.Ignored.word() { "Only files that git ignores would be lost" } else {
-            "Look at these first"
+        let head = if ok { "Safe to remove" } else if r.state == Fate.Ignored.word() { "Ignored files only" } else {
+            "Check before removing"
         }
         if head != last {
             if last != "" { p.put("\n") }
@@ -333,17 +333,17 @@ pub fn Page.worktrees(mut p: Page, w: Worktrees) {
         if ok { safe += 1u64 }
         if r.remove is .Some(command) { p.put("          $command\n") }
     }
-    if all == 0u64 { p.put("No linked git worktrees here.\n") } else {
+    if all == 0u64 { p.put("No linked git worktrees found.\n") } else {
         p.put("\n")
-        p.ink(BOLD, "$safe of $all can go without losing work")
-        if safe > 0u64 { p.put(", which frees ${size(w.safe_frees)}") }
-        if safe < all { p.put(". All of them hold ${size(w.frees)}") }
-        p.put(". fleam itself removes none.\n")
+        p.ink(BOLD, "$safe of $all safe to remove")
+        if safe > 0u64 { p.put(", freeing ${size(w.safe_frees)}") }
+        if safe < all { p.put(" (${size(w.frees)} total)") }
+        p.put(". Nothing removed.\n")
     }
     for s in w.stale {
-        p.put("git still lists ${many(s.paths.len(), "worktree")} that ${if s.paths.len() == 1u64 { "is" } else { "are" }} gone")
-        p.put(if s.prune is .Some(does) { ". To clear that: $does" } else {
-            ". `git worktree prune` in ${p.path(s.repository)} would clear that, but could lose a worktree that was moved, or commits that no branch has"
+        p.put("git still lists ${many(s.paths.len(), "removed worktree")}")
+        p.put(if s.prune is .Some(does) { ". Clear with: $does" } else {
+            ". 'git worktree prune' in ${p.path(s.repository)} would clear it, but may drop a moved worktree or unbranched commits"
         })
         p.put("\n")
     }
@@ -354,7 +354,7 @@ pub fn Page.grown(mut p: Page, g: Grown) {
     p.put("\n")
     p.put("${size(g.before)} to ${size(g.now)} in ${age(g.since_seconds)}\n")
     if g.grew.len() + g.more == 0u64 {
-        p.put(if g.now < g.before + JUNK_MIN { "Nothing here grew by 1M or more" } else { "The difference is in folders that the earlier scan could not open" })
+        p.put(if g.now < g.before + JUNK_MIN { "Nothing grew by 1M or more" } else { "Growth is in folders that were unreadable in the earlier scan" })
         p.put(".\n")
     }
     for r in g.grew {

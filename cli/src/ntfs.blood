@@ -7,6 +7,8 @@ namespace fleam
 
 /// How much of the table one read takes.
 const PIECE: u64 = 1_048_576u64
+/// A stretch of this length without a file is not read.
+const HOLE: u64 = 65_536u64
 /// Reads that bypass the system's cache start and end on this boundary, in memory and on the drive.
 const PAGE: u64 = 4096u64
 /// `ERROR_IO_PENDING`: the read has started.
@@ -25,6 +27,7 @@ const TIMES: u32 = 0x10u32
 const ATTRIBUTE_LIST: u32 = 0x20u32
 const FILE_NAME: u32 = 0x30u32
 const DATA: u32 = 0x80u32
+const BITMAP: u32 = 0xB0u32
 const REPARSE: u32 = 0xC0u32
 const LAST: u32 = 0xFFFF_FFFFu32
 
@@ -32,8 +35,8 @@ const LAST: u32 = 0xFFFF_FFFFu32
 @derive(Copy)
 priv struct Run { at: u64, len: u64 }
 
-/// Where the file table lies.
-priv struct Table { runs: Vec<Run>, record: u64, count: u64 }
+/// Where the file table lies, and a bit for each record that says whether it is in use.
+priv struct Table { runs: Vec<Run>, record: u64, count: u64, used: std.bytes.Bytes }
 
 /// One read of the table: a place on the drive and the number of its first record.
 @derive(Copy)
@@ -203,7 +206,8 @@ priv fn find_table(d: Drive, mut buf: Buffer) -> Option<Table> needs { std.os.Li
 
     let from = buf.from
     if !d.read(mut buf, start, PAGE) || !mend(mut buf.bytes, from, record) { return .None }
-    let table = Table { runs: [], record, count: 0u64 }
+    let table = Table { runs: [], record, count: 0u64, used: std.bytes.Bytes.new() }
+    let bits: Vec<Run> = []
     let list: Vec<Run> = []
     let listed = std.bytes.Bytes.new()
     each_attribute(buf.bytes.view_range(from, from + record)) { kind, attr =>
@@ -211,6 +215,7 @@ priv fn find_table(d: Drive, mut buf: Buffer) -> Option<Table> needs { std.os.Li
             push_runs(attr, cluster, mut table.runs)
             table.count = std.bytes.load_u64_le(attr, 0x38u64) / record
         }
+        if kind == BITMAP && attr[8u64] != 0u8 { push_runs(attr, cluster, mut bits) }
         if kind == ATTRIBUTE_LIST { if attr[8u64] != 0u8 { push_runs(attr, cluster, mut list) } else { listed.push_bytes(value(attr)) } }
     }
     for r in list { if r.len <= PIECE && d.read(mut buf, r.at, r.len) { listed.push_bytes(buf.bytes.view_range(from, from + r.len)) } }
@@ -222,7 +227,7 @@ priv fn find_table(d: Drive, mut buf: Buffer) -> Option<Table> needs { std.os.Li
         let len = std.bytes.load_u16_le(e, 4u64).to_u64()
         if len < 26u64 { break }
         let n = std.bytes.load_u64_le(e, 16u64) & TABLE
-        if std.bytes.load_u32_le(e, 0u64) == DATA && n != 0u64 && !more.contains(n) { more.push(n) }
+        if (std.bytes.load_u32_le(e, 0u64) == DATA || std.bytes.load_u32_le(e, 0u64) == BITMAP) && n != 0u64 && !more.contains(n) { more.push(n) }
         i += len
     }
     for n in more {
@@ -232,6 +237,16 @@ priv fn find_table(d: Drive, mut buf: Buffer) -> Option<Table> needs { std.os.Li
         if !d.read(mut buf, page, PAGE) || !mend(mut buf.bytes, inside, record) { return .None }
         each_attribute(buf.bytes.view_range(inside, inside + record)) { kind, attr =>
             if kind == DATA && attr[9u64] == 0u8 && attr[8u64] != 0u8 { push_runs(attr, cluster, mut table.runs) }
+            if kind == BITMAP && attr[8u64] != 0u8 { push_runs(attr, cluster, mut bits) }
+        }
+    }
+    for b in bits {
+        let done: u64 = 0u64
+        while done < b.len {
+            let len = std.num.min(PIECE, b.len - done)
+            if !d.read(mut buf, b.at + done, len) { return .None }
+            table.used.push_bytes(buf.bytes.view_range(from, from + len))
+            done += len
         }
     }
     let held: u64 = 0u64
@@ -250,14 +265,28 @@ priv fn place(t: Table, n: u64) -> Option<u64> {
     .None
 }
 
+/// Whether any of the `n` records from `first` on is in use.
+priv fn Table.uses(t: Table, first: u64, n: u64) -> bool {
+    let bits = t.used.view_of()
+    for i in first / 8u64..(first + n + 7u64) / 8u64 { if i >= bits.len || bits[i] != 0u8 { return true } }
+    false
+}
+
 priv fn pieces(t: Table) -> Vec<Piece> {
     let out: Vec<Piece> = []
     let first: u64 = 0u64
     for r in t.runs {
         let done: u64 = 0u64
         while done < r.len && first < t.count {
-            let len = std.num.min(PIECE, r.len - done)
-            out.push(Piece { at: r.at + done, len, first: first.to_u32() })
+            let len = std.num.min(HOLE, r.len - done)
+            let (at, n) = (r.at + done, out.len())
+            if t.uses(first, len / t.record) {
+                if n > 0u64 && out[n - 1u64].at + out[n - 1u64].len == at && out[n - 1u64].len + len <= PIECE {
+                    out[n - 1u64].len += len
+                } else {
+                    out.push(Piece { at, len, first: first.to_u32() })
+                }
+            }
             done += len
             first += len / t.record
         }

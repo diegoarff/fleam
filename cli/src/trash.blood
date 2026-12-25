@@ -17,13 +17,13 @@ const SHARED_BY_MANY: [str; 14] = [
 /// Why row or file `h` has to stay, or `None`.
 pub fn stays(t: Tree, home: [u8], s: Sorted, h: Hit) -> Option<str> {
     let (dir, known) = match h { .Dir { dir } => (dir, known_dir(t, home, dir)), .File { file } => (t.file_dir(file), known_file(t, home, file)) }
-    if known is .Some(i) && KNOWN[i].sort is .System || s.sort(dir) is .System { return .Some("it is part of the system") }
+    if known is .Some(i) && KNOWN[i].sort is .System || s.sort(dir) is .System { return .Some("system folder or file") }
     if h is .Dir { dir } {
         let path = t.path(dir)
         // A folder that holds the home directory, or is it.
         let above = home.len >= path.len() && home[..path.len()].eq(path.view_of()) && (home.len == path.len() || home[path.len()] == '/')
-        if dir == 0u32 || above { return .Some("it holds more than one thing: open it and choose inside") }
-        for at in SHARED_BY_MANY { if is_at(t, home, dir, at) { return .Some("many programs share it: open it and choose inside") } }
+        if dir == 0u32 || above { return .Some("open it to select items inside") }
+        for at in SHARED_BY_MANY { if is_at(t, home, dir, at) { return .Some("shared by multiple apps; open it to select items inside") } }
     }
     .None
 }
@@ -34,9 +34,9 @@ pub fn hit_path(t: Tree, h: Hit) -> str { match h { .Dir { dir } => path_text(t,
 /// What the row says about something that [[is_text]] refuses.
 fn unnamed() -> str {
     if std.os.target() is .Windows {
-        "a name in its path is not text or ends with a dot or a space, so fleam leaves it alone"
+        "path has invalid UTF-8 or a trailing dot or space"
     } else {
-        "its name is not text, and fleam cannot move it"
+        "path has invalid UTF-8"
     }
 }
 
@@ -58,7 +58,7 @@ const GONE: str = "already gone"
 pub struct Moved { was: str, now: str }
 
 /// Moves `picks` to the trash. Each gets a row that says so, or why not, and the folders that lost or got something are added to `touched`.
-fn discard(t: Tree, home: str, picks: Vec<Hit>, mut rows: Vec<CleanRow>, mut touched: Vec<u32>) -> Vec<Moved>
+fn discard(t: Tree, home: str, picks: Vec<Hit>, mut rows: Vec<CleanRow>, mut touched: Vec<u32>, sweep: Sweep) -> Vec<Moved>
     needs { std.sys.Fs, std.sys.Clock, std.os.Libc, DiskSys }
 {
     let moved: Vec<Moved> = []
@@ -70,16 +70,16 @@ fn discard(t: Tree, home: str, picks: Vec<Hit>, mut rows: Vec<CleanRow>, mut tou
         let row = CleanRow {
             path: path.clone(), kind: "", safe: false, back: "", frees: match h { .Dir { dir } => t.frees(dir), .File { file } => t.file_disk(file) }, idle_days: .None, state: .Moved, why: .None,
         }
-        if stays(t, home, s, h) is .Some(why) { row.stays(Stay { state: .Kept, why }) } else if !is_text(t, h) {
+        if sweep.stop.load(.Relaxed) { row.stays(halted()) } else if stays(t, home, s, h) is .Some(why) { row.stays(Stay { state: .Kept, why }) } else if !is_text(t, h) {
             // `path` may be that of something else.
             row.stays(Stay { state: .Denied, why: unnamed() })
         } else if !(try { std.sys.Fs.exists(path)? } catch { _ => true }) {
             // Nothing is left to do but to forget it.
             row.stays(Stay { state: .Gone, why: GONE })
             touched.push(up)
-        } else if h is .Dir { dir } && !is_same(t, dir) { row.stays(Stay { state: .Changed, why: "it changed since the scan" }) } else {
+        } else if h is .Dir { dir } && !is_same(t, dir) { row.stays(Stay { state: .Changed, why: "changed since the scan" }) } else {
             match to_trash(home, path) {
-                .Ok(now) => { moved.push(Moved { was: path.clone(), now }); touched.push(up) },
+                .Ok(now) => { moved.push(Moved { was: path.clone(), now }); touched.push(up); let _ = sweep.items.fetch_add(1u64, .Relaxed); () },
                 .Err(why) => row.stays(Stay { state: .Denied, why }),
             }
         }
@@ -123,7 +123,7 @@ priv fn bins(t: Tree, home: str) -> Vec<u32> {
 pub struct Thrown { hit: Hit, was: str }
 
 /// What is in the trash folders `trash`, the largest first and without small files; and how many things there are with those.
-pub fn thrown(t: Tree, trash: Vec<u32>) -> (Vec<Thrown>, u64) needs { std.sys.Fs } {
+pub fn thrown(t: Tree, trash: Vec<u32>) -> (Vec<Thrown>, u64) needs { std.sys.Fs, std.tasks.Tasks } {
     let windows = std.os.target() is .Windows
     let out: Vec<Thrown> = []
     let count: u64 = 0u64
@@ -135,10 +135,13 @@ pub fn thrown(t: Tree, trash: Vec<u32>) -> (Vec<Thrown>, u64) needs { std.sys.Fs
             for e in try { std.sys.Fs.list(notes)? } catch { _ => [] } {
                 if if windows { e.name.starts_with("$$I") } else { e.name.ends_with(".trashinfo") } { count += 1u64 }
             }
+            let hits: Vec<Hit> = []
             let c = d + 1u32
-            while c < t.end(d) { if origin_of(notes, t.name(c)) is .Some(was) { out.push(Thrown { hit: .Dir { dir: c }, was }) }; c = t.end(c) }
-            let (from, to) = t.files_in(d)
-            for f in from..to { if origin_of(notes, t.file_name(f)) is .Some(was) { out.push(Thrown { hit: .File { file: f }, was }) } }
+            while c < t.end(d) { hits.push(.Dir { dir: c }); c = t.end(c) }
+            for f in t.files_in(d).0..t.files_in(d).1 { hits.push(.File { file: f }) }
+            // Each has a note in a file of its own.
+            let paths = std.tasks.par_map_dynamic(hits, 8u64) { h => origin_of(notes, match h { .Dir { dir } => t.name(dir), .File { file } => t.file_name(file) }) }
+            for i in 0..hits.len() { if paths[i] is .Some(was) { out.push(Thrown { hit: hits[i], was: was.clone() }) } }
         }
     }
     out.sort_by(|a: Thrown, b: Thrown| -> std.Ordering { t.hit_disk(b.hit).cmp(t.hit_disk(a.hit)) })
@@ -172,11 +175,8 @@ pub fn before_trash(path: str) -> str needs { std.sys.Fs } {
     origin_of("${std.path.parent(up) ?? ""}/info", leaf) ?? path.clone()
 }
 
-/// Puts things back where they were, brings the saved tree up to date, and answers which of them had to stay in the trash.
-pub fn restore(store: str, got: Answer, home: str, moved: Vec<Moved>, workers: u64) -> Vec<Moved>
-    needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, DiskSys }
-{
-    let t = got.tree()
+/// Puts things back where they were, and answers which of them had to stay in the trash, and the folders that lost or got something, for [[update]].
+pub fn restore(t: Tree, home: str, moved: Vec<Moved>) -> (Vec<Moved>, Vec<u32>) needs { std.sys.Fs, std.os.Libc, DiskSys } {
     let touched = bins(t, home)
     let left: Vec<Moved> = []
     for m in moved {
@@ -196,8 +196,7 @@ pub fn restore(store: str, got: Answer, home: str, moved: Vec<Moved>, workers: u
         while at_path(t, up) is .None && up.len() > 1u64 { up = try { std.path.parent(up)? } catch { _ => "" } }
         if at_path(t, up) is .Some(d) { touched.push(d) }
     }
-    if left.len() < moved.len() { update(store, got, touched, workers) }
-    left
+    (left, if left.len() < moved.len() { touched } else { [] })
 }
 
 /// Finds out where the Recycle Bin put what was just moved there.
@@ -251,19 +250,19 @@ priv fn to_trash(home: str, path: str) -> Result<str, str> needs { std.sys.Fs, s
         return if DiskSys.file_operation(mut into) == 0i32 && std.bytes.load_u32_le(b.view_of(), 36u64) == 0u32 {
             .Ok("")
         } else {
-            .Err("it is in use, its path is too long, or you may not move it")
+            .Err("in use, path too long, or permission denied")
         }
     }
     // The trash of the home folder, or else that of its own disk.
     for trash in [std.path.join(home, ".local/share/Trash"), "${mount_of(path)}/${own_trash()}"] {
         match put_in(trash, path) {
             .Ok(now) => return .Ok(now),
-            .Err(kind) => if kind is .Denied { return .Err("you may not move it") } else if kind == (std.sys.IoKind.Other { code: std.os.ENOSPC }) {
-                return .Err("the disk is too full to note where it was, so delete something for good first")
+            .Err(kind) => if kind is .Denied { return .Err("permission denied") } else if kind == (std.sys.IoKind.Other { code: std.os.ENOSPC }) {
+                return .Err("disk too full for trash metadata; delete something permanently first")
             },
         }
     }
-    .Err("its disk has no trash that you may write to")
+    .Err("no writable trash on this disk")
 }
 
 /// The mount point that holds `path`; empty for `/`.
