@@ -62,7 +62,7 @@ fleam skips any folder that a program uses, that holds git-tracked files, or tha
 
 ## Build
 
-Build from source with [Blood](https://blood-lang.org) 0.0.22. See the [manual](docs/manual.md#build) for `fleam-window` dependencies and building for Windows on Linux.
+Build from source with [Blood](https://blood-lang.org) 0.0.23. See the [manual](docs/manual.md#build) for `fleam-window` dependencies and building for Windows on Linux.
 
 ```console
 $ blood build fleam.main -o bin/fleam

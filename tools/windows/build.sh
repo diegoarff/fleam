@@ -25,7 +25,7 @@ build() {
   shift 3
   "${BLOOD:-blood}" build "$entry" --emit-ir --target x86_64-pc-windows-msvc -o "$ir"
   flags=$(sed -n 's/^cflags: //p' "$ir/MANIFEST.txt")
-  printf '%s\0' "$ir"/*.ll | xargs -0 -P "$(nproc)" -I{} "$llvm/clang" $flags -c {} -o {}.obj
+  printf '%s\0' "$ir"/*.ll | xargs -0 -P "$(nproc)" -I{} "$llvm/clang" $flags -flto=thin -c {} -o {}.obj
   # The window's Direct3D and DirectWrite code, and its typeface.
   if [ -d "$ir/native" ]; then
     find "$ir/native" -name '*.c' -print0 | xargs -0 -P "$(nproc)" -I{} "$llvm/clang" \

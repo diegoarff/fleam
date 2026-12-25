@@ -134,7 +134,7 @@ priv fn Worktree.examine(mut w: Worktree, git: Option<Git>) needs { std.sys.Fs, 
     if is_foreign(own) { fail Unsure { why: if std.os.target() is .Windows { "created in WSL; check from WSL" } else { "created on Windows; check from Windows" } } }
     // It is `worktrees/NAME` in the folder of the repository.
     let common = std.path.parent(std.path.parent(own) ?? "") ?? ""
-    w.repository = if common.ends_with("/.git") { std.path.parent(common) ?? common } else { common.clone() }
+    w.repository = if common.ends_with("/.git") { std.path.parent(common) ?? common.clone() } else { common.clone() }
     if is_missing(common) { w.fate = .Gone; return }
     if is_missing(own) { fail Unsure { why: "no longer listed by its repository" } }
     let listed = below(own, text_at("$own/gitdir"))
