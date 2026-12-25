@@ -45,8 +45,9 @@ const GAME: str = "next game launch"
 const HISTORY: str = "next app launch, but not JetBrains or Android Studio Local History"
 const RERUN: str = "next tool run"
 const PLAYWRIGHT: str = "`npx playwright install`"
+const PAGES: str = "next use of the browser or app"
 
-pub const RULES: [Rule; 128] = [
+pub const RULES: [Rule; 140] = [
     Rule { kind: "node_modules", name: "node_modules", place: .Beside { file: "package.json" }, safe: true, back: INSTALL },
     Rule { kind: "rust-build", name: "target", place: .Beside { file: "Cargo.toml" }, safe: true, back: "`cargo build`" },
     Rule { kind: "web-build", name: ".next", place: .Beside { file: "package.json" }, safe: true, back: WEB },
@@ -76,6 +77,9 @@ pub const RULES: [Rule; 128] = [
     Rule { kind: "python-cache", name: ".nox", place: .Beside { file: "noxfile.py" }, safe: true, back: RERUN },
     Rule { kind: "zig-build", name: ".zig-cache", place: .Beside { file: "build.zig" }, safe: true, back: "`zig build`" },
     Rule { kind: "zig-build", name: "zig-cache", place: .Beside { file: "build.zig" }, safe: true, back: "`zig build`" },
+    // Beside this, Blood keeps the packages that it fetched.
+    Rule { kind: "blood-build", name: ".blood/store-main", place: .Beside { file: "package.blood" }, safe: true, back: "`blood build`" },
+    Rule { kind: "blood-build", name: ".blood/store-main", place: .Beside { file: "workspace.blood" }, safe: true, back: "`blood build`" },
     Rule { kind: "jvm-build", name: ".gradle", place: .Beside { file: "gradlew" }, safe: true, back: "`./gradlew build`" },
     Rule { kind: "jvm-build", name: "build", place: .Beside { file: "gradlew" }, safe: true, back: "`./gradlew build`" },
     Rule { kind: "jvm-build", name: "build", place: .Beside { file: "build.gradle" }, safe: true, back: "`./gradlew build`" },
@@ -114,6 +118,7 @@ pub const RULES: [Rule; 128] = [
     Rule { kind: "package-cache", name: ".cargo/registry", place: .Home, safe: true, back: "the next `cargo build`" },
     Rule { kind: "package-cache", name: ".cargo/git", place: .Home, safe: true, back: "the next `cargo build`" },
     Rule { kind: "package-cache", name: "go/pkg/mod", place: .Home, safe: true, back: REFETCH },
+    Rule { kind: "package-cache", name: ".pub-cache/hosted", place: .Home, safe: true, back: "`flutter pub get`" },
     Rule { kind: "package-cache", name: ".gradle/caches", place: .Home, safe: true, back: "the next Gradle build" },
     Rule { kind: "package-cache", name: ".gradle/wrapper/dists", place: .Home, safe: true, back: "the next `./gradlew`" },
     // Beside these, Deno keeps what programs stored with `localStorage` and `Deno.openKv`.
@@ -128,6 +133,8 @@ pub const RULES: [Rule; 128] = [
     Rule { kind: "build-cache", name: ".cache/ccache", place: .Home, safe: true, back: "the next compile" },
     Rule { kind: "build-cache", name: ".cache/sccache", place: .Home, safe: true, back: "the next compile" },
     Rule { kind: "build-cache", name: ".cache/bazel", place: .Home, safe: true, back: "the next Bazel build" },
+    Rule { kind: "build-cache", name: ".cache/blood/objs", place: .Home, safe: true, back: "`blood build`" },
+    Rule { kind: "build-cache", name: ".cache/blood/v1/ws", place: .Home, safe: true, back: "`blood build`" },
     Rule { kind: "build-cache", name: ".cache/vcpkg/archives", place: .Home, safe: true, back: "the next vcpkg install" },
     Rule { kind: "shader-cache", name: ".cache/mesa_shader_cache", place: .Home, safe: true, back: GAME },
     Rule { kind: "shader-cache", name: ".cache/mesa_shader_cache_db", place: .Home, safe: true, back: GAME },
@@ -151,6 +158,10 @@ pub const RULES: [Rule; 128] = [
     Rule { kind: "app-cache", name: ".cache/Google", place: .Home, safe: false, back: HISTORY },
     // A mount writes to this first, and uploads later.
     Rule { kind: "app-cache", name: ".cache/rclone", place: .Home, safe: false, back: "next `rclone mount`, but not unuploaded files" },
+    // Browsers and the apps that are made with one keep these in each profile. What a site stores for use without a network is beside them.
+    Rule { kind: "app-cache", name: "Cache/Cache_Data", place: .Anywhere, safe: false, back: PAGES },
+    Rule { kind: "app-cache", name: "Code Cache/js", place: .Anywhere, safe: false, back: PAGES },
+    Rule { kind: "app-cache", name: "cache2/entries", place: .Anywhere, safe: false, back: PAGES },
     Rule { kind: "test-browser", name: ".cache/ms-playwright", place: .Each, safe: false, back: PLAYWRIGHT },
     Rule { kind: "test-browser", name: ".cache/puppeteer", place: .Home, safe: false, back: "`npx puppeteer browsers install`" },
     Rule { kind: "test-browser", name: ".cache/Cypress", place: .Home, safe: false, back: "`npx cypress install`" },
@@ -160,6 +171,7 @@ pub const RULES: [Rule; 128] = [
     Rule { kind: "model-cache", name: ".cache/huggingface/xet", place: .Home, safe: false, back: "redownloading (may take hours)" },
     Rule { kind: "model-cache", name: ".cache/torch", place: .Home, safe: false, back: "redownloading (may take hours)" },
     Rule { kind: "model-cache", name: ".ollama/models", place: .Home, safe: false, back: "`ollama pull` (except locally created models)" },
+    Rule { kind: "model-cache", name: ".lmstudio/models", place: .Home, safe: false, back: "redownloading (except imported models)" },
     // Projects and installed tools have links into these, and stop working without them.
     Rule { kind: "shared-packages", name: ".local/share/pnpm/store", place: .Home, safe: false, back: RELINK },
     Rule { kind: "shared-packages", name: "AppData/Local/pnpm/store", place: .Home, safe: false, back: RELINK },
@@ -189,7 +201,10 @@ pub const RULES: [Rule; 128] = [
     Rule { kind: "package-cache", name: "AppData/Local/NuGet/v3-cache", place: .Home, safe: true, back: REFETCH },
     Rule { kind: "package-cache", name: ".nuget/packages", place: .Home, safe: true, back: "`dotnet restore`" },
     Rule { kind: "package-cache", name: "scoop/cache", place: .Home, safe: true, back: "the next Scoop install" },
+    Rule { kind: "package-cache", name: "AppData/Local/Pub/Cache/hosted", place: .Home, safe: true, back: "`flutter pub get`" },
     Rule { kind: "build-cache", name: "AppData/Local/go-build", place: .Home, safe: true, back: "`go build`" },
+    Rule { kind: "build-cache", name: "AppData/Local/blood/cache/objs", place: .Home, safe: true, back: "`blood build`" },
+    Rule { kind: "build-cache", name: "AppData/Local/blood/cache/v1/ws", place: .Home, safe: true, back: "`blood build`" },
     Rule { kind: "build-cache", name: "AppData/Local/node-gyp/Cache", place: .Home, safe: true, back: "the next native install" },
     Rule { kind: "build-cache", name: "AppData/Local/deno/gen", place: .Home, safe: true, back: RERUN },
     Rule { kind: "build-cache", name: "AppData/Local/Mozilla/sccache/cache", place: .Home, safe: true, back: "the next compile" },
