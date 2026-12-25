@@ -1143,7 +1143,10 @@ priv fn help(s: State, c: Look, w: f32, room: f32, mut v: ui.View<Msg>) {
         }
     }
     if last > 0u64 { v.on_input(|move ev| if ev.kind is .Wheel { dy, .. } { .Send(leaf(s, from, last, if dy > 0.0 { 1i64 } else { -1i64 })) } else { .Pass }) }
-    v.row("end", ui.Box { w: px(w), justify: .End }) { mut v => push(mut v, c, "ok", "Close", .Quiet, .None, "Esc", .Hug, Msg.Shut) }
+    v.row("end", ui.Box { w: px(w), align: .Center, justify: .SpaceBetween }) { mut v =>
+        v.text("version", "fleam ${fleam.VERSION}", v.style(ink(c.small, c.faint)))
+        push(mut v, c, "ok", "Close", .Quiet, .None, "Esc", .Hug, Msg.Shut)
+    }
 }
 
 priv fn ask(c: Look, question: str, path: str, says: str, yes: str, how: Push, w: f32, mut v: ui.View<Msg>) {
