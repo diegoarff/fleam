@@ -364,7 +364,7 @@ priv fn hears(s: State, t: fleam.Tree, ix: u64, move shine: Shine, box: f32, mut
             } else if ev.mods.ctrl || ev.mods.shift || ev.mods.cmd {
                 .Send(Msg.Mark1 { hit })
             } else if clicks >= 2u32 {
-                .Send(if hit is .Dir { .. } { Msg.Open } else { Msg.Show })
+                .Send(if hit is .Dir { .. } || s.door(hit) is .Some(_) { Msg.Open } else { Msg.Show })
             } else {
                 .Pass
             }
@@ -667,7 +667,7 @@ fn choices(s: State, t: fleam.Tree, h: fleam.Hit) -> Vec<Choice> {
     let rows: Vec<Choice> = []
     if s.stage is .Choose {
         if h != (fleam.Hit.Dir { dir: s.dir }) {
-            rows.push(Choice { what: .Folder, label: if h is .Dir { .. } { "Open" } else { "Open containing folder" }, cap: "Enter", does: Msg.Open })
+            rows.push(Choice { what: .Folder, label: if h is .Dir { .. } { "Open" } else if s.held_as(h) is .Some(d) { "Open ${s.vdisks[d.disk].name}" } else { "Open containing folder" }, cap: "Enter", does: Msg.Open })
         }
         if h is .File { file } {
             let ext = fleam.ext_of(t.file_name(file))
@@ -675,6 +675,9 @@ fn choices(s: State, t: fleam.Tree, h: fleam.Hit) -> Vec<Choice> {
         }
     }
     if photo_of(t, h) is .Some(_) { rows.push(Choice { what: .Play, label: "Open", cap: "O", does: Msg.View }) }
+    if s.held_as(h) is .Some(d) && !s.vdisks[d.disk].sparse {
+        rows.push(Choice { what: .Disk, label: "Compact…", cap: "", does: Msg.Dialog { dialog: .Compact { disk: d.disk } } })
+    }
     rows.push(Choice { what: .Out, label: "Show in ${files_name()}", cap: "E", does: Msg.Show })
     rows.push(Choice { what: .Copy, label: "Copy path", cap: "C", does: Msg.Copy })
     if h is .Dir { dir } && s.trees.told.get_view(dir) is .Some(w) && w.remove() is .Some(command) {
@@ -739,7 +742,7 @@ fn State.offers(s: State, t: Option<fleam.Tree>, on: Context) -> Vec<Choice> {
 fn context(s: State, c: Look, t: fleam.Tree, on: Context, vp: ui.Size, mut v: ui.View<Msg>) {
     let rows = s.offers(.Some(t), on)
     let hit = on.hit
-    let why = if (s.app_of(t, hit) is .Some(i) && s.is_app(i, hit)) || s.in_trash(t, place(t, hit)) {
+    let why = if (s.app_of(t, hit) is .Some(i) && s.is_app(i, hit)) || s.held_as(hit).is_some() || s.in_trash(t, place(t, hit)) {
         Option<str>.None
     } else if s.stays(t, hit) is .Some(why) {
         Option<str>.Some(why)

@@ -468,6 +468,10 @@ priv fn Floor.shapes(f: Floor, s: State, c: Look, t: fleam.Tree, e: Eye, st: Sta
         let ink = if tile.depth > 1u32 { tile.fill.with_alpha(inner) } else { mix(tile.fill, own, deep) }
         fill_quad(mut out, e.quad(st, a), ink.with_alpha(ink.a * st.solid))
         if tile.depth > 0u32 && inner == 0.0 { continue }
+        if tile.empty > 0.0 {
+            let high = a.h * tile.empty
+            fill_quad(mut out, e.quad(st, Area { y: a.y + a.h - high, h: high, ..a }), mix(ink, c.canvas, 0.6).with_alpha(st.solid))
+        }
         if tile.part > 0.0 {
             let high = a.h * tile.part
             fill_quad(mut out, e.quad(st, Area { y: a.y + a.h - high, h: high, ..a }), c.red.with_alpha(st.solid))
@@ -592,7 +596,7 @@ fn layers(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, p: f32, mut m: Scene
                 .Send(Msg.Mark1 { hit })
             } else if clicks >= 2u32 {
                 // The first click picked it, and what lies under the pointer now may have come out of it.
-                if s.spin.hit && s.pick is .Some(h) { .Send(Msg.Enter { dir: place(t, h) }) } else { .Send(Msg.Spin { spin: Spin {} }) }
+                if s.spin.hit && s.pick is .Some(h) { .Send(if s.door(h) is .Some(path) { Msg.Place { path } } else { Msg.Enter { dir: place(t, h) } }) } else { .Send(Msg.Spin { spin: Spin {} }) }
             } else {
                 .Send(Msg.Spin { spin: Spin { held: true, moved: false, x: ev.x, y: ev.y, ..s.spin } })
             },

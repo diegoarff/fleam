@@ -29,9 +29,9 @@ struct Args {
     priv path: Option<cli.RawOperand>,
 }
 
-/// How the window was left, for the next time, and the folder that it showed. `aged` is whether the map had colors by age. The whole window is `across` wide and `tall` high. The panel is 0 wide, and the list above the map 0 high, when nobody changed it.
+/// How the window was left, for the next time, and the folder that it showed; and what it knew about the disks of WSL. `aged` is whether the map had colors by age. The whole window is `across` wide and `tall` high. The panel is 0 wide, and the list above the map 0 high, when nobody changed it.
 @derive(std.Json, Eq)
-priv struct Left { path: str = "", wide: u64 = 0u64, table: bool = false, below: bool = false, high: u64 = 0u64, across: u64 = 1180u64, tall: u64 = 760u64, aged: bool = false, layers: bool = false }
+priv struct Left { path: str = "", wide: u64 = 0u64, table: bool = false, below: bool = false, high: u64 = 0u64, across: u64 = 1180u64, tall: u64 = 760u64, aged: bool = false, layers: bool = false, vdisks: Vec<Vdisk> = [] }
 
 priv const TABS: [(str, Tab); 9] = [
     ("clean", .Clean), ("review", .Clean), ("tree", .Tree), ("files", .Files), ("types", .Types), ("apps", .Apps), ("growth", .Growth),
@@ -89,6 +89,8 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
             s.busy = if found is .None { .Looking } else { .No }
             if !s.works() && !s.work.open { s.work.paths = [] }
             s.trace(next.tree())
+            s.hold(next.tree())
+            if std.os.target() is .Windows { s.want.push(.Weigh) }
             if move found is .Some(f) {
                 s.found(next.tree(), move f)
             } else {
@@ -159,6 +161,14 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
                 s.away = free is .None
             }
             if disks is .Some(all) { s.disks = all }
+        },
+        .Weighed { all } => {
+            s.weighing = false
+            // The question goes by the place of the disk in the list.
+            if s.dialog is .Some(.Compact { .. }) && all.len() != s.vdisks.len() { s.dialog = .None }
+            s.vdisks = all
+            // The words on the map change with them.
+            if got is .Some(a) { s.hold(a.tree()); s.units_rev += 1u64 }
         },
         .Compared { groups, .. } => if got is .Some(a) {
             for g in groups { for name in g { s.proof.first.insert(name, g[0]) } }
@@ -399,6 +409,7 @@ pub fn main() -> u8 {
             layers: args.layers || left.layers,
             wide,
             table: left.table,
+            vdisks: left.vdisks.clone(),
             bench: Bench { on: args.below || left.below, high: if left.high == 0u64 { .None } else { .Some(left.high.to_f32()) } },
             still,
             want: [.Look { max_age: fleam.ANY_AGE }, .Measure],
@@ -417,7 +428,7 @@ pub fn main() -> u8 {
             let runners = fork { std.tasks.parallel_for(RUNNERS) { _ => run_errands(desk, git) } }
             let makers = fork { std.tasks.parallel_for(MAKERS) { _ => make_photos(cache, desk.shots, desk.prints, desk.bell) } }
             run(mut s, args, mut ledger, desk)
-            let now = Left { path: s.address(s.folder), wide: (s.wide ?? 0.0).to_u64(), table: s.table, below: s.bench.on, high: (s.bench.high ?? 0.0).to_u64(), across: s.size.0, tall: s.size.1, aged: s.lens is .Age, layers: s.layers }
+            let now = Left { path: s.address(s.folder), wide: (s.wide ?? 0.0).to_u64(), table: s.table, below: s.bench.on, high: (s.bench.high ?? 0.0).to_u64(), across: s.size.0, tall: s.size.1, aged: s.lens is .Age, layers: s.layers, vdisks: s.vdisks.clone() }
             if !still && now != left { let _ = try { std.sys.Fs.write_atomic(kept, std.json.encode(now))? } catch { std.sys.IoError { .. } => {} } }
             if !still {
                 // The window is gone by now. A deletion ends between two files, and a scan with a whole tree saved; whoever else is still in a

@@ -316,6 +316,10 @@ fn won(s: State, c: Look, gain: f32, w: f32, mut v: ui.View<Msg>) {
         }
         v.spacer("gap2", px(1.0), px(7.0))
         v.row("then", ui.Box { w: px(w - 16.0), justify: .SpaceBetween }) { mut v =>
+            if s.is_kept() {
+                v.text("kept", fit("Free in ${s.far}. Windows gets it once the disk is compacted.", c.small, w - 16.0, false), v.style(ink(c.small, c.dim)))
+                return
+            }
             // Whole gigabytes would hide a small change on a large disk, or make it look bigger.
             let fine = more < 10u64 * GB && s.note.free >= 100u64 * GB
             let was = if fine { tenths(s.note.free.saturating_sub(more)) } else { bytes(s.note.free.saturating_sub(more)) }
@@ -754,7 +758,7 @@ priv fn of_hit(s: State, c: Look, t: fleam.Tree, h: fleam.Hit, depth: u32) -> Ro
             r.note = short(s, fleam.hit_path(t, h))
             r.strong = true
             // Its own program makes it smaller, and the card says how.
-            if !s.goes(t, what_of(h)) { r.tick = .None; r.note = "How to free space"; r.note_tail = false; r.way = .Some(.Help) }
+            if !s.goes(t, what_of(h)) { r.tick = .None; r.note = if s.held_as(h) is .Some(d) && d.unused > 0u64 { "${bytes(d.unused)} unused" } else { "How to free space" }; r.note_tail = false; r.way = .Some(.Help) }
             r.sign = .Some((if s.sort_of(t, what_of(h)) is .Machines { Icon.Disk } else { Icon.Folder }, r.dot ?? c.dim))
         } else if around(t, h) == s.dir { r.note = sentence(changed) },
         .Trash => if s.thrown_of(t, h) is .Some(i) {
@@ -798,6 +802,7 @@ priv fn of_hit(s: State, c: Look, t: fleam.Tree, h: fleam.Hit, depth: u32) -> Ro
 
 /// What `h` is, when it is one of the well-known places: the first half of the sentence, for which a row has room.
 fn State.places_what(s: State, h: fleam.Hit) -> Option<str> {
+    if s.held_as(h) is .Some(d) { return .Some(s.vdisks[d.disk].label()) }
     for p in s.known.places { if p.0 == h { return .Some(sentence(fleam.KNOWN[p.1].what.split(";")[0])) } }
     .None
 }
@@ -945,6 +950,20 @@ fn explain(s: State, t: fleam.Tree, h: fleam.Hit) -> Told {
         }
     }
     if s.is_trash(t, h) { return Told { badge: title("trash"), tone: .Plain, says: "Deleted items. Freed when you empty $bin.", command: "" } }
+    if s.held_as(h) is .Some(d) {
+        let v = s.vdisks[d.disk]
+        let disk = "Holds the files of ${v.name} in WSL"
+        return if d.unused > 0u64 {
+            Told { badge: "${bytes(d.unused)} unused", tone: .Care, says: "$disk, which take ${bytes(v.used)}. The rest is free in ${v.name}, but Windows gets it back only when the disk is compacted.", command: "" }
+        } else {
+            Told {
+                badge: "WSL disk",
+                tone: .Plain,
+                says: if v.sparse { "$disk. It shrinks by itself when files in it are deleted." } else if v.used == 0u64 { "$disk. Open ${v.name} to see how much of it is unused." } else { "$disk. Nearly all of it is in use. To free space, open it and delete files, then compact it." },
+                command: "",
+            }
+        }
+    }
     let known = match h { .Dir { dir } => fleam.known_dir(t, s.home, dir), .File { file } => fleam.known_file(t, s.home, file) }
     // Inside a well-known place, the place says what it is.
     let d = place(t, h)
@@ -1195,6 +1214,8 @@ fn card(s: State, c: Look, t: fleam.Tree, h: fleam.Hit, folds: bool, acts: bool,
                 push(mut v, c, "mark", "Unselect", .Quiet, .None, space, half, Msg.Mark)
             } else if app is .Some(i) {
                 push(mut v, c, "remove", "Uninstall…", .Quiet, .None, "", half, .Dialog { dialog: .Uninstall { app: i } })
+            } else if s.held_as(h) is .Some(d) && d.unused > 0u64 {
+                push(mut v, c, "compact", "Compact…", .Quiet, .None, "", half, .Dialog { dialog: .Compact { disk: d.disk } })
             } else if s.thrown_of(t, h) is .Some(_) {
                 push(mut v, c, "restore", "Restore", .Quiet, .Some(.Undo), "", half, .Restore { hit: h })
             } else if s.is_trash(t, h) {
@@ -1206,7 +1227,10 @@ fn card(s: State, c: Look, t: fleam.Tree, h: fleam.Hit, folds: bool, acts: bool,
             } else if s.holds_app(t, h) {
                 push(mut v, c, "apps", s.see_apps(t, h).1, .Quiet, .None, "", half, .Tab { tab: .Apps })
             }
-            if h is .Dir { dir } && h != (fleam.Hit.Dir { dir: s.dir }) {
+            if s.held_as(h) is .Some(d) && s.door(h) is .Some(path) {
+                let label = "Open ${s.vdisks[d.disk].name}"
+                push(mut v, c, "open", fit(label, c.title, each - 24.0, false), .Quiet, .None, "", px(each), Msg.Place { path })
+            } else if h is .Dir { dir } && h != (fleam.Hit.Dir { dir: s.dir }) {
                 // In a search, Enter goes to an app and not into it.
                 let enters = !s.search.on || app is .None
                 push(
