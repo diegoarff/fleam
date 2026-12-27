@@ -14,7 +14,7 @@ enum Tab { Clean, Tree, Files, Types, Apps, Growth, Worktrees, Trash }
 
 /// A question that has to be answered first, or the list of keys.
 @derive(Copy, Eq)
-enum Dialog { Empty, Uninstall { app: u64 }, Stuck, Hidden, Elsewhere, Compact { disk: u64 }, Keys, Settings }
+enum Dialog { Empty, Uninstall { app: u64 }, Stuck, Hidden, Elsewhere, Compact { disk: u64 }, Keys, Settings, Versions }
 
 /// How far the look at the place shown is.
 @derive(Copy, Eq)
@@ -198,6 +198,7 @@ struct State {
     undoes: Option<u64> = .None
     back: Option<str> = .None
     dialog: Option<Dialog> = .None
+    renewal: Renewal = Renewal {}
     /// Whether the uninstaller that the question is about is about to open.
     opening: bool = false
     /// The app whose uninstaller runs, its folder, and how many more scans look whether it is gone.
@@ -268,6 +269,9 @@ enum Want {
     Judge { paths: Vec<str>, repositories: Vec<str> },
     Compare { groups: Vec<Twins> },
     Weigh,
+    /// Asks for the newest version, unless the last answer is less than `max_age` seconds old; and installs it.
+    Renew { max_age: u64 },
+    Install,
 }
 
 fn place(t: fleam.Tree, h: fleam.Hit) -> u32 { match h { .Dir { dir } => dir, .File { file } => t.file_dir(file) } }
@@ -583,6 +587,8 @@ enum Msg {
     /// Moves the picked thing to the trash, or adds it to what is selected and reviews that.
     Toss, Add
     Dialog { dialog: Dialog }, Yes
+    /// Asks for a new version or installs it; lets it go; starts it; and shows where the files of all versions are.
+    Renew, Skip, Restart, Releases
     /// Shows the map in layers, or flat again. Turns the layers. Lets go of them, with what was clicked if they did not turn.
     Layers { on: bool }, Spin { spin: Spin }, Land { hit: Option<fleam.Hit> }
     Tab { tab: Tab }, Lens { lens: Lens }, List { tab: Tab, idle: u64 }, Idle { days: u64 }, Large, Twins
@@ -628,7 +634,10 @@ fn State.on(mut s: State, t: Option<fleam.Tree>, msg: Msg) {
         },
     }
     match msg {
-        .Tick | .Quit | .Do => {},
+        .Tick | .Quit | .Restart | .Do => {},
+        .Renew => s.renew(),
+        .Skip => { if s.renewal.next is .Some(r) { s.renewal.skipped = r.version.clone() }; s.dialog = .None },
+        .Releases => s.want.push(.View { path: fleam.RELEASES.clone() }),
         .Hush { no } => if no == s.word.no { s.hush() },
         .Search => {
             if !s.search.on {
@@ -748,6 +757,7 @@ fn State.on(mut s: State, t: Option<fleam.Tree>, msg: Msg) {
             s.choice = 0u64
             s.opening = false
             if dialog is .Empty { s.ask_use() }
+            if dialog is .Versions { s.renewal.first = false }
         },
         .Yes => {
             match s.dialog {

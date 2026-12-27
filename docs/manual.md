@@ -26,11 +26,13 @@ $ fleam trash                # what is in the trash, or in the Recycle Bin
 $ fleam trash --move FILE    # moves files and folders there
 $ fleam trash --restore FILE # puts them back
 $ fleam settings             # the settings of both programs
+$ fleam update               # whether there is a newer version, and what it changes
+$ fleam changes              # what each version changed
 ```
 
 Add `--json` to any of them. `fleam --help` lists the commands, and `fleam clean --help` the options of one of them.
 
-The exit code is 0 when fleam answered, 1 when it could not and 2 for a wrong option. With `--json`, a failure is an answer of its own on standard output, such as `{"error":"not-found","message":"no such directory: /old"}`. `error` is `not-found`, `not-a-directory`, `not-text` for a path that is not UTF-8, `denied`, `declined` or `no-admin-scan` for a scan as administrator that did not happen, `no-baseline` when `fleam grew` has no earlier scan, `not-valid` for a value that does not fit, `system` or `usage`.
+The exit code is 0 when fleam answered, 1 when it could not and 2 for a wrong option. With `--json`, a failure is an answer of its own on standard output, such as `{"error":"not-found","message":"no such directory: /old"}`. `error` is `not-found`, `not-a-directory`, `not-text` for a path that is not UTF-8, `denied`, `declined` or `no-admin-scan` for a scan as administrator that did not happen, `no-baseline` when `fleam grew` has no earlier scan, `no-update` when `fleam update` did not get a new version, `not-valid` for a value that does not fit, `system` or `usage`.
 
 fleam knows some large folders and files by name, such as `pagefile.sys`, WSL disks and Steam games. It says what each one is and, where there is a safe way, how to make it smaller.
 
@@ -157,11 +159,32 @@ $ fleam settings theme --reset         # back to the default
 | `review` | `risky` | when the Delete key opens the review: for `risky` items, or `always` |
 | `emptied` | `up` | when a deletion leaves nothing in the folder shown, the window goes `up` to where there is something, or `stay` |
 | `idle_days` | `14` | how many days a project must be unchanged before its build files are safe to delete |
+| `updates` | `ask` | whether the window looks for a new version once a day: it can `ask` before it installs one, `install` it alone, or look for none with `off` |
 | `keep` | none | protected folders |
 
 fleam never deletes, moves or empties a protected folder, anything in it, or a folder around it. In the window, the menu of the right mouse button protects a folder too.
 
 The settings are in `~/.config/fleam/settings.json`, or in `fleam` in `XDG_CONFIG_HOME` when that is set, or in `%APPDATA%\fleam` on Windows. The file holds only what differs from the defaults. Set `FLEAM_CONFIG` to keep it in another folder. While fleam cannot read the file, neither program deletes anything.
+
+## Updates
+
+Each program replaces its own file with the new version.
+
+The window asks GitHub once a day for the newest version, two seconds after it opens. When there is one, a button in the header opens what it changes. From there you install it, or skip that version. The window keeps working meanwhile, and "Restart now" opens the new version on the same place. "What's new" in Help lists the changes of every version and has a button that asks again. The setting `updates` turns the daily question off, or has new versions installed without a question.
+
+```console
+$ fleam update                  # whether there is a newer version, and what it changes
+$ fleam update --yes            # installs it
+$ fleam changes --since 0.2.0   # what changed after a version
+```
+
+No other command goes online. When the window has found a new version, `fleam` without a command mentions it in a terminal, but never with `--json`.
+
+In the answer to `fleam update --json`, `state` is `available`, `updated` or `current`, and `versions` lists what each newer version changed, with a `kind` of `new`, `faster`, `safer`, `fixed` or `note` for each change.
+
+fleam downloads with the `curl` of your system, which Windows 10 has since version 1803, over HTTPS only, and sends nothing but the name `fleam`. It compares the size and the SHA-256 sum of the file with those in `release.json`, a file of the release, and starts the new program once to see that it runs on your system. Only then does it take the place of the old one, in one step on Linux. If anything fails before, the old program stays as it is. On Windows, the old program is `.old-fleam.exe` or `.old-fleam-window.exe` beside the new one until fleam starts again. The programs are not signed, so the sum protects against a damaged download, but not against someone who can change the releases on GitHub.
+
+fleam does not ask for administrator rights to replace itself. If it cannot write to its folder, it says so, and you download the file yourself.
 
 ## Speed
 

@@ -29,9 +29,9 @@ struct Args {
     priv path: Option<cli.RawOperand>,
 }
 
-/// How the window was left, for the next time, and the folder that it showed; and what it knew about the disks of WSL. `aged` is whether the map had colors by age. The whole window is `across` wide and `tall` high. The panel is 0 wide, and the list above the map 0 high, when nobody changed it.
+/// How the window was left, for the next time, and the folder that it showed; and what it knew about the disks of WSL. `version` is that of the window, and `skipped` the one that the user did not want. `aged` is whether the map had colors by age. The whole window is `across` wide and `tall` high. The panel is 0 wide, and the list above the map 0 high, when nobody changed it.
 @derive(std.Json, Eq)
-priv struct Left { path: str = "", wide: u64 = 0u64, table: bool = false, below: bool = false, high: u64 = 0u64, across: u64 = 1180u64, tall: u64 = 760u64, aged: bool = false, layers: bool = false, vdisks: Vec<Vdisk> = [] }
+priv struct Left { path: str = "", wide: u64 = 0u64, table: bool = false, below: bool = false, high: u64 = 0u64, across: u64 = 1180u64, tall: u64 = 760u64, aged: bool = false, layers: bool = false, vdisks: Vec<Vdisk> = [], version: str = "", skipped: str = "" }
 
 priv const TABS: [(str, Tab); 9] = [
     ("clean", .Clean), ("review", .Clean), ("tree", .Tree), ("files", .Files), ("types", .Types), ("apps", .Apps), ("growth", .Growth),
@@ -214,6 +214,8 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
             } else { s.stuck = .Some((name, path)); s.dialog = .Some(.Stuck) }
         },
         .Chosen { path } => { s.choosing = false; if path is .Some(path) { s.want.push(.Visit { path }) } },
+        .Renewed { got: r } => s.renewed(r),
+        .Installed { why } => s.installed(why),
         .Unable { why } => {
             // The panel with the settings has no field for a path.
             if !s.choosing { s.say(why, true) } else if s.chosen_for == "" { s.wrong = why } else { s.say("No folder picker available. Run: fleam settings ${s.chosen_for} FOLDER", true) }
@@ -368,8 +370,10 @@ pub fn main() -> u8 {
         let still = args.headless_render.is_some()
         let kept = std.path.join(store, "window.json")
         // A picture does not depend on the last time.
-        let left = Left {}
-        if !still { left = try { std.json.decode<Left>(std.sys.Fs.read_text(kept)?)? } catch { _ => left } }
+        let (left, first) = (Left {}, false)
+        if !still { try { left = std.json.decode<Left>(std.sys.Fs.read_text(kept)?)?; first = left.version != fleam.VERSION } catch { _ => {} } }
+        // An update renames the file of the program that runs.
+        let own = fleam.own_file()
         let word = args.lens ?? (if left.aged { "age" } else { "kind" })
         let lens: Lens = match word {
             "kind" => .Kind, "age" => .Age, "growth" => .Growth,
@@ -411,9 +415,11 @@ pub fn main() -> u8 {
             table: left.table,
             vdisks: left.vdisks.clone(),
             bench: Bench { on: args.below || left.below, high: if left.high == 0u64 { .None } else { .Some(left.high.to_f32()) } },
+            renewal: Renewal { skipped: left.skipped.clone(), first },
             still,
             want: [.Look { max_age: fleam.ANY_AGE }, .Measure],
         }
+        if !still { s.want.push(.Renew { max_age: if s.settings.updates == "off" { fleam.ANY_AGE } else { DAILY } }) }
 
         let cache = std.path.parent(store) ?? store
         let git = fleam.find_git()
@@ -425,16 +431,17 @@ pub fn main() -> u8 {
             // While one still looks at an earlier question, the other one answers the last.
             let checkers = fork { std.tasks.parallel_for(2u64) { _ => check(desk) } }
             // Git, the bytes of large files and the dialogs of the system take long, and none of them holds up the rest.
-            let runners = fork { std.tasks.parallel_for(RUNNERS) { _ => run_errands(desk, git) } }
+            let runners = fork { std.tasks.parallel_for(RUNNERS) { _ => run_errands(desk, git, own) } }
             let makers = fork { std.tasks.parallel_for(MAKERS) { _ => make_photos(cache, desk.shots, desk.prints, desk.bell) } }
             run(mut s, args, mut ledger, desk)
-            let now = Left { path: s.address(s.folder), wide: (s.wide ?? 0.0).to_u64(), table: s.table, below: s.bench.on, high: (s.bench.high ?? 0.0).to_u64(), across: s.size.0, tall: s.size.1, aged: s.lens is .Age, layers: s.layers, vdisks: s.vdisks.clone() }
+            let now = Left { path: s.address(s.folder), wide: (s.wide ?? 0.0).to_u64(), table: s.table, below: s.bench.on, high: (s.bench.high ?? 0.0).to_u64(), across: s.size.0, tall: s.size.1, aged: s.lens is .Age, layers: s.layers, vdisks: s.vdisks.clone(), version: fleam.VERSION.clone(), skipped: s.renewal.skipped.clone() }
             if !still && now != left { let _ = try { std.sys.Fs.write_atomic(kept, std.json.encode(now))? } catch { std.sys.IoError { .. } => {} } }
             if !still {
                 // The window is gone by now. A deletion ends between two files, and a scan with a whole tree saved; whoever else is still in a
                 // call of the system only wanted to know something, and a disk that does not answer can keep that waiting for long.
                 let _ = desk.rests.wait_timeout(20u64 * fleam.NS)
                 let _ = desk.saved.wait_timeout(fleam.NS)
+                if s.renewal.again { start(own, s.address(if s.path.len() == 2u64 { "${s.path}/" } else { s.path.clone() })) }
                 std.os.exit(0u8)
             }
             std.tasks.Task.join_ok(move looker)

@@ -1,0 +1,137 @@
+/// New versions in the window: the notice in the header, the dialog with what changed, and the way to the next version.
+namespace fleamwindow
+
+/// How far the way to the next version is.
+@derive(Copy, Eq)
+enum Course { Rest, Asking, Getting, Ready, Failed }
+
+struct Renewal {
+    step: Course = .Rest
+    /// The newest version, when it is newer than this program; and whether GitHub was asked while the window was open.
+    next: Option<fleam.Release> = .None
+    asked: bool = false
+    /// Why the last step failed.
+    why: str = ""
+    /// The version that the user does not want to hear about.
+    skipped: str = ""
+    /// Whether this is the first run of this version, after one of another.
+    first: bool = false
+    /// Whether the window closes to start again.
+    again: bool = false
+}
+
+/// What GitHub is asked for once a day at most, in seconds.
+const DAILY: u64 = 86_400u64
+
+/// Asks for the newest version, unless the last answer is less than `max_age` seconds old. `None` when nobody is to be asked and nothing is known.
+fn Desk.renew(d: Desk, own: str, max_age: u64) -> Result<Option<fleam.Release>, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Process, fleam.DiskSys } {
+    if max_age > 0u64 {
+        // The window that started this one after an update is gone by then.
+        std.sys.Clock.sleep(std.time.millis(2000))
+        fleam.drop_old(own)
+        if fleam.known_release(d.store) is .Some((r, at)) {
+            if max_age == fleam.ANY_AGE || std.sys.Clock.wall().ns.to_u64() < at + max_age * fleam.NS { return .Ok(.Some(r)) }
+        } else if max_age == fleam.ANY_AGE { return .Ok(.None) }
+    }
+    try { .Ok(.Some(fleam.newest_release(d.store)?)) } catch { fleam.Unfit { why } => .Err(why) }
+}
+
+/// Puts the window of version `r` in the place of the one at `own`, and answers why that failed, or nothing.
+fn Desk.install(d: Desk, own: str, r: fleam.Release) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Process, fleam.DiskSys } {
+    let .Some(p) = r.program(true) else { return "version ${r.version} has no window for this system" }
+    try { fleam.install(r.version, p, own, d.store)?; "" } catch { fleam.Unfit { why } => why }
+}
+
+/// Takes in what is known about the newest version now.
+fn State.renewed(mut s: State, got: Result<Option<fleam.Release>, str>) {
+    let asked = s.renewal.step is .Asking
+    if !asked && !(s.renewal.step is .Rest) { return }
+    s.renewal.step = .Rest
+    match got {
+        .Ok(r) => {
+            s.renewal.asked = asked
+            s.renewal.next = if r is .Some(r) && r.is_news() { .Some(r.clone()) } else { .None }
+            if !asked && s.settings.updates == "install" && s.is_offered() { s.install() }
+        },
+        // Nobody waits for the daily question, and it comes again.
+        .Err(why) => if asked { s.renewal.step = .Failed; s.renewal.why = why.clone() },
+    }
+}
+
+/// Whether there is a newer version that the user has not refused.
+priv fn State.is_offered(s: State) -> bool { s.settings.updates != "off" && s.renewal.next is .Some(r) && r.version != s.renewal.skipped }
+
+priv fn State.install(mut s: State) { s.renewal.step = .Getting; s.want.push(.Install) }
+
+/// Goes on to the next step: asks, or installs what there is.
+fn State.renew(mut s: State) {
+    if s.renewal.step is .Asking | .Getting | .Ready { return }
+    if s.renewal.next is .Some(_) { s.install() } else { s.renewal.step = .Asking; s.want.push(.Renew { max_age: 0u64 }) }
+}
+
+/// Lets the user know what became of the installation.
+fn State.installed(mut s: State, why: str) {
+    s.renewal.step = if why == "" { .Ready } else { .Failed }
+    s.renewal.why = why.clone()
+    if s.dialog == .Some(.Versions) { return }
+    if why != "" { s.say("Update failed: $why.", true) } else if s.renewal.next is .Some(r) { s.say("fleam ${r.version} is installed. Restart to use it.", false) }
+}
+
+/// What the header says about versions, or nothing.
+fn State.version_news(s: State) -> str {
+    match s.renewal.step {
+        .Ready => "Restart to update",
+        .Getting => "Updating…",
+        _ => if s.is_offered() { "Update to ${if s.renewal.next is .Some(r) { r.version.clone() } else { "" }}" } else if s.renewal.first { "What's new" } else { "" },
+    }
+}
+
+/// What the versions changed: the newer ones, or without any all up to this one. Below stands what can be done.
+fn versions(s: State, c: Look, vp: ui.Size, mut v: ui.View<Msg>) {
+    let w = std.num.min(600.0, vp.w - 2.0 * GAP)
+    let (all, title, next, size) = if s.renewal.next is .Some(r) {
+        (fleam.versions(r.changes, fleam.VERSION), "fleam ${r.version} is out", r.version.clone(), if r.program(true) is .Some(p) { bytes(p.size) } else { "" })
+    } else { (fleam.versions(fleam.CHANGES, ""), "What's new", "", "") }
+    over(c, w, vp, mut v) { mut v =>
+        let inner = w - 44.0
+        v.row("top", ui.Box { w: px(inner), align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.text("title", title, v.style(ink(c.head, c.ink)))
+            icon_button(mut v, c, "close", .Cross, "Close", "Esc", false, Msg.Shut)
+        }
+        v.scroll("all", ui.Box { w: px(inner), h: .Hug, max_h: vp.h - 2.0 * (TRAY + GAP) - 150.0 }) { mut v =>
+            for i in 0..all.len() { version(c, all[i], i, inner, mut v) }
+        }
+        let (says, color) = match s.renewal.step {
+            .Asking => ("Asking GitHub for the latest version…", c.dim),
+            .Getting => ("Downloading $size…", c.dim),
+            .Ready => ("fleam $next is installed and opens after a restart.", c.dim),
+            .Failed => ("${sentence(s.renewal.why)}.", c.blood),
+            .Rest => (if next != "" { "This is ${fleam.VERSION}." } else if s.renewal.asked { "${fleam.VERSION} is the latest version." } else { "This is version ${fleam.VERSION}." }, c.dim),
+        }
+        v.text_box("says", says, px(inner), .Hug, v.style(ink(c.small, color)))
+        let idle = s.renewal.step is .Rest | .Failed
+        v.row("end", ui.Box { w: px(inner), gap: 8.0, justify: .End }) { mut v =>
+            if s.renewal.step is .Failed { push(mut v, c, "page", "Open download page", .Quiet, .None, "", .Hug, Msg.Releases) } else if idle && next != "" { push(mut v, c, "skip", "Skip this version", .Quiet, .None, "", .Hug, Msg.Skip) }
+            let does = if s.renewal.step is .Ready { "Restart now" } else if !idle { "Please wait" } else if s.renewal.step is .Failed { "Try again" } else if next != "" { "Update ($size)" } else { "Check for updates" }
+            push(mut v, c, "go", does, if !idle && !(s.renewal.step is .Ready) { .Off } else if next == "" { .Quiet } else { .Main }, .None, "", .Hug, if s.renewal.step is .Ready { Msg.Restart } else { Msg.Renew })
+        }
+    }
+}
+
+/// What `it` changed, in the list at `i`.
+priv fn version(c: Look, it: fleam.Version, i: u64, w: f32, mut v: ui.View<Msg>) {
+    v.col_at("version", i, ui.Box { w: px(w), gap: 6.0, pad: ui.Insets { top: if i > 0u64 { 18.0 } else { 0.0 }, right: 12.0 } }) { mut v =>
+        v.row("name", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            v.text("version", it.version, v.style(ink(c.title, c.ink)))
+            v.text("date", it.date, v.style(ink(c.small, c.faint)))
+        }
+        for k in 0..it.changes.len() {
+            let change = it.changes[k]
+            if k == 0u64 || it.changes[k - 1u64].kind != change.kind { v.text("kind$k", sentence(change.kind), v.style(ui.Style { font: c.small, color: .Some(c.ink), pad: ui.Insets { top: 4.0 } })) }
+            v.row_at("change", k, ui.Box { w: px(w - 12.0) }) { mut v =>
+                v.text_box("dot", "•", px(14.0), .Hug, v.style(ink(c.text, c.faint)))
+                v.text_box("text", quoted(change.text.replace("`", "\"")), px(w - 26.0), .Hug, v.style(ink(c.text, c.dim)))
+            }
+        }
+    }
+}

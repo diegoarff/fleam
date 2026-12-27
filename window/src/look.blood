@@ -317,6 +317,7 @@ enum Icon {
     Alert,
     Below,
     Beside,
+    Get,
 }
 
 fn icon(mut v: ui.View<Msg>, key: str, what: Icon, side: f32, color: ui.Color) {
@@ -367,6 +368,7 @@ priv fn strokes(what: Icon, k: f32, color: ui.Color, mut c: ui.canvas.Ctx) {
             path(mut c, k, [7.8, 11.0, 13.8, 11.0], st)
         },
         .Drop => { path(mut c, k, [8.0, 1.8, 4.4, 8.0], st); path(mut c, k, [8.0, 1.8, 11.6, 8.0], st); arc(mut c, k, 8.0, 10.1, 4.17, -0.53, 3.67, st) },
+        .Get => { path(mut c, k, [8.0, 2.4, 8.0, 10.2], st); path(mut c, k, [4.6, 7.0, 8.0, 10.4, 11.4, 7.0], st); path(mut c, k, [3.0, 13.4, 13.0, 13.4], st) },
         .Left => path(mut c, k, [9.8, 4.2, 6.0, 8.0, 9.8, 11.8], st),
         .Right => path(mut c, k, [6.2, 4.2, 10.0, 8.0, 6.2, 11.8], st),
         .Down => path(mut c, k, [4.2, 6.2, 8.0, 10.0, 11.8, 6.2], st),

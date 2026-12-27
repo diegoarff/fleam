@@ -433,4 +433,29 @@ pub fn Page.settings(mut p: Page, l: SettingList) {
     }
 }
 
+/// What `all` changed, the newest version first, in lines that end before column 100.
+pub fn Page.versions(mut p: Page, all: Vec<Version>) {
+    for v in all {
+        p.head("${v.version}  ${v.date}")
+        for c in v.changes {
+            p.ink(DIM, "  "); p.left(c.kind, 6u64)
+            let at = 0u64
+            for word in c.text.split(" ") {
+                if at + word.len() > 88u64 { p.put("\n        "); at = 0u64 }
+                p.put(" $word")
+                at += word.len() + 1u64
+            }
+            p.put("\n")
+        }
+    }
+    if all.len() == 0u64 { p.put("No newer versions.\n") }
+}
+
+pub fn Page.updated(mut p: Page, u: Update) {
+    if u.state == "current" { p.put("fleam ${u.version} is the latest version.\n"); return }
+    p.put(if u.state == "updated" { "Updated ${p.path(u.file)} from ${u.version} to ${u.latest}.\n" } else { "fleam ${u.latest} is out. This is ${u.version}.\n" })
+    p.versions(u.versions)
+    if u.next is .Some(next) { p.put("\n"); p.ink(DIM, next); p.put("\n") }
+}
+
 pub fn Page.text(p: Page) -> str { std.text.from_utf8_lossy(p.out.view_of()) }
