@@ -3596,9 +3596,19 @@ uint64_t blood_ui_set_ui_scale(uint64_t host, uint64_t scale_milli) {
     AcquireSRWLockShared(&s->a11y_mu);
     if (s->a11y) ui_win_a11y_set_scale(s->a11y, s->scale, next_ui);
     ReleaseSRWLockShared(&s->a11y_mu);
-    resize_hwnd_for_shell(s);
-    if (!win_shell_alive(s)) return 0uLL;
+    // The window stays as large as it is, so it has room for more points or for fewer.
+    RECT cr = { 0 };
+    if (!s->headless && GetClientRect(s->hwnd, &cr) && cr.right > cr.left && cr.bottom > cr.top) {
+        float es = effective_scale(s);
+        s->w_pt = (uint32_t)fmaxf(1.0f, roundf((float)(cr.right - cr.left) / es));
+        s->h_pt = (uint32_t)fmaxf(1.0f, roundf((float)(cr.bottom - cr.top) / es));
+    }
     resize_gpu_for_shell(s);
+    if (!s->headless) {
+        (void)push_event_shell(s, (HostEvent){
+            .kind = EV_RESIZE, .a = (int32_t)(s->w_pt * 16u), .b = (int32_t)(s->h_pt * 16u), .t_ns = mono_ns(),
+        });
+    }
     return 1uLL;
 }
 

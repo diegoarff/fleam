@@ -57,6 +57,8 @@ pub shareable extern service DiskSys {
     @target(os: "windows")
     fn drive_type(@ptr path: [u16]) -> u32 = "GetDriveTypeW";
     @target(os: "windows")
+    fn label(@ptr path: [u16], @ptr mut name: [u8], units: u32, serial: u64, longest: u64, flags: u64, kind: u64, kind_units: u32) -> i32 = "GetVolumeInformationW";
+    @target(os: "windows")
     fn wait(h: u64, millis: u32) -> u32 = "WaitForSingleObject";
     @target(os: "windows")
     fn exit_code(process: u64, mut code: u32) -> i32 = "GetExitCodeProcess";
@@ -97,7 +99,7 @@ pub shareable extern service DiskSys {
 }
 
 /// Bytes, as `df` counts them.
-@derive(Copy, std.Json)
+@derive(Copy, Eq, std.Json)
 pub struct Volume { total: u64, used: u64, avail: u64 }
 
 /// The device that holds the directory at `path`, and how full it is. A folder that Windows closes to
@@ -151,9 +153,13 @@ fn disk_under(path: str, mounted: Vec<Mount>) -> str {
     dev
 }
 
-/// The disks of this computer, each with whether `path` is on it: the drives of Windows that are not on a network, or `/` and the other [[drives]].
-pub fn disks(path: str) -> Vec<(str, Volume, bool)> needs { std.sys.Fs, std.os.Libc, DiskSys } {
-    let out: Vec<(str, Volume, bool)> = []
+/// A disk of this computer: where it is, the name that Windows shows for it, if it has one, and whether the place asked about is on it.
+@derive(Eq)
+pub struct Disk { at: str, label: str, volume: Volume, here: bool }
+
+/// The disks of this computer: the drives of Windows that are not on a network, or `/` and the other [[drives]]. `path` is the place asked about.
+pub fn disks(path: str) -> Vec<Disk> needs { std.sys.Fs, std.os.Libc, DiskSys } {
+    let out: Vec<Disk> = []
     if std.os.target() is .Windows {
         let mask = DiskSys.drives()
         for i in 0..26u32 {
@@ -166,7 +172,11 @@ pub fn disks(path: str) -> Vec<(str, Volume, bool)> needs { std.sys.Fs, std.os.L
             let kind = DiskSys.drive_type(name.view_of())
             if kind != 2u32 && kind != 3u32 { continue }
             let (at, volume) = (std.text.from_utf8_lossy(drive.view_of()), space(drive.view_of()))
-            if volume.total > 0u64 { out.push((at.clone(), volume, path.starts_with(at))) }
+            if volume.total == 0u64 { continue }
+            let label = std.bytes.Bytes.zeroed(522u64)
+            let into = label.slice_mut(0u64, 522u64)
+            let _ = DiskSys.label(name.view_of(), mut into, 261u32, 0u64, 0u64, 0u64, 0u64, 0u32)
+            out.push(Disk { at: at.clone(), label: until_nul(label.view_of()), volume, here: path.starts_with(at) })
         }
         return out
     }
@@ -174,7 +184,7 @@ pub fn disks(path: str) -> Vec<(str, Volume, bool)> needs { std.sys.Fs, std.os.L
     let own = disk_under(path, mounted)
     let all: Vec<(str, bool)> = [("/", disk_under("/", mounted) == own)]
     for m in drives(mounted) { if m.at != "/" { all.push((m.at.clone(), m.dev == own)) } }
-    for (at, here) in all { let _ = try { out.push((at.clone(), place_of(at)?.1, here)) } catch { std.os.Errno { .. } => {} } }
+    for (at, here) in all { let _ = try { out.push(Disk { at: at.clone(), label: "", volume: place_of(at)?.1, here }) } catch { std.os.Errno { .. } => {} } }
     out
 }
 

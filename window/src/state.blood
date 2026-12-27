@@ -108,13 +108,17 @@ struct Note {
 
 struct State {
     path: str
+    /// How large the window is, in points of text at 100 %.
+    size: (u64, u64)
     /// Counts the places the user went to. What the workers find about an earlier one is dropped.
     visit: u64 = 1u64
     /// Counts the scans that the window asked for. Once there is a tree, only that of the last one counts.
     looks: u64 = 0u64
     home: str
     /// What [[fleam.disks]] says about `path`.
-    disks: Vec<(str, fleam.Volume, bool)> = []
+    disks: Vec<fleam.Disk> = []
+    /// Whether `path` was not there any more when that was last looked at.
+    away: bool = false
     /// What is free on the disk of `path` now, or 0 until that is measured; and how many measurements are under way.
     free: u64 = 0u64
     measuring: u64 = 0u64
@@ -128,8 +132,9 @@ struct State {
     work: Work = Work {}
     /// Whether the user asked for the scan that runs.
     asked: bool = false
-    /// Whether Windows is asking for permission.
+    /// Whether Windows is asking for permission, or the scan that it was for runs; and whether the user has said yes.
     asking: bool = false
+    allowed: bool = false
     want: Vec<Want> = []
     dir: u32 = 0u32
     /// The path of the folder shown, or of the place that is still being read.
@@ -538,7 +543,7 @@ fn State.top(mut s: State) { s.rows.cursor = .None; s.rows.spot = 0u64; s.rows.s
 /// The places to go to: each disk, and the home folder.
 fn State.goals(s: State) -> Vec<str> {
     let out: Vec<str> = []
-    for d in s.disks { out.push(d.0.clone()) }
+    for d in s.disks { out.push(d.at.clone()) }
     if !out.contains(s.home) { out.push(s.home.clone()) }
     out
 }

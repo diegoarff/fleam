@@ -13,6 +13,8 @@ pub enum Asked {
     Scanned
     /// The person at the computer said no.
     Declined
+    /// Nobody waits for the scan any more.
+    Left
     /// The drive has no NTFS file table, or it could not be read, or the snapshot not saved.
     Failed
 }
@@ -67,15 +69,23 @@ pub fn shell_open(file: str, arguments: str) -> bool needs { std.os.Libc, DiskSy
     true
 }
 
-/// Has the drive that holds `path` measured from its file table, after Windows asked for permission.
-pub fn ask_admin(path: [u8], store: str) -> Asked needs { std.sys.Fs, std.os.Libc, DiskSys } {
-    if !(std.os.target() is .Windows) || path.len < 2u64 || path[1u64] != ':' { return .Failed }
-    let me = try { std.os.self_path()? } catch { std.os.Errno { .. } => return .Failed }
+/// Has the drive that holds `path` measured from its file table, once Windows has asked for permission, and answers the process that does it, for
+/// [[await_admin]].
+pub fn ask_admin(path: [u8], store: str) -> Result<u64, Asked> needs { std.sys.Fs, std.os.Libc, DiskSys } {
+    if !(std.os.target() is .Windows) || path.len < 2u64 || path[1u64] != ':' { return .Err(.Failed) }
+    let me = try { std.os.self_path()? } catch { std.os.Errno { .. } => return .Err(.Failed) }
     // The other run starts in another folder.
-    let whole = try { std.sys.Fs.make_dir_all(store)?; resolved(store)? } catch { _ => return .Failed }
+    let whole = try { std.sys.Fs.make_dir_all(store)?; resolved(store)? } catch { _ => return .Err(.Failed) }
     let arguments = "$ROLE ${std.text.from_utf8_lossy(path[..2u64])} \"$whole\""
-    let .Some(process) = launch("runas", me, arguments, 0u32) else { return if DiskSys.last_error() == CANCELLED { .Declined } else { .Failed } }
-    let _ = DiskSys.wait(process, 0xFFFF_FFFFu32)
+    let .Some(process) = launch("runas", me, arguments, 0u32) else { return .Err(if DiskSys.last_error() == CANCELLED { .Declined } else { .Failed }) }
+    .Ok(process)
+}
+
+/// Waits until `process` has saved its snapshot, or until `stop` is set. This program may not end that one, which is done in seconds.
+pub fn await_admin(process: u64, stop: std.sync.Atomic<bool>) -> Asked needs { DiskSys } {
+    if !(std.os.target() is .Windows) { return .Failed }
+    // `WAIT_TIMEOUT`.
+    while DiskSys.wait(process, 100u32) == 258u32 { if stop.load(.Relaxed) { shut(process); return .Left } }
     let code: u32 = 1u32
     let _ = DiskSys.exit_code(process, mut code)
     shut(process)

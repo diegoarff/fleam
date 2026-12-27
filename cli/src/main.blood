@@ -189,10 +189,11 @@ priv fn ask(path: str, home: str, store: str, shared: Shared) -> Answer
     let how = Ask { max_age: std.num.min(shared.max_age, ANY_AGE - 1u64), full: shared.full, workers: WORKERS }
     if shared.admin {
         if std.os.target() is .Windows { std.sys.Stdio.eprintln("Windows will prompt for administrator permission.") }
-        match ask_admin(path, store) {
+        let never = std.sync.Atomic.new<bool>(false)
+        match match ask_admin(path, store) { .Ok(process) => await_admin(process, never), .Err(why) => why } {
             .Scanned => how.full = false,
             .Declined => fail Fault.Declined,
-            .Failed => fail Fault.NoTable,
+            .Failed | .Left => fail Fault.NoTable,
         }
     }
     let meter = Meter.new(false)

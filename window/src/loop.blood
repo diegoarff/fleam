@@ -51,7 +51,7 @@ priv struct Gauge {
     measured: u64 = 0u64
 }
 
-/// Brings the numbers up to `now`. What is free is measured every ten seconds, and five times a second during a deletion.
+/// Brings the numbers up to `now`. What is free is measured every ten seconds, every second while the disks are in sight, and five times a second during a deletion.
 priv fn Gauge.read(mut g: Gauge, mut s: State, desk: Desk, now: u64) {
     g.at.now = now
     g.at.seen = desk.meter.entries.load(.Relaxed)
@@ -59,10 +59,10 @@ priv fn Gauge.read(mut g: Gauge, mut s: State, desk: Desk, now: u64) {
     g.at.items = if s.works() { desk.sweep.items.load(.Relaxed) } else { 0u64 }
     g.at.freed = if s.works() { desk.sweep.freed.load(.Relaxed) } else { 0u64 }
     g.at.free = s.free
-    if s.measuring == 0u64 && now > g.measured + if s.works() { fleam.NS / 5u64 } else { 10u64 * fleam.NS } {
+    if s.measuring == 0u64 && now > g.measured + if s.works() { fleam.NS / 5u64 } else { if s.lists_disks() { fleam.NS } else { 10u64 * fleam.NS } } {
         g.measured = now
         s.measuring += 1u64
-        desk.send(.Measure { path: s.path.clone(), all: false })
+        desk.send(.Measure { path: s.path.clone(), all: s.lists_disks() })
     }
 }
 
@@ -106,7 +106,10 @@ fn run(mut s: State, args: Args, mut ledger: Ledger, desk: Desk) needs { std.tas
     // Whether the next frame can show something new, and so ask for pictures.
     let fresh = true
     let cursor = ui.PointerCursor.Default
+    // The number of the last note that was read out.
+    let said: u64 = 0u64
     let alone = std.tasks.Tasks.width() == 1u64
+    let (wide, high) = (s.size.0.to_f32(), s.size.1.to_f32())
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     for i in 0..FACES.len { r.font(FACES[i].0, typeface(desk.store, i), 0u8) }
@@ -149,7 +152,7 @@ fn run(mut s: State, args: Args, mut ledger: Ledger, desk: Desk) needs { std.tas
             mut s,
             { s, mut sh =>
                 let theme: ui.tokens.Theme = if s.colors is .Light { .Light } else { .Dark }
-                sh.window_with(ui.app.MAIN, "fleam", ui.app.WindowSpec { theme, motion: if s.settings.motion == "full" { .Full } else { .Reduced }, ..ui.app.WindowSpec.standard(args.width.to_f32(), args.height.to_f32()) })
+                sh.window_with(ui.app.MAIN, "${shown(if s.folder == s.path { root_name(s) } else { std.path.file_name(s.folder) ?? s.folder })} - fleam", ui.app.WindowSpec { theme, motion: if s.settings.motion == "full" { .Full } else { .Reduced }, ..ui.app.WindowSpec.standard(wide, high) })
                 clocks(s, waits || ripe < 1.0, mut sh)
             },
             { _w, s, mut v => draw(s, got, rough.tree, gauge.at, mut scene, mut v) },
@@ -167,10 +170,10 @@ fn run(mut s: State, args: Args, mut ledger: Ledger, desk: Desk) needs { std.tas
         let (fine, new): (f32, bool) = (1.0, false)
         let _ = r.with_window(ui.app.MAIN) { mut w =>
             let (zoom, was) = (s.settings.text_size.to_f32() / 100.0, w.ui_scale())
-            // The window itself stays as large as it is.
-            if !s.still && zoom != was && w.set_ui_scale(s.settings.text_size * 10u64) {
-                w.set_logical_size((scene.wide * was / zoom).round().to_u32(), (scene.high * was / zoom).round().to_u32())
-            }
+            if !s.still && zoom != was { w.set_ui_scale(s.settings.text_size * 10u64) } else { s.size = ((scene.wide * zoom).round().to_u64(), (scene.high * zoom).round().to_u64()) }
+            // Whoever does not see the window hears what it says.
+            let told = s.told()
+            if told.text != "" && told.no > said { said = told.no; w.a11y_announce(told.text, !told.bad) }
             fine = if w.window_display() is .Some(d) && d.scale > 0.0 { d.scale * zoom } else { std.num.max(w.pixel_size().w.to_f32() / scene.wide, 1.0) }
             new = s.colors is .Blood && scene.screens.make(fine, mut w)
         }
@@ -229,7 +232,7 @@ priv fn State.start(mut s: State, want: Want, mut got: Option<fleam.Answer>, mut
         },
         .Compare { groups } => desk.send(.Compare { groups: groups.clone(), visit: s.visit }),
         .Judge { paths, repositories } => desk.send(.Judge { paths: paths.clone(), repositories: repositories.clone(), visit: s.visit }),
-        .Stop => if s.works() { desk.sweep.stop.store(true, .Relaxed) } else if s.no == 0u64 { desk.meter.stop.store(true, .Relaxed) },
+        .Stop => if s.works() { desk.sweep.stop.store(true, .Relaxed) } else if s.allowed { desk.quit_admin.store(true, .Relaxed) } else if s.no == 0u64 { desk.meter.stop.store(true, .Relaxed) },
         .Check => if got is .Some(a) && !s.waits(a.tree()) {
             s.load.asks += 1u64
             s.load.asked = true
@@ -308,8 +311,13 @@ priv fn clocks(s: State, soon: bool, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     if s.next is .Some(_) { sh.every("rest${s.turn}", std.time.millis(250), Msg.Rested) }
     if s.word.text != "" { sh.every("word${s.word.no}", std.time.seconds(5), Msg.Hush { no: s.word.no }) }
     if s.awaits is .Some(_) { sh.every("app", std.time.seconds(15), Msg.Again) }
+    // A drive can come and go while its name is in sight.
+    if s.lists_disks() { sh.every("disks", std.time.seconds(1), Msg.Tick) }
     sh.every("clock", std.time.seconds(10), Msg.Tick)
 }
+
+/// Whether the window lists the disks to go to.
+priv fn State.lists_disks(s: State) -> bool { s.menu || (s.no == 0u64 && s.lost != "") }
 
 /// Whether a worker is about to say something.
 priv fn State.awaits_news(s: State) -> bool {

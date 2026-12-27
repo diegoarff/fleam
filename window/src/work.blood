@@ -67,7 +67,9 @@ linear enum News {
     /// The saved trees say what became of all changes so far.
     Settled
     /// `ntfs` says whether fleam can read the file table of the disk.
-    Measured { path: str, free: u64, ntfs: bool, disks: Option<Vec<(str, fleam.Volume, bool)>> }
+    Measured { path: str, free: Option<u64>, ntfs: bool, disks: Option<Vec<fleam.Disk>> }
+    /// Windows was allowed to start the scan with administrator rights; and what became of that.
+    Allowed
     Asked { how: fleam.Asked }
     Removing { name: str, path: str, ok: bool }
     Failed { why: str, visit: u64 }
@@ -93,6 +95,8 @@ struct Desk {
     rests: std.sync.WaitFlag, saved: std.sync.WaitFlag
     /// Set once the window is closed.
     stop: std.sync.Atomic<bool>
+    /// Whether to leave the scan with administrator rights to itself.
+    quit_admin: std.sync.Atomic<bool>
 }
 
 fn Desk.new(store: str, drawn: bool) -> Desk {
@@ -111,6 +115,7 @@ fn Desk.new(store: str, drawn: bool) -> Desk {
         rests: std.sync.WaitFlag.new(),
         saved: std.sync.WaitFlag.new(),
         stop: std.sync.Atomic.new<bool>(false),
+        quit_admin: std.sync.Atomic.new<bool>(false),
     }
 }
 
@@ -283,7 +288,13 @@ fn run_errands(d: Desk, git: Option<fleam.Git>)
     loop {
         let errand = try { d.errands.recv()? } catch { std.sync.ChannelClosed { .. } => break }
         match move errand {
-            .Ask { path } => d.tell(News.Asked { how: fleam.ask_admin(path, d.store) }),
+            .Ask { path } => {
+                d.quit_admin.store(false, .Relaxed)
+                match fleam.ask_admin(path, d.store) {
+                    .Ok(process) => { d.tell(News.Allowed); d.tell(News.Asked { how: fleam.await_admin(process, d.quit_admin) }) },
+                    .Err(how) => d.tell(News.Asked { how }),
+                }
+            },
             .Show { path } => if !reveal(path) { d.tell(News.Unable { why: "No file manager found." }) },
             .View { path } => if !open_file(path) { d.tell(News.Unable { why: "No app found to open this file." }) },
             .Choose { from } => d.tell(
@@ -294,7 +305,7 @@ fn run_errands(d: Desk, git: Option<fleam.Git>)
             ),
             .Visit { path, home } => d.tell(News.Visited { to: folder_at(path, home) }),
             .Measure { path, all } => d.tell(News.Measured {
-                free: try { fleam.place_of(path)?.1.avail } catch { std.os.Errno { .. } => 0u64 },
+                free: try { .Some(fleam.place_of(path)?.1.avail) } catch { std.os.Errno { .. } => .None },
                 ntfs: fleam.is_ntfs(path),
                 disks: if all { .Some(fleam.disks(path)) } else { .None },
                 path,
@@ -458,7 +469,7 @@ fn Desk.tell(d: Desk, move item: News) {
 fn drop_news(move item: News) {
     match move item {
         .Tree { got, .. } => fleam.Answer.release(move got),
-        .Found { .. } | .Copies { .. } | .Compared { .. } | .Checked { .. } | .Gone { .. } | .Back { .. } | .Settled | .Measured { .. } | .Asked { .. } | .Removing { .. }
+        .Found { .. } | .Copies { .. } | .Compared { .. } | .Checked { .. } | .Gone { .. } | .Back { .. } | .Settled | .Measured { .. } | .Allowed | .Asked { .. } | .Removing { .. }
         | .Failed { .. } | .Chosen { .. } | .Visited { .. } | .Unable { .. } | .Judged { .. } | .Stale { .. } => {},
     }
 }

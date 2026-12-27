@@ -550,7 +550,7 @@ priv fn parts_in(s: State, c: Look, t: fleam.Tree, narrow: bool) -> Vec<Part> {
 
 /// The disk that the place shown is on, when it is one to go to.
 fn disk_of(s: State) -> Option<str> {
-    for d in s.disks { if d.2 { return .Some(d.0.clone()) } }
+    for d in s.disks { if d.here { return .Some(d.at.clone()) } }
     .None
 }
 
@@ -1007,6 +1007,7 @@ const COUNT: str = "sudo fleam /"
 /// Something `w` wide over the window, in its middle.
 fn over(c: Look, w: f32, vp: ui.Size, mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
     v.stack("dialog", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: true }), w: px(vp.w), h: px(vp.h) }) { mut v =>
+        v.describe_dialog()
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Shut)
         v.rect(
             "away",
@@ -1268,7 +1269,12 @@ priv fn place_rows(s: State, c: Look, w: f32, free: u64, keys: Option<u64>, mut 
         if path == s.path && keys is .None { continue }
         let on = keys is .Some(n) && s.typed == "" && s.choice == n + i
         let room: Option<fleam.Volume> = .None
-        for d in s.disks { if d.0 == path { room = .Some(if free > 0u64 && here == path { fleam.Volume { avail: free, ..d.1 } } else { d.1 }) } }
+        let label = ""
+        for d in s.disks {
+            if d.at != path { continue }
+            room = .Some(if free > 0u64 && here == path { fleam.Volume { avail: free, ..d.volume } } else { d.volume })
+            label = d.label.clone()
+        }
         v.col_at("place", i, ui.Box {
             style: v.style(ui.Style {
                 bg: if on { .Some(c.raised) } else { .None },
@@ -1281,7 +1287,7 @@ priv fn place_rows(s: State, c: Look, w: f32, free: u64, keys: Option<u64>, mut 
             gap: 7.0,
         }) { mut v =>
             v.on_click(Msg.Place { path: path.clone() })
-            let name = if path == "/" { "This computer" } else if path == s.home { "Home" } else { path.clone() }
+            let name = if path == "/" { "This computer" } else if path == s.home { "Home" } else if label != "" { fit("$label ($path)", c.title, w * 0.5, false) } else { path.clone() }
             let rest = w - wide(name, c.title) - 52.0
             let says = if room is .Some(r) {
                 let whole = "${bytes(r.avail)} free of ${bytes(r.total)}"
@@ -1352,7 +1358,7 @@ priv fn first_scan(s: State, c: Look, vp: ui.Size, at: Pulse, mut v: ui.View<Msg
 priv fn measuring(s: State, c: Look, w: f32, at: Pulse, mut v: ui.View<Msg>) {
     let used: u64 = 0u64
     // How much there is to find is known for a whole disk only.
-    for d in s.disks { if s.path == d.0 { used = d.1.used } }
+    for d in s.disks { if s.path == d.at { used = d.volume.used } }
     let share = if used == 0u64 { 0.0 } else { std.num.min((at.bytes.to_f64() / used.to_f64()).to_f32(), 1.0) }
     v.text("what", "Scanning ${if s.path == "/" { "this computer" } else { fit(root_name(s), c.big, w - 130.0, true) }}", v.style(ink(c.big, c.ink)))
     if used > 0u64 { v.stack("bar", ui.Box { w: px(w), h: px(6.0), style: v.style(ui.Style { bg: .Some(c.raised), radius: c.corner(3.0) }) }) { mut v =>
@@ -1366,7 +1372,7 @@ priv fn measuring(s: State, c: Look, w: f32, at: Pulse, mut v: ui.View<Msg>) {
         }
         v.text("bytes", if used == 0u64 { bytes(at.bytes) } else { "${bytes(at.bytes)} of ${bytes(used)}" }, v.style(ink(c.text, c.dim)))
     }
-    if !(s.busy is .No) { v.row("stop", ui.Box { w: .Hug }) { mut v => push(mut v, c, "stop", "Stop", .Quiet, .None, "Esc", .Hug, Msg.Stop) } }
+    if !(s.busy is .No) || s.allowed { v.row("stop", ui.Box { w: .Hug }) { mut v => push(mut v, c, "stop", "Stop", .Quiet, .None, "Esc", .Hug, Msg.Stop) } }
     if s.ntfs {
         v.spacer("space", px(1.0), px(10.0))
         v.col("offer", ui.Box {
@@ -1380,7 +1386,10 @@ priv fn measuring(s: State, c: Look, w: f32, at: Pulse, mut v: ui.View<Msg>) {
                 px(w - 34.0), .Hug, v.style(ink(c.text, c.dim)),
             )
             if s.asking {
-                v.text("wait", "Confirm the Windows prompt", v.style(ink(c.text, c.ink)))
+                v.row("wait", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                    if s.allowed { ui.kit.spinner(mut v, "spin", 13.0, c.dim) }
+                    v.text("says", if s.allowed { "Reading the file table" } else { "Confirm the Windows prompt" }, v.style(ink(c.text, c.ink)))
+                }
             } else {
                 push(mut v, c, "ask", "Scan as administrator", .Main, .Some(.Shield), "", .Hug, Msg.Admin)
             }
