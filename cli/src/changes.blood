@@ -3,6 +3,12 @@ namespace fleam
 
 /// The newest version first. A line with `##` starts a version and one with `###` a kind of change; each `-` is a change on one line.
 pub const CHANGES: str = r#"
+## 0.3.2 (2026-12-27)
+
+### Fixed
+
+- The window no longer closes when you open WSL, or another place that fleam has not scanned yet, after it found duplicate files.
+
 ## 0.3.1 (2026-12-27)
 
 ### Fixed
