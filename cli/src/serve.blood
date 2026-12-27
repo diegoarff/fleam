@@ -1,0 +1,292 @@
+/// The part of fleam that works in a distribution of WSL for the window on Windows, which cannot look at the disk of Linux by itself.
+///
+/// For each thing that the window wants to know or change there, it starts this program in the distribution, and the two talk through pipes: a line of JSON
+/// is one [[Request]] or one [[Word]]. When the window has all it wanted, or is gone, it closes the pipe, and this program ends.
+namespace fleam
+
+/// The first and only argument of a run that serves a window.
+pub const SERVE: str = "--serve-window"
+
+/// The tree that rows are of.
+@derive(std.Json, Eq)
+pub struct Key { root: str, scanned: u64, len: u64 }
+
+pub fn Answer.key(a: Answer) -> Key { Key { root: std.text.from_utf8_lossy(a.tree().root()), scanned: a.tree().scanned(), len: a.image.view_of().len } }
+
+/// What the window asks for.
+@derive(std.Json)
+pub enum Request {
+    /// Looks at the folder `path`. The answers are a [[Word.Tree]] and its [[Word.Facts]].
+    Look { path: str, keep: Vec<str>, max_age: u64 }
+    /// Looks for files that look alike, but not in the folders `taken`.
+    Alike { of: Key, taken: Vec<u32> }
+    /// Whether `picks` can go now.
+    Check { of: Key, picks: Vec<Junk>, idle_days: u64, keep: Vec<str> }
+    /// Deletes `picks` and moves `marks` to the trash; `seen` is when the user last saw what leaves.
+    Go { of: Key, picks: Vec<Junk>, marks: Vec<Hit>, seen: u64, idle_days: u64, keep: Vec<str> }
+    /// Puts back what was moved to the trash.
+    Back { of: Key, moved: Vec<Moved> }
+    /// Asks git about the worktrees `paths`, and which ones the `repositories` list though they are gone.
+    Judge { paths: Vec<str>, repositories: Vec<str> }
+    /// Compares every byte of the files `paths`, which have `size` bytes each.
+    Compare { paths: Vec<str>, size: u64 }
+    /// The tree that a [[Word.Lack]] asked for. Its bytes follow the line.
+    Tree { len: u64 }
+    /// Ends what is under way.
+    Stop
+}
+
+/// What this program answers.
+@derive(std.Json)
+pub enum Word {
+    /// The first one of all, with the home folder of the user.
+    Hello { home: str }
+    /// How far the scan is, and what it found in which folders.
+    Seen { entries: u64, bytes: u64 }
+    Heard { root: str, volume: Volume, near: Vec<Near> }
+    /// The bytes of the tree follow the line.
+    Tree { len: u64, dir: u32, source: Source, volume: Volume }
+    Facts { facts: Facts }
+    Failed { code: i32 }
+    Copies { groups: Vec<Vec<u64>> }
+    /// A row for each of the picks.
+    Checked { rows: Vec<CleanRow> }
+    /// How far the deletion is.
+    Swept { items: u64, freed: u64 }
+    /// What became of a deletion, and what is free after it.
+    Gone { gone: Gone, free: u64 }
+    Back { left: Vec<Moved>, free: u64 }
+    Judged { tree: Worktree }
+    Stale { list: Vec<Stale> }
+    /// Which of the files have the same bytes, by their places in the list.
+    Same { parts: Vec<Vec<u64>> }
+    /// The tree that the request is about is not saved here. The window sends it.
+    Lack
+}
+
+/// Files in and below a folder that a scan came to.
+@derive(std.Json)
+pub struct Near { path: str, files: u32, disk: u64 }
+
+pub fn Heard.near(h: Heard) -> Vec<Near> {
+    let out: Vec<Near> = []
+    for t in h.traces { out.push(Near { path: std.text.from_utf8_lossy(t.path.view_of()), files: t.files, disk: t.disk }) }
+    out
+}
+
+/// What a scan elsewhere, on a disk like `volume`, found for scan number `run` here.
+pub fn heard_of(run: u64, root: str, volume: Volume, near: Vec<Near>) -> Heard {
+    let traces: Vec<Trace> = []
+    for n in near { traces.push(Trace { path: bytes_of(n.path), files: n.files, disk: n.disk }) }
+    Heard { run, root: bytes_of(root), volume: .Some(volume), traces }
+}
+
+pub fn bytes_of(text: str) -> std.bytes.Bytes { let b = std.bytes.Bytes.new(); b.push_str(text); b }
+
+/// What came through a pipe and was not taken from it yet.
+pub struct Wire {
+    came: std.bytes.Bytes
+    /// Where the next line starts, and up to where there is no end of it.
+    priv at: u64, priv seen: u64
+}
+
+pub fn Wire.new() -> Wire { Wire { came: std.bytes.Bytes.new(), at: 0u64, seen: 0u64 } }
+
+/// The next line, once all of it came.
+pub fn Wire.line(mut w: Wire) -> Option<str> {
+    let end = std.bytes.find_byte(w.came.view_of(), w.seen, w.came.len(), '\n')
+    w.seen = end
+    if end >= w.came.len() { return .None }
+    let line = std.text.from_utf8_lossy(w.came.view_range(w.at, end))
+    w.drop_to(end + 1u64)
+    .Some(line)
+}
+
+/// The next `len` bytes, once all of them came.
+pub fn Wire.part(mut w: Wire, len: u64) -> Option<std.bytes.Bytes> {
+    if w.came.len() - w.at < len { return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(w.came.view_range(w.at, w.at + len))
+    w.drop_to(w.at + len)
+    .Some(move out)
+}
+
+priv fn Wire.drop_to(mut w: Wire, at: u64) {
+    w.at = at
+    if at == w.came.len() { w.came.clear(); w.at = 0u64 }
+    w.seen = w.at
+}
+
+/// What the parts of a run that serves a window share.
+priv struct Talk { meter: Meter, sweep: Sweep, asked: std.sync.Channel<Request>, trees: std.sync.Channel<std.bytes.Bytes>, over: std.sync.WaitFlag, out: Mutex<u64> }
+
+/// Says `word`, and the bytes `after` it. When the window is gone, [[listen]] finds out.
+priv fn Talk.say(k: Talk, word: Word, after: [u8]) needs { std.sys.Stdio } {
+    let line = "${std.json.encode(word)}\n"
+    k.out.with { n =>
+        n += 1u64
+        let _ = try { std.sys.Stdio.write_out(line)?; std.sys.Stdio.write_out(after)? } catch { std.sys.IoError { .. } => {} }
+    }
+}
+
+/// Takes in what the window says until it closes the pipe, which also ends what is under way.
+priv fn listen(k: Talk) needs { std.sys.Stdio } {
+    let (wire, awaits): (Wire, Option<u64>) = (Wire.new(), .None)
+    loop {
+        if awaits is .Some(len) {
+            if wire.part(len) is .Some(tree) { awaits = .None; let _ = k.trees.send(tree); continue }
+        } else if wire.line() is .Some(line) {
+            match try { std.json.decode<Request>(line)? } catch { std.json.Bad { .. } => break } {
+                .Stop => k.stop(),
+                .Tree { len } => awaits = .Some(len),
+                r => { let _ = k.asked.send(r) },
+            }
+            continue
+        }
+        if (try { std.sys.Stdio.read_in(mut wire.came)? } catch { std.sys.IoError { .. } => 0u64 }) == 0u64 { break }
+    }
+    k.stop()
+    k.asked.close()
+    k.trees.close()
+}
+
+priv fn Talk.stop(k: Talk) { k.meter.stop.store(true, .Relaxed); k.sweep.stop.store(true, .Relaxed) }
+
+/// Says ten times a second how far the scan or the deletion is, until there is no more to do.
+priv fn count_on(k: Talk) needs { std.sys.Stdio, std.os.Libc, DiskSys } {
+    let (entries, items): (u64, u64) = (0u64, 0u64)
+    while !k.over.wait_timeout(NS / 10u64) {
+        while k.meter.heard.try_recv() is .Ok(heard) {
+            let volume = try { place_of(heard.root.view_of())?.1 } catch { std.os.Errno { .. } => continue }
+            k.say(.Heard { root: std.text.from_utf8_lossy(heard.root.view_of()), volume, near: heard.near() }, b"")
+        }
+        let (seen, gone) = (k.meter.entries.load(.Relaxed), k.sweep.items.load(.Relaxed))
+        if seen != entries { entries = seen; k.say(.Seen { entries, bytes: k.meter.bytes.load(.Relaxed) }, b"") }
+        if gone != items { items = gone; k.say(.Swept { items, freed: k.sweep.freed.load(.Relaxed) }, b"") }
+    }
+}
+
+/// The tree that requests are about, and the folders in it that lost or got something since it was saved.
+priv linear struct Held { got: Option<Answer>, touched: Vec<u32> }
+
+/// Lets go of the tree, once the saved ones know what changed.
+priv fn Held.settle(mut h: Held, store: str) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, DiskSys } {
+    let touched = std.mem.replace(mut h.touched, [])
+    if std.mem.replace(mut h.got, .None) is .Some(got) {
+        if touched.len() > 0u64 { update(store, got, touched, WORKERS) }
+        Answer.release(move got)
+    }
+}
+
+/// Has the tree `of` in `h`: the one that is there, a saved one, or that of the window. Answers whether there is one.
+priv fn Talk.hold(k: Talk, of: Key, store: str, mut h: Held) -> bool needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, DiskSys } {
+    if h.got is .Some(a) && a.key() == of { return true }
+    h.settle(store)
+    let volume = try { place_of(of.root)?.1 } catch { std.os.Errno { .. } => Volume { total: 0u64, used: 0u64, avail: 0u64 } }
+    let image = load(store, of.root, false)
+    if move image is .Some(map) {
+        let got = Answer { image: move map, dir: 0u32, source: .Saved, volume }
+        if got.key() == of { if std.mem.replace(mut h.got, .Some(move got)) is .Some(old) { Answer.release(move old) }; return true }
+        Answer.release(move got)
+    }
+    k.say(.Lack, b"")
+    let tree = try { k.trees.recv()? } catch { std.sync.ChannelClosed { .. } => return false }
+    if Tree.open(tree.view_of()) is .None { return false }
+    let got = Answer { image: std.ReadMap.from_bytes(move tree), dir: 0u32, source: .Saved, volume }
+    if std.mem.replace(mut h.got, .Some(move got)) is .Some(old) { Answer.release(move old) }
+    true
+}
+
+/// What is free now on the disk of the folder `root`.
+priv fn free_at(root: [u8]) -> u64 needs { std.os.Libc, DiskSys } { try { place_of(root)?.1.avail } catch { std.os.Errno { .. } => 0u64 } }
+
+/// Does what `r` says.
+priv fn Talk.follow(k: Talk, r: Request, home: str, store: str, mut h: Held)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process, std.os.Libc, std.tasks.Tasks, DiskSys }
+{
+    match r {
+        .Look { path, keep, max_age } => try {
+            let at = try { resolved(from_home(path, home))? } catch {
+                std.sys.IoError { kind, .. } => fail std.os.Errno { code: match kind {
+                    .NotFound => std.os.ENOENT, .Denied => std.os.EACCES, .NotDir => std.os.ENOTDIR, .Other { code } => code, _ => std.os.EIO,
+                } },
+            }
+            let got = answer(store, at, home, Ask { max_age, full: false, workers: WORKERS }, k.meter)?
+            defer Answer.release(move got)
+            let t = got.tree()
+            k.say(.Tree { len: got.image.view_of().len, dir: got.dir, source: got.source, volume: got.volume }, got.image.view_of())
+            // The store of Linux that sells games cannot be opened from Windows, so there is nothing to offer about them.
+            k.say(.Facts { facts: Facts { apps: [], ..facts(store, t, home, keep, sorted(t, home)) } }, b"")
+        } catch { std.os.Errno { code } => k.say(.Failed { code }, b"") },
+        .Alike { of, taken } => if k.hold(of, store, mut h) && h.got is .Some(a) {
+            let (t, prints): (Tree, Map<u64, Option<u64>>) = (a.tree(), Map.new())
+            k.say(.Copies { groups: copies(t, sorted(t, home), 0u32, taken, false, mut prints) }, b"")
+        },
+        .Check { of, picks, idle_days, keep } => if k.hold(of, store, mut h) && h.got is .Some(a) {
+            k.say(.Checked { rows: reclaim(a, home, picks, idle_days, keep, [], .None, WORKERS, k.sweep).rows }, b"")
+        },
+        .Go { of, picks, marks, seen, idle_days, keep } => if k.hold(of, store, mut h) && h.got is .Some(a) {
+            let gone = reclaim(a, home, picks, idle_days, keep, marks, .Some(seen), WORKERS, k.sweep)
+            for d in gone.touched { h.touched.push(d) }
+            k.say(.Gone { gone, free: free_at(of.root) }, b"")
+        },
+        .Back { of, moved } => if k.hold(of, store, mut h) && h.got is .Some(a) {
+            let (left, there) = restore(moved)
+            for path in there { if at_path(a.tree(), path) is .Some(d) { h.touched.push(d) } }
+            k.say(.Back { left, free: free_at(of.root) }, b"")
+        },
+        .Judge { paths, repositories } => {
+            let (git, out, all) = (find_git(), std.sync.Channel.new<Worktree>(0u64), repositories.clone())
+            scope {
+                let judges = fork { judge_all(git, paths, out) }
+                for _ in 0..paths.len() {
+                    let tree = try { out.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+                    all.push(tree.repository.clone())
+                    k.say(.Judged { tree }, b"")
+                    if k.sweep.stop.load(.Relaxed) { out.close(); break }
+                }
+                std.tasks.Task.join_ok(move judges)
+            }
+            std.sync.Channel.release(move out)
+            k.say(.Stale { list: stale(git, all) }, b"")
+        },
+        .Compare { paths, size } => {
+            let own: Vec<std.bytes.Bytes> = []
+            for p in paths { own.push(bytes_of(p)) }
+            k.say(.Same { parts: verified(own, size, k.sweep.stop) }, b"")
+        },
+        .Tree { .. } | .Stop => {},
+    }
+}
+
+/// Serves a window until that is done, and answers the exit code; `None` when this is not such a run.
+pub fn serve_role(args: Vec<std.bytes.Bytes>) -> Option<u8>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process, std.os.Libc, std.tasks.Tasks, DiskSys }
+{
+    if args.len() != 1u64 || !args[0u64].view_of().eq(SERVE) { return .None }
+    let (home, store) = (home_dir(), store_dir())
+    let k = Talk {
+        meter: Meter.new(true), sweep: Sweep.new(), asked: std.sync.Channel.new<Request>(0u64), trees: std.sync.Channel.new<std.bytes.Bytes>(0u64),
+        over: std.sync.WaitFlag.new(), out: Mutex.new<u64>(0u64),
+    }
+    std.sys.Process.ignore_sigpipe()
+    k.say(.Hello { home: home.clone() }, b"")
+    let h = Held { got: .None, touched: [] }
+    scope {
+        let listener = fork { listen(k) }
+        let counter = fork { count_on(k) }
+        loop { k.follow(try { k.asked.recv()? } catch { std.sync.ChannelClosed { .. } => break }, home, store, mut h) }
+        h.settle(store)
+        k.over.notify_all()
+        std.tasks.Task.join_ok(move listener)
+        std.tasks.Task.join_ok(move counter)
+    }
+    let Talk { meter, asked, trees, out, .. } = move k
+    let _ = Mutex.into_inner(move out)
+    let Held { got, .. } = move h
+    if move got is .Some(a) { Answer.release(move a) }
+    Meter.release(move meter)
+    std.sync.Channel.release(move asked)
+    std.sync.Channel.release(move trees)
+    .Some(0u8)
+}

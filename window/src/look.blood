@@ -140,7 +140,7 @@ fn ago(days: u64) -> str {
     }
 }
 
-fn bin_name() -> str { if std.os.target() is .Windows { "Recycle Bin" } else { "Trash" } }
+fn State.bin_name(s: State) -> str { if s.is_windows() { "Recycle Bin" } else { "Trash" } }
 
 /// What shows a file in its folder.
 fn files_name() -> str { if std.os.target() is .Windows { "Explorer" } else { "files" } }

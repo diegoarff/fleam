@@ -258,6 +258,8 @@ pub struct Album {
     priv scale: f32 = 1.0
     /// Whether the pictures have no colors.
     gray: bool = false
+    /// The distribution of WSL that the files are in, or empty.
+    far: str = ""
     /// Whether the window shows none.
     off: bool = false
 }
@@ -280,7 +282,7 @@ fn Album.get(mut a: Album, t: fleam.Tree, file: u64, key: u64, w: f32, h: f32, f
     was.seen = a.frame
     let same = was.w > 0u32 && pw * 5u32 <= was.w * 6u32 && ph * 5u32 <= was.h * 6u32 && std.f32.abs(pw.to_f32() * was.h.to_f32() / (ph.to_f32() * was.w.to_f32()) - 1.0) < 0.08
     if !was.waits && !same {
-        a.asks.push(Shot { key, map, path: fleam.file_path(t, file), size: t.file_size(file), w: pw, h: ph, fills, shade: (shade * a.scale).to_u32(), gray: a.gray })
+        a.asks.push(Shot { key, map, path: if a.far == "" { fleam.file_path(t, file) } else { fleam.bytes_of(fleam.placed(a.far, std.text.from_utf8_lossy(fleam.file_path(t, file).view_of()))) }, size: t.file_size(file), w: pw, h: ph, fills, shade: (shade * a.scale).to_u32(), gray: a.gray })
         was = Held { w: pw, h: ph, waits: true, ..was }
     }
     a.held.insert(key, was)

@@ -28,7 +28,7 @@ fn short(s: State, path: str) -> str {
     if path == s.home { "Home" } else if path.starts_with("${s.home}/") { "~${std.text.from_utf8_lossy(b[s.home.len()..])}" } else { path.clone() }
 }
 
-fn root_name(s: State) -> str { if s.path == s.home { "Home" } else if s.path == "/" { "This computer" } else { std.path.file_name(s.path) ?? s.path } }
+fn root_name(s: State) -> str { if s.path == s.home { if s.far == "" { "Home" } else { "${s.far} home" } } else if s.path == "/" { if s.far == "" { "This computer" } else { s.far.clone() } } else { std.path.file_name(s.path) ?? s.path } }
 
 fn name_of(s: State, t: fleam.Tree, d: u32) -> str {
     if d == 0u32 { root_name(s) } else if is_games(t, d) { "Steam games" } else if s.is_home(t, d) { "Home" } else if t.parent(d) == 0u32 && s.path == "/" && t.name(d).eq(b"home") { "/home" } else { shown(t.name(d)) }
@@ -57,13 +57,14 @@ fn is_games(t: fleam.Tree, d: u32) -> bool { d != 0u32 && t.name(d).eq(b"common"
 /// What changes while the window waits: what a running scan has found, what is free on the disk, how many files and folders a running
 /// deletion has taken and what it has freed, and how near the review is to deleting, from 0 to 1.
 @derive(Copy)
-pub struct Pulse { now: u64 = 0u64, seen: u64 = 0u64, bytes: u64 = 0u64, free: u64 = 0u64, items: u64 = 0u64, freed: u64 = 0u64, ripe: f32 = 1.0 }
+pub struct Pulse { now: u64 = 0u64, seen: u64 = 0u64, bytes: u64 = 0u64, free: u64 = 0u64, items: u64 = 0u64, freed: u64 = 0u64, ripe: f32 = 1.0, waited: u64 = 0u64 }
 
 /// `rough` stands in for a tree that is not there yet.
 pub fn draw(s: State, got: Option<fleam.Answer>, rough: Option<fleam.Answer>, at: Pulse, mut m: Scene, mut v: ui.View<Msg>) {
     m.album.frame += 1u64
     let c = Look { screens: m.screens, ..look(s.colors) }
     m.album.gray = c.print
+    m.album.far = s.far.clone()
     let vp = v.vp()
     m.wide = vp.w
     m.high = vp.h
@@ -81,9 +82,12 @@ pub fn draw(s: State, got: Option<fleam.Answer>, rough: Option<fleam.Answer>, at
         } else {
             first_scan(s, c, vp, at, mut v)
         }
-        m.field = v.scope_id().child("menu").child("hold").child("list").child("other").child("path")
+        let lost = got is .None && s.lost != ""
+        let held = if lost { v.scope_id().child("lost").child("words") } else { v.scope_id().child("menu").child("hold").child("list") }
+        m.field = held.child("other").child("path")
         m.find = v.scope_id().child("page").child("header").child("tools").child("search").child("find")
-        if s.menu { places(s, c, if got is .Some(a) { .Some(a.tree()) } else { .None }, volume.avail, vp, mut v) }
+        // Without a place its page has the same list.
+        if s.menu && !lost { places(s, c, if got is .Some(a) { .Some(a.tree()) } else { .None }, volume.avail, vp, mut v) }
         v.key(ui.KeyIn.Char { ch: ',' }, ui.Mods { cmd: true }, Msg.Dialog { dialog: .Settings })
         if s.dialog is .Some(.Settings) { settings(s, c, vp, mut v) } else if s.dialog is .Some(on) && got is .Some(a) { dialog(s, c, a.tree(), volume, on, vp, mut v) }
     }
@@ -478,7 +482,7 @@ fn parts(s: State, c: Look, t: fleam.Tree, volume: fleam.Volume, narrow: bool) -
             ("Rest of disk", Option<Msg>.None)
         } else if s.dir != 0u32 {
             (elsewhere, Option<Msg>.Some(Msg.Enter { dir: 0u32 }))
-        } else if (t.flags(0u32) & fleam.WHOLE) != 0u16 || (disk_of(s) is .Some(path) && path == s.path) {
+        } else if (t.flags(0u32) & fleam.WHOLE) != 0u16 || (disk_of(s) is .Some(path) && path == s.address(s.path)) {
             ("Not scanned", Option<Msg>.Some(Msg.Dialog { dialog: .Hidden }))
         } else {
             (elsewhere, if disk_of(s) is .Some(_) { Option<Msg>.Some(Msg.Dialog { dialog: .Elsewhere }) } else { Option<Msg>.None })
@@ -500,7 +504,7 @@ priv fn parts_in(s: State, c: Look, t: fleam.Tree, narrow: bool) -> Vec<Part> {
             let sift = Sift.Sort { sort: i }
             if s.here.kinds[i] > least || s.filter.legend == .Some(sift) {
                 out.push(Part {
-                    name: fleam.Sort.at(i).name(),
+                    name: fleam.Sort.at(i).name(s.is_windows()),
                     disk: s.here.kinds[i],
                     now: s.here.kinds[i],
                     color: if c.print { c.leaf[i] } else { c.dots[i] },
@@ -550,6 +554,7 @@ priv fn parts_in(s: State, c: Look, t: fleam.Tree, narrow: bool) -> Vec<Part> {
 
 /// The disk that the place shown is on, when it is one to go to.
 fn disk_of(s: State) -> Option<str> {
+    if s.far != "" { return .Some(fleam.placed(s.far, "/")) }
     for d in s.disks { if d.here { return .Some(d.at.clone()) } }
     .None
 }
@@ -801,11 +806,11 @@ priv fn tray(s: State, c: Look, t: fleam.Tree, at: Pulse, said: bool, w: f32, na
                         if !some {
                             ""
                         } else if s.load.frees > 0u64 && s.load.bin > 0u64 {
-                            "Items moved to ${bin_name()} can be restored. Deleted items can't."
+                            "Items moved to ${s.bin_name()} can be restored. Deleted items can't."
                         } else if s.load.frees > 0u64 {
                             "Permanent delete. This can't be undone."
                         } else {
-                            "Can be restored from ${bin_name()}."
+                            "Can be restored from ${s.bin_name()}."
                         },
                         v.style(ink(c.text, c.dim)),
                     )
@@ -814,7 +819,7 @@ priv fn tray(s: State, c: Look, t: fleam.Tree, at: Pulse, said: bool, w: f32, na
                     let go = if s.load.bin == 0u64 {
                         "Delete ${bytes(s.load.frees)}"
                     } else if s.load.frees == 0u64 {
-                        "Move ${bytes(s.load.bin)} to ${bin_name()}"
+                        "Move ${bytes(s.load.bin)} to ${s.bin_name()}"
                     } else {
                         "Delete ${bytes(s.load.frees)}, trash ${bytes(s.load.bin)}"
                     }
@@ -879,9 +884,9 @@ priv fn tray(s: State, c: Look, t: fleam.Tree, at: Pulse, said: bool, w: f32, na
             }
             if some && !(narrow && told) {
                 let where = if s.load.picks.len() == 0u64 {
-                    " to ${bin_name()}"
+                    " to ${s.bin_name()}"
                 } else if s.load.binned.len() > 0u64 {
-                    ", ${bytes(s.load.frees)} delete, ${bytes(s.load.bin)} ${bin_name()}"
+                    ", ${bytes(s.load.frees)} delete, ${bytes(s.load.bin)} ${s.bin_name()}"
                 } else {
                     " in ${many(s.load.picks.len(), "folder")}"
                 }
@@ -948,8 +953,8 @@ priv fn progress(s: State, c: Look, at: Pulse, w: f32, narrow: bool, mut v: ui.V
             let says = s.word.text.clone()
             if says == "" {
                 let tail = if gone == 0u64 { "" } else { "${bytes(gone)} of ${bytes(all)} freed" }
-                says = if s.work.stopping { "Stopping" } else if tail == "" { now.says() } else { "${now.says()}, $tail" }
-                if wide(says, c.title) > room { says = if tail != "" && wide(tail, c.title) <= room { tail } else { now.says() } }
+                says = if s.work.stopping { "Stopping" } else if tail == "" { s.says(now) } else { "${s.says(now)}, $tail" }
+                if wide(says, c.title) > room { says = if tail != "" && wide(tail, c.title) <= room { tail } else { s.says(now) } }
             }
             let color = if s.word.text != "" && s.word.bad { c.blood } else { c.ink }
             if narrow && s.word.text != "" {
@@ -981,7 +986,7 @@ priv fn news(s: State, c: Look, said: bool, w: f32, narrow: bool, mut v: ui.View
         if narrow && won != "" && text != "" { text = "$won. $text"; won = "" }
         if won != "" { v.text("won", won, v.style(ink(c.big, c.good))) }
         let room = w - (if won == "" { 0.0 } else { wide(won, c.big) + 12.0 }) - if undo { if narrow { 70.0 } else { 120.0 } } else { 0.0 }
-        let empty = "Empty ${bin_name()}…"
+        let empty = "Empty ${s.bin_name()}…"
         if narrow && wrapped(text, c.small, room - wide(empty, c.title) - 36.0).len() > 3u64 { empty = "Empty…" }
         if empties { room -= wide(empty, c.title) + 36.0 }
         if stayed { room -= wide("Show skipped", c.title) + 36.0 }
@@ -1045,14 +1050,14 @@ priv fn dialog(s: State, c: Look, t: fleam.Tree, volume: fleam.Volume, on: Dialo
                 let says = "${if names == "" { "" } else { "Includes $names. " }}This can't be undone.$why"
                 let ready = s.load.checked && why == ""
                 ask(
-                    c, "Empty ${bin_name()}?", "", says,
+                    c, "Empty ${s.bin_name()}?", "", says,
                     if ready || why != "" { "Empty (${bytes(sum)})" } else { "Checking" },
                     if ready { .Danger } else { .Off }, inner, mut v,
                 )
             },
             .Hidden => {
                 let hidden = bytes(volume.used.saturating_sub(t.disk(0u32)))
-                if std.os.target() is .Windows {
+                if s.is_windows() {
                     ask(
                         c, "Scan the remaining $hidden?", "",
                         "$hidden couldn't be scanned (likely restore points, system folders, or other users' files). Administrator rights let fleam read the drive's NTFS file table to include it. Windows will prompt for permission.",
@@ -1106,8 +1111,8 @@ priv fn dialog(s: State, c: Look, t: fleam.Tree, volume: fleam.Volume, on: Dialo
                 let there = fleam.at_path(t, path)
                 ask(
                     c, "$app uninstaller didn't open", short(s, path),
-                    "It may already be uninstalled. You can move its folder to ${bin_name()} instead, though it may remain in the installed apps list.",
-                    if there is .Some(dir) { "Move ${bytes(t.disk(dir))} to ${bin_name()}" } else { "" }, .Danger, inner, mut v,
+                    "It may already be uninstalled. You can move its folder to ${s.bin_name()} instead, though it may remain in the installed apps list.",
+                    if there is .Some(dir) { "Move ${bytes(t.disk(dir))} to ${s.bin_name()}" } else { "" }, .Danger, inner, mut v,
                 )
             },
         }
@@ -1123,7 +1128,7 @@ priv fn help(s: State, c: Look, w: f32, room: f32, mut v: ui.View<Msg>) {
     let two = w > 520.0
     let basics = [
         "Click the map to pick something, double-click to open a folder, right-click for actions. What is red is selected.",
-        "Caches that tools rebuild are deleted for good after you review them. Everything else moves to ${bin_name()}, and Ctrl+Z puts it back.",
+        "Caches that tools rebuild are deleted for good after you review them. Everything else moves to ${s.bin_name()}, and Ctrl+Z puts it back.",
         "Search by name, size and age, such as >1gb or >1y. Words like photos, videos, archives, installers and models find files of that kind.",
     ]
     // The title, the button, and the gaps.
@@ -1135,7 +1140,7 @@ priv fn help(s: State, c: Look, w: f32, room: f32, mut v: ui.View<Msg>) {
     let keys: Vec<(str, str)> = []
     for k in KEYS {
         if (k.0 == "V" && !s.roomy) || (k.0 == "M" && s.bench.narrow) { continue }
-        keys.push((k.0.clone(), k.1.replace("Trash", bin_name()).replace("in files", "in ${files_name()}")))
+        keys.push((k.0.clone(), k.1.replace("Trash", s.bin_name()).replace("in files", "in ${files_name()}")))
     }
     let half = if two { (keys.len() + 1u64) / 2u64 } else { keys.len() }
     let side_w = if two { (w - 20.0) / 2.0 } else { w }
@@ -1231,7 +1236,7 @@ priv fn places(s: State, c: Look, tree: Option<fleam.Tree>, free: u64, vp: ui.Si
                             align: .Center,
                             gap: 8.0,
                         }) { mut v =>
-                            v.on_click(Msg.Place { path: fleam.path_text(t, d) })
+                            v.on_click(Msg.Place { path: s.address(fleam.path_text(t, d)) })
                             icon(mut v, "up", .Folder, 14.0, c.dim)
                             v.text("name", fit(name_of(s, t, d), c.title, w - 60.0, true), v.style(ink(c.title, c.ink)))
                         }
@@ -1270,7 +1275,7 @@ priv fn place_rows(s: State, c: Look, w: f32, free: u64, keys: Option<u64>, mut 
     let (goals, here) = (s.goals(), disk_of(s) ?? "")
     for i in 0..goals.len() {
         let path = goals[i]
-        if path == s.path && keys is .None { continue }
+        if path == s.address(s.path) && keys is .None { continue }
         let on = keys is .Some(n) && s.typed == "" && s.choice == n + i
         let room: Option<fleam.Volume> = .None
         let label = ""
@@ -1291,20 +1296,24 @@ priv fn place_rows(s: State, c: Look, w: f32, free: u64, keys: Option<u64>, mut 
             gap: 7.0,
         }) { mut v =>
             v.on_click(Msg.Place { path: path.clone() })
-            let name = if path == "/" { "This computer" } else if path == s.home { "Home" } else if label != "" { fit("$label ($path)", c.title, w * 0.5, false) } else { path.clone() }
+            let name = if path == "/" { "This computer" } else if path == s.own_home { "Home" } else if room is .Some(r) && r.total == 0u64 { label } else if label != "" { fit("$label ($path)", c.title, w * 0.5, false) } else { path.clone() }
             let rest = w - wide(name, c.title) - 52.0
-            let says = if room is .Some(r) {
+            let says = if room is .Some(r) && r.total == 0u64 {
+                // Of a distribution of WSL only the size of its disk is known.
+                if r.used == 0u64 { "WSL" } else { "WSL, ${bytes(r.used)}" }
+            } else if room is .Some(r) {
                 let whole = "${bytes(r.avail)} free of ${bytes(r.total)}"
                 if wide(whole, c.small) <= rest { whole } else { "${bytes(r.avail)} free" }
             } else { path.clone() }
             v.row("top", ui.Box { w: px(w - 20.0), justify: .SpaceBetween, align: .Center }) { mut v =>
                 v.row("which", ui.Box { w: .Hug, align: .Center, gap: 7.0 }) { mut v =>
                     v.text("name", fit(name, c.title, w - 120.0, true), v.style(ink(c.title, c.ink)))
-                    if path == s.path { icon(mut v, "here", .Check, 12.0, c.dim) }
+                    if path == s.address(s.path) { icon(mut v, "here", .Check, 12.0, c.dim) }
                 }
                 v.text("says", fit(says, c.small, std.num.max(rest, 68.0), true), v.style(ink(c.small, c.dim)))
             }
             let .Some(r) = room else { return }
+            if r.total == 0u64 { return }
             let used = (r.used.to_f64() / std.num.max(r.total, 1u64).to_f64()).to_f32()
             v.stack("bar", ui.Box {
                 w: px(w - 20.0),
@@ -1319,6 +1328,7 @@ priv fn place_rows(s: State, c: Look, w: f32, free: u64, keys: Option<u64>, mut 
 
 /// Why the place cannot be shown, and other places to go to.
 priv fn lost(s: State, c: Look, vp: ui.Size, mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Char { ch: 'o' }, ui.Mods { cmd: true }, Msg.Menu)
     v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, Msg.Quit)
     v.key(ui.KeyIn.F { n: 5u8 }, ui.Mods {}, Msg.Rescan)
     v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods { cmd: true }, Msg.Rescan)
@@ -1330,7 +1340,7 @@ priv fn lost(s: State, c: Look, vp: ui.Size, mut v: ui.View<Msg>) {
             logo(mut v, 44.0, c.red, c.canvas)
             v.spacer("room", px(1.0), px(4.0))
             v.text("why", s.lost, v.style(ink(c.big, c.ink)))
-            v.text("where", fit(s.path, c.text, w, true), v.style(ink(c.text, c.dim)))
+            v.text("where", fit(s.address(s.path), c.text, w, true), v.style(ink(c.text, c.dim)))
             v.row("then", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
                 if s.before.len() > 0u64 { push(mut v, c, "past", "Back", .Quiet, .Some(.Left), "", .Hug, Msg.Past) }
                 if s.after.len() > 0u64 { push(mut v, c, "future", "Forward", .Quiet, .Some(.Right), "", .Hug, Msg.Future) }
@@ -1348,7 +1358,7 @@ priv fn first_scan(s: State, c: Look, vp: ui.Size, at: Pulse, mut v: ui.View<Msg
     v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, Msg.Quit)
     v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Shut)
     // A saved scan is there before anything has to be measured.
-    if at.seen == 0u64 && !s.asking { return }
+    if at.seen == 0u64 && !s.asking && !(s.far != "" && at.waited > fleam.NS / 2u64) { return }
     let w = std.num.min(440.0, vp.w - 48.0)
     v.col("first", ui.Box { w: px(vp.w), h: px(vp.h), align: .Center, justify: .Center }) { mut v =>
         v.col("words", ui.Box { w: px(w), gap: 14.0 }) { mut v =>
@@ -1364,7 +1374,7 @@ priv fn measuring(s: State, c: Look, w: f32, at: Pulse, mut v: ui.View<Msg>) {
     // How much there is to find is known for a whole disk only.
     for d in s.disks { if s.path == d.at { used = d.volume.used } }
     let share = if used == 0u64 { 0.0 } else { std.num.min((at.bytes.to_f64() / used.to_f64()).to_f32(), 1.0) }
-    v.text("what", "Scanning ${if s.path == "/" { "this computer" } else { fit(root_name(s), c.big, w - 130.0, true) }}", v.style(ink(c.big, c.ink)))
+    v.text("what", if s.far != "" && at.seen == 0u64 { "Starting ${s.far}" } else { "Scanning ${if s.path == "/" && s.far == "" { "this computer" } else { fit(root_name(s), c.big, w - 130.0, true) }}" }, v.style(ink(c.big, c.ink)))
     if used > 0u64 { v.stack("bar", ui.Box { w: px(w), h: px(6.0), style: v.style(ui.Style { bg: .Some(c.raised), radius: c.corner(3.0) }) }) { mut v =>
         let at = v.spring("share", share, ui.motion.SETTLE)
         v.rect("done", ui.Box { style: v.style(ui.Style { bg: .Some(c.ink), radius: c.corner(3.0) }), w: px(std.num.max(w * at, 6.0)), h: px(6.0) })

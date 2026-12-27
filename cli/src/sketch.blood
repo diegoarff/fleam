@@ -7,8 +7,8 @@ const NAMES: u64 = 3u64
 /// Files in the folder `path`, below the root of the scan, or in one that counts there.
 struct Trace { path: std.bytes.Bytes, files: u32, disk: u64 }
 
-/// What one worker of scan number `run` found below `root` since it last told.
-pub struct Heard { run: u64, root: std.bytes.Bytes, traces: Vec<Trace> }
+/// What one worker of scan number `run` found below `root` since it last told. The disk is measured by whoever draws this, unless its `volume` is here.
+pub struct Heard { run: u64, root: std.bytes.Bytes, volume: Option<Volume> = .None, traces: Vec<Trace> }
 
 /// Adds files directly in the folder `path` to `traces`. Folders that are visited one after another mostly count in the same place.
 fn trace(mut traces: Vec<Trace>, path: [u8], files: u64, disk: u64) {
@@ -29,7 +29,7 @@ fn trace(mut traces: Vec<Trace>, path: [u8], files: u64, disk: u64) {
 
 pub struct Sketch {
     /// The scan that it is of; what is heard of an earlier one is dropped.
-    run: u64, root: std.bytes.Bytes
+    run: u64, root: std.bytes.Bytes, volume: Option<Volume> = .None
     /// The one and only [[Found]] that the tree is built from, and the row in it of each path by its [[fnv]].
     found: Vec<Found>, rows: Map<u64, u32>
 }
@@ -40,6 +40,7 @@ pub fn Sketch.new(run: u64) -> Sketch { Sketch { run, root: std.bytes.Bytes.new(
 pub fn Sketch.add(mut s: Sketch, heard: Heard) {
     if heard.run < s.run { return }
     if heard.run != s.run || !s.root.view_of().eq(heard.root.view_of()) { s = Sketch.new(heard.run); s.root.push_bytes(heard.root.view_of()) }
+    s.volume = heard.volume
     for p in heard.traces {
         let r = s.row(p.path.view_of()).to_u64()
         s.found[0u64].dirs[r].files += p.files
@@ -68,7 +69,7 @@ priv fn Sketch.row(mut s: Sketch, path: [u8]) -> u32 {
 /// The tree so far, at the folder `path`; `None` until the scan has come to it.
 pub fn Sketch.answer(s: Sketch, path: [u8], now: u64) -> Option<Answer> needs { std.os.Libc, std.tasks.Tasks, DiskSys } {
     if s.rows.len() == 0u64 { return .None }
-    let volume = try { place_of(path)?.1 } catch { std.os.Errno { .. } => return .None }
+    let volume = s.volume ?? try { place_of(path)?.1 } catch { std.os.Errno { .. } => return .None }
     let plan = Plan {
         root: s.root.view_of(), root_fd: -1i32, dev: 0u64, now, workers: 1u64, journal: Journal { id: 0u64, next: 0u64 }, used: volume.used, was: .None,
         places: [], away: [], touched: .None, relinked: [], outside: [],

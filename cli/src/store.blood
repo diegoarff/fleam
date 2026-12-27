@@ -2,7 +2,7 @@
 namespace fleam
 
 /// How the numbers in an answer were obtained.
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 pub enum Source {
     /// Read from a snapshot younger than the caller's limit.
     Saved
@@ -44,7 +44,7 @@ pub fn fnv(b: [u8]) -> u64 {
 @inline fn fnv_on(h: u64, c: u8) -> u64 { (h ^ c.to_u64()).wrapping_mul(0x0000_0100_0000_01B3u64) }
 
 /// `path` as trees spell it. On Windows that is `C:/a/b`, and `C:` for the drive itself.
-priv fn spelled(path: str) -> str {
+fn spelled(path: str) -> str {
     if !(std.os.target() is .Windows) { return path.clone() }
     let p = path.replace("\\\\?\\UNC\\", "\\\\").replace("\\\\?\\", "").replace("\\", "/")
     if p.len() > 1u64 && p.ends_with("/") { p[..p.len() - 1u64].clone() } else { p }
@@ -119,6 +119,9 @@ priv fn opened_tree(store: str, root: [u8], base: bool) -> Option<std.ReadMap> n
     drop_map(move map)
     .None
 }
+
+/// An answer from a tree that was made elsewhere.
+pub fn Answer.of(move image: std.ReadMap, dir: u32, source: Source, volume: Volume) -> Answer { Answer { image: move image, dir, source, volume } }
 
 pub fn drop_map(move map: std.ReadMap) { let _ = try std.ReadMap.close(move map); () }
 

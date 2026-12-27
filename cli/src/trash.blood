@@ -55,7 +55,7 @@ fn is_text(t: Tree, h: Hit) -> bool {
 const GONE: str = "already gone"
 
 /// Something in the trash: where it was, and where it is.
-@derive(Eq)
+@derive(Eq, std.Json)
 pub struct Moved { was: str, now: str }
 
 /// Moves `picks` to the trash. Each gets a row that says so, or why not, and the folders that lost or got something are added to `touched`.
@@ -133,6 +133,7 @@ priv fn bins(t: Tree, home: str) -> Vec<u32> {
 }
 
 /// Something that is in the trash, and the path it had.
+@derive(std.Json)
 pub struct Thrown { hit: Hit, was: str }
 
 /// What is in the trash folders `trash`, the largest first and without small files; and how many things there are with those.

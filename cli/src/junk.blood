@@ -3,7 +3,7 @@ namespace fleam
 
 /// One rebuildable directory. `rule` indexes [[RULES]]; `active` is when its project last changed,
 /// or 0 for a cache, which belongs to no project. `project` is how much of its path names the project.
-@derive(Copy)
+@derive(Copy, std.Json)
 pub struct Junk { dir: u32, rule: u32, active: u32, project: u32 }
 
 /// Days since anything else in the project changed; `None` for a cache, which belongs to no project.

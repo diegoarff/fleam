@@ -1,0 +1,156 @@
+/// The window's link to a distribution of WSL. Everything about a place there is found out and done by a fleam in it: see [[fleam.Request]].
+namespace fleamwindow
+
+/// Why there is no answer from a distribution.
+struct Unlinked { why: str }
+
+/// A run of fleam in a distribution, with the `home` folder of the user there; whether it was told to stop; and how much it has deleted.
+linear struct Link { child: std.sys.IoChild, wire: fleam.Wire, home: str = "", stopped: bool = false, items: u64 = 0u64, freed: u64 = 0u64 }
+
+/// The part of this program that is a program for Linux.
+shareable extern service Kit {
+    @target(os: "windows")
+    fn find(module: u64, name: u64, kind: u64) -> u64 = "FindResourceW";
+    @target(os: "windows")
+    fn load(module: u64, what: u64) -> u64 = "LoadResource";
+    @target(os: "windows")
+    fn address(loaded: u64) -> u64 = "LockResource";
+    @target(os: "windows")
+    fn size(module: u64, what: u64) -> u32 = "SizeofResource";
+    @target(os: "windows")
+    fn copy(@ptr mut out: [u8], from: u64, len: u64) = "RtlMoveMemory";
+}
+
+/// `RT_RCDATA`.
+priv const DATA: u64 = 10u64
+
+/// The command `fleam` for Linux: the one in this program, or on Linux the one beside it. Empty when there is none.
+priv fn helper() -> std.bytes.Bytes needs { std.sys.Fs, std.os.Libc, Kit } {
+    if std.os.target() is .Windows {
+        let what = Kit.find(0u64, 1u64, DATA)
+        if what == 0u64 { return std.bytes.Bytes.new() }
+        let len = Kit.size(0u64, what).to_u64()
+        let out = std.bytes.Bytes.zeroed(len)
+        let into = out.slice_mut(0u64, len)
+        Kit.copy(mut into, Kit.address(Kit.load(0u64, what)), len)
+        return out
+    }
+    try { std.sys.Fs.read_regular_bounded(std.path.join(std.path.parent(std.os.self_path()?) ?? "", "fleam"), 268_435_456u64)? } catch { _ => std.bytes.Bytes.new() }
+}
+
+/// Starts fleam in the distribution. `$0` is the name of the file with it.
+priv const RUN: str = "exec \"$${XDG_CACHE_HOME:-$$HOME/.cache}/fleam/$$0\" ${fleam.SERVE}"
+/// Saves it there from what comes in, and removes the ones of other versions.
+priv const PUT: str = "d=\"$${XDG_CACHE_HOME:-$$HOME/.cache}/fleam\"; n=\"$$d/.new-$$$$\"; mkdir -p \"$$d\" || exit 1; cat >\"$$n\" && chmod 700 \"$$n\" && mv \"$$n\" \"$$d/$$0\" || { rm -f \"$$n\"; exit 1; }; for f in \"$$d\"/window-*; do [ \"$$f\" = \"$$d/$$0\" ] || rm -f \"$$f\"; done"
+
+/// What starts something in a distribution: the program of Windows, and the variables that it gets.
+struct Gate { program: str, env: Vec<str> }
+
+fn Gate.new() -> Gate needs { std.sys.Env, fleam.DiskSys } {
+    // What WSL says about itself is UTF-16 otherwise.
+    let env: Vec<str> = ["WSL_UTF8=1"]
+    for v in std.sys.Env.vars() { if v.0 != "" && v.0 != "WSL_UTF8" && !v.0.contains("=") { env.push("${v.0}=${v.1}") } }
+    Gate { program: if std.os.target() is .Windows { "${fleam.system_root()}\\System32\\wsl.exe" } else { "wsl.exe" }, env }
+}
+
+/// What WSL says about itself, without what comes after its first sentence.
+priv fn plain(said: str) -> str { let line = said.split("\n")[0].trim_end(); if line.ends_with(".") { line[..line.len() - 1u64].clone() } else { line.clone() } }
+
+/// Runs the shell command `what` in the distribution `far` and answers its pipes.
+priv fn Gate.shell(g: Gate, far: str, what: str, file: str) -> std.sys.IoChild needs { std.sys.Process } fails { Unlinked } {
+    let cmd = std.sys.command(g.program)
+    for a in ["-d", far.clone(), "--cd", "/", "--exec", "/bin/sh", "-c", what.clone(), file.clone()] { std.sys.arg(mut cmd, a) }
+    cmd.env = .Some(g.env.clone())
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: false }
+    try { std.sys.spawn_io(cmd, options)? } catch { std.sys.IoError { .. } => fail Unlinked { why: "WSL couldn't be started" } }
+}
+
+/// Starts fleam in the distribution `far`, and puts it there first when it is not.
+fn Link.open(g: Gate, far: str) -> Link needs { std.sys.Process, std.sys.Fs, std.os.Libc, Kit, fleam.DiskSys } fails { Unlinked } {
+    let program = helper()
+    let name = "window-${fleam.VERSION}-${fleam.fnv(program.view_of())}"
+    for saved in [false, true] {
+        let child = g.shell(far, RUN, name)?
+        let l = Link { child: move child, wire: fleam.Wire.new() }
+        let why = try {
+            if l.word()? is .Hello { home } { l.home = home; return move l }
+            ""
+        } catch { Unlinked { why } => why }
+        l.close()
+        if saved || program.len() == 0u64 { fail Unlinked { why: if why == "" { "fleam couldn't be started in $far" } else { why } } }
+        let child = g.shell(far, PUT, name)?
+        let put = try { child.write_all(program.view_of())?; true } catch { std.sys.IoError { .. } => false }
+        let status: Option<std.sys.Output> = try { .Some(std.sys.IoChild.close(move child)?) } catch { std.sys.IoError { .. } => .None }
+        let said = if status is .Some(out) { std.text.trim(out.stdout) } else { "" }
+        if said != "" { fail Unlinked { why: plain(said) } }
+        if !put || !(status is .Some(out) && out.status is std.sys.Exit.Code { code: 0u8 }) { fail Unlinked { why: "fleam couldn't be saved in $far" } }
+    }
+    fail Unlinked { why: "" }
+}
+
+/// Ends the run. It first saves what it knows about changes that it made.
+fn Link.close(move l: Link) needs { std.sys.Process } { let Link { child, .. } = move l; let _ = try std.sys.IoChild.close_exit(move child); () }
+
+fn Link.ask(mut l: Link, r: fleam.Request, after: [u8]) fails { Unlinked } {
+    try { l.child.write_all("${std.json.encode(r)}\n")?; l.child.write_all(after)? } catch { std.sys.IoError { .. } => fail Unlinked { why: "WSL has stopped" } }
+}
+
+/// Reads what is there, or waits a moment for it.
+priv fn Link.read(mut l: Link) fails { Unlinked } {
+    let n = try { l.child.read_stdout_within(mut l.wire.came, fleam.NS / 20u64)? } catch {
+        std.sys.IoError { kind, .. } => if kind is .TimedOut { return } else { 0u64 },
+    }
+    // What is not from fleam is from WSL, which says why there is none.
+    if n == 0u64 { fail Unlinked { why: if l.wire.came.len() > 0u64 { std.text.from_utf8_lossy(l.wire.came.view_of()) } else { "WSL has stopped" } } }
+}
+
+/// The next thing that fleam says there.
+priv fn Link.word(mut l: Link) -> fleam.Word fails { Unlinked } {
+    loop {
+        if l.wire.line() is .Some(line) {
+            return try { std.json.decode<fleam.Word>(line)? } catch { std.json.Bad { .. } => fail Unlinked { why: plain(line) } }
+        }
+        l.read()?
+    }
+}
+
+/// The next answer. Meanwhile this passes on how far the work is, ends it when `stop` is set, and hands over the `tree` that it asked about when that is not there.
+fn Link.hear(mut l: Link, d: Desk, stop: std.sync.Atomic<bool>, tree: [u8]) -> fleam.Word fails { Unlinked } {
+    loop {
+        if stop.load(.Relaxed) && !l.stopped { l.stopped = true; l.ask(.Stop, b"")? }
+        let .Some(line) = l.wire.line() else { l.read()?; continue }
+        match try { std.json.decode<fleam.Word>(line)? } catch { std.json.Bad { .. } => fail Unlinked { why: plain(line) } } {
+            .Seen { entries, bytes } => { d.meter.entries.store(entries, .Relaxed); d.meter.bytes.store(bytes, .Relaxed) },
+            .Heard { root, volume, near } => { let _ = d.meter.heard.send(fleam.heard_of(d.meter.run.load(.Relaxed), root, volume, near)) },
+            .Swept { items, freed } => {
+                let _ = d.sweep.items.fetch_add(items - l.items, .Relaxed)
+                let _ = d.sweep.freed.fetch_add(freed - l.freed, .Relaxed)
+                l.items = items
+                l.freed = freed
+            },
+            .Lack => l.ask(.Tree { len: tree.len }, tree)?,
+            word => return word,
+        }
+    }
+}
+
+/// The tree whose `len` bytes come next.
+fn Link.tree(mut l: Link, len: u64) -> std.ReadMap fails { Unlinked } {
+    loop {
+        if l.wire.part(len) is .Some(image) {
+            if fleam.Tree.open(image.view_of()) is .None { fail Unlinked { why: "The scan is damaged" } }
+            return std.ReadMap.from_bytes(move image)
+        }
+        l.read()?
+    }
+}
+
+/// Asks the distribution `far` for one thing, about `tree` if it is about one.
+fn Desk.ask_far(d: Desk, far: str, r: fleam.Request, tree: [u8], stop: std.sync.Atomic<bool>) -> fleam.Word
+    needs { std.sys.Process, std.sys.Fs, std.os.Libc, Kit, fleam.DiskSys } fails { Unlinked }
+{
+    let l = Link.open(d.gate, far)?
+    defer l.close()
+    l.ask(r, b"")?
+    l.hear(d, stop, tree)?
+}

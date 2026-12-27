@@ -1,4 +1,4 @@
-"""Writes the icon and the manifest of the Windows programs as a resource file: python3 resources.py OUT.res
+"""Writes the icon and the manifest of the Windows programs as a resource file, and with them the file DATA if there is one: python3 resources.py OUT.res [DATA]
 
 The icon has the same shape as `logo` in window/src/look.blood: a rounded square with a bite out of its corner."""
 import struct, sys, zlib
@@ -69,7 +69,7 @@ MANIFEST_XML = b"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 </assembly>
 """
 
-ICON, GROUP, MANIFEST = 3, 14, 24
+ICON, DATA, GROUP, MANIFEST = 3, 10, 14, 24
 out = resource(0, 0, b"")
 group = struct.pack("<HHH", 0, 1, len(SIZES))
 for i, n in enumerate(SIZES, 1):
@@ -78,5 +78,8 @@ for i, n in enumerate(SIZES, 1):
     group += struct.pack("<BBBBHHIH", n % 256, n % 256, 0, 0, 1, 32, len(picture), i)
 out += resource(GROUP, 1, group)
 out += resource(MANIFEST, 1, MANIFEST_XML)
+if len(sys.argv) > 2:
+    with open(sys.argv[2], "rb") as f:
+        out += resource(DATA, 1, f.read())
 with open(sys.argv[1], "wb") as f:
     f.write(out)

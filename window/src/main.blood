@@ -57,12 +57,12 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
         no != s.no
     } else if item is .Checked { no, .. } {
         no != s.load.asks || got is .None
-    } else if item is .Measured { path, .. } { path != s.path } else { false }
+    } else if item is .Measured { path, .. } { path != s.address(s.path) } else { false }
     if late { drop_news(move item); return move got }
     // What is free is not on the map.
     if !(item is .Measured { .. }) { s.rev += 1u64 }
     match move item {
-        .Tree { got: next, no, found, .. } => {
+        .Tree { got: next, no, home, found, .. } => {
             // A scan from while the disk changed may show what is gone. There is another one once that is over.
             if s.work.crossed && got is .Some(_) { s.busy = .No; fleam.Answer.release(move next); return move got }
             if s.work.crossed && !s.work.open { s.want.push(.Look { max_age: 0u64 }) }
@@ -70,6 +70,7 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
             s.no = no
             s.lost = ""
             s.path = std.text.from_utf8_lossy(next.tree().root())
+            s.home = home
             // Whether the row that the keys are at is gone.
             let stood = s.rows.cursor is .Some(_)
             if got is .Some(old) {
@@ -129,6 +130,8 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
             s.free = free
             for r in gone.rows {
                 if r.state is .Deleted | .Moved | .Gone { continue }
+                // Only a scan can tell what is still there.
+                if r.state is .Unknown { s.work.crossed = true }
                 let rest: Vec<str> = []
                 for path in s.work.paths { if path != r.path { rest.push(path.clone()) } }
                 s.work.paths = rest
@@ -149,9 +152,12 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
             if s.no > 0u64 { s.want.push(.Look { max_age: if s.work.crossed { 0u64 } else { fleam.ANY_AGE } }) }
         },
         .Measured { free, ntfs, disks, .. } => {
-            s.ntfs = ntfs
-            if free is .Some(now) { if bytes(now) != bytes(s.free) { s.free = now } } else if !s.away { s.say("${root_name(s)} is gone, or its drive is not connected.", true) }
-            s.away = free is .None
+            // What is free in a distribution comes with each answer from it.
+            if s.far == "" {
+                s.ntfs = ntfs
+                if free is .Some(now) { if bytes(now) != bytes(s.free) { s.free = now } } else if !s.away { s.say("${root_name(s)} is gone, or its drive is not connected.", true) }
+                s.away = free is .None
+            }
             if disks is .Some(all) { s.disks = all }
         },
         .Compared { groups, .. } => if got is .Some(a) {
@@ -273,7 +279,7 @@ priv fn State.came(mut s: State, gone: fleam.Gone, did: Doing, back: bool, halte
     }
     let there = if count == 1u64 { s.brief(last) } else { many(count, "item") }
     let size = if gone.frees == 0u64 { "" } else { " (${bytes(bin)})" }
-    let went = if count == 0u64 { "" } else { "Moved $there$size to ${bin_name()}." }
+    let went = if count == 0u64 { "" } else { "Moved $there$size to ${s.bin_name()}." }
     let stopped = halted && kept.len() > 0u64
     s.left = []
     if kept.len() == 1u64 && !stopped && did is .Tossing { .. } { s.say("Skipped ${s.brief(kept[0].path)}: ${kept[0].why ?? ""}.", true) } else {
@@ -293,11 +299,11 @@ priv fn State.came(mut s: State, gone: fleam.Gone, did: Doing, back: bool, halte
         }
         s.say(std.text.trim("$stays $went $already"), false)
         if count > 0u64 && gone.frees == 0u64 {
-            s.word.more = "Freed when you empty ${bin_name()} (${bytes(bin)})."
+            s.word.more = "Freed when you empty ${s.bin_name()} (${bytes(bin)})."
         }
         s.word.won = gone.frees
         if kept.len() > 0u64 {
-            if gone.frees == 0u64 && count == 0u64 { s.say(if stopped { "Stopped. Nothing deleted." } else { "Nothing deleted." }, !stopped) }
+            if gone.frees == 0u64 && count == 0u64 && !kept.any(|r: fleam.CleanRow| -> bool { r.state == .Unknown }) { s.say(if stopped { "Stopped. Nothing deleted." } else { "Nothing deleted." }, !stopped) }
             // Whoever is busy with something else finds the list behind a button.
             if s.is_at_rest() { s.stage = .Left }
             s.left = kept
@@ -333,7 +339,7 @@ priv fn State.returned(mut s: State, moved: Vec<fleam.Moved>, left: Vec<fleam.Mo
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, fleam.DiskSys, Typeface, Shell, Waker, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, fleam.DiskSys, Typeface, Shell, Waker, Kit, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         if fleam.admin_role(std.os.args_bytes()) is .Some(code) { return code }
         let args = try { cli.parse_versioned_bytes<Args>("fleam-window", fleam.VERSION, std.os.args_bytes())? } catch {
             cli.Usage { kind, message, .. } => {
@@ -368,9 +374,12 @@ pub fn main() -> u8 {
             settings.theme = theme.clone()
         }
         let given = if args.path is .Some(p) { p.path.to_str_lossy() } else { settings.starts_at(home, left.path) }
-        let path = try { fleam.resolved(if std.os.target() is .Windows { fleam.from_home(given, home) } else { given })? } catch {
-            // A folder that the settings name can be gone.
-            std.sys.IoError { .. } => if args.path is .None { home.clone() } else { std.sys.Stdio.eprintln("fleam-window: no such directory: $given"); return 1u8 },
+        let (far, path) = fleam.parted(if std.os.target() is .Windows { given.replace("\\", "/") } else { given })
+        if far == "" {
+            path = try { fleam.resolved(if std.os.target() is .Windows { fleam.from_home(given, home) } else { given })? } catch {
+                // A folder that the settings name can be gone.
+                std.sys.IoError { .. } => if args.path is .None { home.clone() } else { std.sys.Stdio.eprintln("fleam-window: no such directory: $given"); return 1u8 },
+            }
         }
         let tab: Option<Tab> = .None
         for i in TABS { if i.0 == (args.show ?? "clean") { tab = .Some(i.1) } }
@@ -380,7 +389,9 @@ pub fn main() -> u8 {
             folder: path.clone(),
             path,
             size: (args.width ?? left.across, args.height ?? left.tall),
-            home,
+            home: if far == "" { home.clone() } else { "~" },
+            own_home: home,
+            far,
             colors: colors_for(settings.theme),
             settings,
             tab,
@@ -395,7 +406,7 @@ pub fn main() -> u8 {
 
         let cache = std.path.parent(store) ?? store
         let git = fleam.find_git()
-        let desk = Desk.new(store, !still)
+        let desk = Desk.new(store, Gate.new(), !still)
         scope {
             let looker = fork { look_around(desk) }
             let twins = fork { look_alike(desk) }
@@ -406,7 +417,7 @@ pub fn main() -> u8 {
             let runners = fork { std.tasks.parallel_for(RUNNERS) { _ => run_errands(desk, git) } }
             let makers = fork { std.tasks.parallel_for(MAKERS) { _ => make_photos(cache, desk.shots, desk.prints, desk.bell) } }
             run(mut s, args, mut ledger, desk)
-            let now = Left { path: s.folder.clone(), wide: (s.wide ?? 0.0).to_u64(), table: s.table, below: s.bench.on, high: (s.bench.high ?? 0.0).to_u64(), across: s.size.0, tall: s.size.1, aged: s.lens is .Age, layers: s.layers }
+            let now = Left { path: s.address(s.folder), wide: (s.wide ?? 0.0).to_u64(), table: s.table, below: s.bench.on, high: (s.bench.high ?? 0.0).to_u64(), across: s.size.0, tall: s.size.1, aged: s.lens is .Age, layers: s.layers }
             if !still && now != left { let _ = try { std.sys.Fs.write_atomic(kept, std.json.encode(now))? } catch { std.sys.IoError { .. } => {} } }
             if !still {
                 // The window is gone by now. A deletion ends between two files, and a scan with a whole tree saved; whoever else is still in a

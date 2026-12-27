@@ -624,7 +624,7 @@ priv fn type_line(s: State, c: Look, t: fleam.Tree, ix: u64, at: u64, k: Columns
         word(name, c.text, if y.ext == "" { c.dim } else { c.ink }, 8.0, 0.0, FLAT, mut v)
         // What such files are, or where most of them are.
         let form = form_of(y.ext).split(" or ")[0].replace("An ", "").replace("A ", "")
-        let says = if form == "" { s.rows.sorts[at].name() } else { sentence(form) }
+        let says = if form == "" { s.rows.sorts[at].name(s.is_windows()) } else { sentence(form) }
         let start = 8.0 + wide(name, c.text) + 8.0
         if start + wide(says, c.small) < k.name { word(says, c.small, c.faint, start, 0.0, FLAT, mut v) }
         let right = 8.0 + k.name + k.share
@@ -685,7 +685,7 @@ fn choices(s: State, t: fleam.Tree, h: fleam.Hit) -> Vec<Choice> {
     }
     if s.stage is .Left { return rows }
     if h is .Dir { dir } && !s.in_trash(t, dir) {
-        let (path, keep) = (fleam.path_text(t, dir), s.settings.keep.clone())
+        let (path, keep) = (s.address(fleam.path_text(t, dir)), s.settings.keep.clone())
         let is = keep.contains(path)
         // What is in a protected folder is protected with it.
         if is || !keep.any(|k: str| -> bool { path.starts_with("$k/") }) {
@@ -698,12 +698,12 @@ fn choices(s: State, t: fleam.Tree, h: fleam.Hit) -> Vec<Choice> {
         rows.push(Choice { what: .Cross, label: "Uninstall ${s.known.apps[i].name}…", cap: "", does: Msg.Dialog { dialog: .Uninstall { app: i } } })
         if s.is_app(i, h) { return rows }
     }
-    if s.is_trash(t, h) { rows.push(Choice { what: .Bin, label: "Empty ${bin_name()}…", cap: "", does: Msg.Dialog { dialog: .Empty } }) }
+    if s.is_trash(t, h) { rows.push(Choice { what: .Bin, label: "Empty ${s.bin_name()}…", cap: "", does: Msg.Dialog { dialog: .Empty } }) }
     if s.stays(t, h) is .Some(_) { return rows }
     let goes = s.goes(t, what_of(h))
     if !goes && !s.can_go(t, h) {
         if s.stage is .Choose && s.holds_app(t, h) {
-            let (what, label) = see_apps(t, h)
+            let (what, label) = s.see_apps(t, h)
             rows.push(Choice { what, label, cap: "", does: .Tab { tab: .Apps } })
         }
         return rows
@@ -717,11 +717,11 @@ fn choices(s: State, t: fleam.Tree, h: fleam.Hit) -> Vec<Choice> {
             what: .Bin,
             // What tools make again is deleted when it goes by way of the review.
             label: if s.risk(t, h) is .None {
-                "Move to ${bin_name()}"
+                "Move to ${s.bin_name()}"
             } else if h is .Dir { dir } && s.junk_of(dir) is .Some(_) {
                 "Delete…"
             } else {
-                "Move to ${bin_name()}…"
+                "Move to ${s.bin_name()}…"
             },
             cap: if s.any() { "" } else { "Delete" },
             does: Msg.Toss,

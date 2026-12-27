@@ -227,7 +227,7 @@ pub fn types(t: Tree, top: u32, outside: Vec<u32>) -> Vec<Type> {
 }
 
 /// A folder or file that takes more than in an earlier tree, and its bytes then: 0 for a new one.
-@derive(Copy)
+@derive(Copy, std.Json)
 pub struct Growth { hit: Hit, old: u64 }
 
 /// What explains how `now` came to differ from `was`, largest growth first: files that are new or larger, and the
@@ -274,7 +274,7 @@ pub fn grew(now: Tree, top: u32, was: Tree, was_top: u32, min: u64) -> Vec<Growt
 }
 
 /// A folder or a large file of a tree.
-@derive(Copy, Eq, Ord)
+@derive(Copy, Eq, Ord, std.Json)
 pub enum Hit { Dir { dir: u32 }, File { file: u64 } }
 
 pub fn Tree.hit_disk(t: Tree, h: Hit) -> u64 { match h { .Dir { dir } => t.disk(dir), .File { file } => t.file_disk(file) } }

@@ -16,11 +16,11 @@ struct Found {
     large: Vec<u64>, disks: Vec<u64>
 }
 
-/// A place to look at, how old what is known about it may be, and the number of the question.
-struct Site { path: str, home: str, keep: Vec<str>, how: fleam.Ask, visit: u64, look: u64 }
+/// A place to look at, on this computer or in the distribution of WSL `far`; how old what is known about it may be; and the number of the question.
+struct Site { far: str, path: str, home: str, keep: Vec<str>, how: fleam.Ask, visit: u64, look: u64 }
 
 /// Something to change on the disk. The rows are of `got`, the tree that the user saw, with its number `no`.
-linear struct Change { got: fleam.Answer, no: u64, home: str, settings: fleam.Settings, what: Act }
+linear struct Change { got: fleam.Answer, no: u64, far: str, home: str, settings: fleam.Settings, what: Act }
 
 enum Act {
     /// Deletes `picks` and moves `marks` to the trash. `seen` is when the user last saw what leaves.
@@ -29,10 +29,10 @@ enum Act {
 }
 
 /// Whether `picks` can go. The answer has the number of the question.
-linear struct Check { got: fleam.Answer, picks: Vec<fleam.Junk>, home: str, settings: fleam.Settings, no: u64 }
+linear struct Check { got: fleam.Answer, picks: Vec<fleam.Junk>, far: str, home: str, settings: fleam.Settings, no: u64 }
 
 /// A tree to look for duplicates in, but not in the folders `taken`.
-linear struct Alike { got: fleam.Answer, no: u64, sorted: fleam.Sorted, taken: Vec<u32> }
+linear struct Alike { got: fleam.Answer, no: u64, far: str, sorted: fleam.Sorted, taken: Vec<u32> }
 
 /// Files of `size` bytes at `paths` that look the same, and the [[fleam.print_name]] each.
 struct Twins { names: Vec<u64>, paths: Vec<std.bytes.Bytes>, size: u64 }
@@ -45,16 +45,16 @@ enum Errand {
     Remove { app: fleam.App, at: str }
     Choose { from: str }
     /// Finds out whether the folder that the user typed is there.
-    Visit { path: str, home: str }
+    Visit { path: str, far: str, home: str }
     /// Measures what is free on the disk of `path`, and with `all` on every disk.
     Measure { path: str, all: bool }
-    Judge { paths: Vec<str>, repositories: Vec<str>, visit: u64 }
-    Compare { groups: Vec<Twins>, visit: u64 }
+    Judge { far: str, paths: Vec<str>, repositories: Vec<str>, visit: u64 }
+    Compare { far: str, groups: Vec<Twins>, visit: u64 }
 }
 
 linear enum News {
-    /// Each tree has its own number. For the first one of a place, `found` follows by itself.
-    Tree { got: fleam.Answer, no: u64, found: Option<Found>, visit: u64, look: u64 }
+    /// Each tree has its own number, and the home folder where it is. For the first one of a place, `found` follows by itself.
+    Tree { got: fleam.Answer, no: u64, home: str, found: Option<Found>, visit: u64, look: u64 }
     Found { found: Found, no: u64 }
     Copies { groups: Vec<Vec<u64>>, no: u64 }
     /// Which files of one of the [[Twins]] have the same bytes, by their names.
@@ -86,7 +86,7 @@ linear enum News {
 
 /// What the window and its workers tell each other.
 struct Desk {
-    store: str
+    store: str, gate: Gate
     sites: std.sync.Channel<Site>, changes: std.sync.Channel<Change>, checks: std.sync.Channel<Check>, alikes: std.sync.Channel<Alike>
     errands: std.sync.Channel<Errand>, shots: std.sync.Channel<Shot>, prints: std.sync.Channel<Print>, news: std.sync.Channel<News>
     /// The scan that runs, and the deletion.
@@ -115,9 +115,10 @@ fn Bell.ring(b: Bell) needs { Waker } {
     if !b.rang.swap(true, .AcqRel) { let _ = Waker.blood_ui_post_event(b.window.load(.Acquire), ui.app.FD_WAKE_EVENT_KIND.to_u64(), 0u64, -1i64, 0i64); () }
 }
 
-fn Desk.new(store: str, drawn: bool) -> Desk {
+fn Desk.new(store: str, move gate: Gate, drawn: bool) -> Desk {
     Desk {
         store: store.clone(),
+        gate,
         sites: std.sync.Channel.new<Site>(0u64),
         changes: std.sync.Channel.new<Change>(0u64),
         checks: std.sync.Channel.new<Check>(0u64),
@@ -167,7 +168,7 @@ fn Check.release(move c: Check) { let Check { got, .. } = move c; fleam.Answer.r
 fn Alike.release(move a: Alike) { let Alike { got, .. } = move a; fleam.Answer.release(move got) }
 
 /// Looks at one place after another, the last one that the window asked about first, until there are no more.
-fn look_around(d: Desk) needs { Waker, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, fleam.DiskSys } {
+fn look_around(d: Desk) needs { Waker, Kit, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, fleam.DiskSys } {
     let last = Last { root: std.bytes.Bytes.new(), at: fleam.Journal { id: 0u64, next: 0u64 } }
     loop {
         let next = d.sites.recv_timeout(10u64 * fleam.NS)
@@ -179,9 +180,10 @@ fn look_around(d: Desk) needs { Waker, std.sys.Fs, std.sys.Clock, std.sys.Stdio,
             // One that came a moment ago has its stop cleared with the others.
             if d.sites.len() > 0u64 { continue }
             try {
-                d.show(site, fleam.answer(d.store, site.path, site.home, site.how, d.meter)?, mut last)
+                if site.far != "" { d.visit(site, mut last)? } else { d.show(site, fleam.answer(d.store, site.path, site.home, site.how, d.meter)?, .None, mut last) }
                 break
             } catch {
+                Unlinked { why } => { d.tell(News.Failed { why, visit: site.visit }); break },
                 std.os.Errno { code } => if code != fleam.STOPPED {
                     d.tell(News.Failed {
                         why: if code == std.os.ENOENT {
@@ -209,92 +211,209 @@ fn look_around(d: Desk) needs { Waker, std.sys.Fs, std.sys.Clock, std.sys.Stdio,
 /// The visit and the number of the last tree that the window got, its place, and where the change journal of Windows stood then.
 priv struct Last { visit: u64 = 0u64, no: u64 = 0u64, root: std.bytes.Bytes, at: fleam.Journal }
 
-/// Shows the window a new tree of the place `site`, and finds out what there is to say about it. Every tree goes through here, whoever made it: the
-/// window moves the selection, the keys and the folder shown to the new one.
-priv fn Desk.show(d: Desk, site: Site, move got: fleam.Answer, mut last: Last) needs { Waker, std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks, fleam.DiskSys } {
+/// Has the distribution of WSL that `site` is in look at it, and shows what that says.
+priv fn Desk.visit(d: Desk, site: Site, mut last: Last)
+    needs { Waker, Kit, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, std.tasks.Tasks, fleam.DiskSys } fails { Unlinked, std.os.Errno }
+{
+    let l = Link.open(d.gate, site.far)?
+    errdefer l.close()
+    l.ask(.Look { path: site.path.clone(), keep: site.keep.clone(), max_age: site.how.max_age }, b"")?
+    let (len, dir, source, volume) = match l.hear(d, d.meter.stop, b"")? {
+        .Tree { len, dir, source, volume } => (len, dir, source, volume),
+        .Failed { code } => fail std.os.Errno { code },
+        _ => fail Unlinked { why: "" },
+    }
+    let got = fleam.Answer.of(l.tree(len)?, dir, source, volume)
+    let there = Site { home: l.home.clone(), ..site.clone() }
+    d.show(there, move got, .Some(move l), mut last)
+}
+
+/// Shows the window a new tree of the place `site`, and finds out what there is to say about it, by `link` if that is where it is. Every tree goes
+/// through here, whoever made it: the window moves the selection, the keys and the folder shown to the new one.
+priv fn Desk.show(d: Desk, site: Site, move got: fleam.Answer, move link: Option<Link>, mut last: Last) needs { Waker, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, std.tasks.Tasks, fleam.DiskSys } {
     let (first, visit) = (site.visit != last.visit, site.visit)
     let root = std.bytes.Bytes.new()
     root.push_bytes(got.tree().root())
+    // What the journal of Windows says is about its own disks.
     last = Last { visit, no: last.no + 1u64, root, at: got.tree().journal() }
     let no = last.no
     // A saved tree is worth showing before everything about it is known; a live scan already shows its sketch.
     let quick = first && !(got.source is .Measured)
-    if quick { d.tell(News.Tree { got: got.twin(d.store), no, found: .None, visit, look: site.look }) }
-    let found = find(d.store, got, site.home, site.keep)
+    if quick { d.tell(News.Tree { got: got.twin(d.store), no, home: site.home.clone(), found: .None, visit, look: site.look }) }
+    let found = d.find(got, site, move link)
     let (taken, sorted) = (dirs_of(found.junk), found.sorted.clone())
     for j in found.locked { taken.push(j.dir) }
-    d.tell(if quick { News.Found { found, no } } else { News.Tree { got: got.twin(d.store), no, found: .Some(found), visit, look: site.look } })
-    if d.alikes.send(Alike { got: move got, no, sorted, taken }) is .Err(.Closed { item } | .Full { item }) { Alike.release(move item) }
+    d.tell(if quick { News.Found { found, no } } else { News.Tree { got: got.twin(d.store), no, home: site.home.clone(), found: .Some(found), visit, look: site.look } })
+    if d.alikes.send(Alike { got: move got, no, far: site.far.clone(), sorted, taken }) is .Err(.Closed { item } | .Full { item }) { Alike.release(move item) }
 }
 
 /// Looks for duplicates in the last tree. Of a file that stays as it is, nothing is read twice.
-fn look_alike(d: Desk) needs { Waker, std.sys.Fs, std.os.Libc, std.tasks.Tasks } {
+fn look_alike(d: Desk) needs { Waker, Kit, std.sys.Fs, std.sys.Process, std.os.Libc, std.tasks.Tasks, fleam.DiskSys } {
     let prints: Map<u64, Option<u64>> = Map.new()
     loop {
         let a = try { d.alikes.recv()? } catch { std.sync.ChannelClosed { .. } => break }
-        if d.alikes.len() == 0u64 { d.tell(News.Copies { groups: fleam.copies(a.got.tree(), a.sorted, 0u32, a.taken, false, mut prints), no: a.no }) }
+        if d.alikes.len() == 0u64 {
+            let groups = if a.far == "" { fleam.copies(a.got.tree(), a.sorted, 0u32, a.taken, false, mut prints) } else {
+                let there = try { d.ask_far(a.far, .Alike { of: a.got.key(), taken: a.taken.clone() }, a.got.image.view_of(), d.stop)? } catch { Unlinked { .. } => .Lack }
+                if there is .Copies { groups } { groups } else { [] }
+            }
+            d.tell(News.Copies { groups, no: a.no })
+        }
         Alike.release(move a)
     }
 }
 
 /// Says whether what the user chose can go. Only the last question matters.
-fn check(d: Desk) needs { Waker, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, std.tasks.Tasks, fleam.DiskSys } {
+fn check(d: Desk) needs { Waker, Kit, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, std.tasks.Tasks, fleam.DiskSys } {
     loop {
         let c = try { d.checks.recv()? } catch { std.sync.ChannelClosed { .. } => break }
         if d.checks.len() == 0u64 {
             let at = std.sys.Clock.wall().ns.to_u64()
-            let gone = fleam.reclaim(c.got, c.home, c.picks, c.settings.idle_days, c.settings.keep, [], .None, fleam.WORKERS, fleam.Sweep.new())
+            let rows = if c.far == "" { fleam.reclaim(c.got, c.home, c.picks, c.settings.idle_days, c.settings.keep, [], .None, fleam.WORKERS, fleam.Sweep.new()).rows } else { d.check_far(c) }
             let holds: Vec<(u32, fleam.CleanRow)> = []
-            for i in 0..c.picks.len() { if gone.rows[i].state != .Ready { holds.push((c.picks[i].dir, gone.rows[i].clone())) } }
+            for i in 0..c.picks.len() { if rows[i].state != .Ready { holds.push((c.picks[i].dir, rows[i].clone())) } }
             d.tell(News.Checked { holds, at, no: c.no })
         }
         Check.release(move c)
     }
 }
 
-/// A tree from before some changes that no saved tree knows yet, and the folders in it that lost or got something.
-priv linear struct Open { got: fleam.Answer, no: u64, touched: Vec<u32> }
+/// The rows for `c` from the distribution that it is about.
+priv fn Desk.check_far(d: Desk, c: Check) -> Vec<fleam.CleanRow> needs { Kit, std.sys.Fs, std.sys.Process, std.os.Libc, fleam.DiskSys } {
+    let r = fleam.Request.Check { of: c.got.key(), picks: c.picks.clone(), idle_days: c.settings.idle_days, keep: c.settings.keep.clone() }
+    let why = try { if d.ask_far(c.far, r, c.got.image.view_of(), d.stop)? is .Checked { rows } && rows.len() == c.picks.len() { return rows }; "" } catch { Unlinked { why } => why }
+    refused(c.got.tree(), c.picks, [], false, why)
+}
 
-priv fn Open.release(move o: Open) { let Open { got, .. } = move o; fleam.Answer.release(move got) }
+/// Rows about `picks` and `marks` when the distribution that they are in does not answer. When it had `begun`, they can be gone.
+priv fn refused(t: fleam.Tree, picks: Vec<fleam.Junk>, marks: Vec<fleam.Hit>, begun: bool, why: str) -> Vec<fleam.CleanRow> {
+    let hits: Vec<fleam.Hit> = []
+    for j in picks { hits.push(.Dir { dir: j.dir }) }
+    for h in marks { hits.push(h) }
+    let out: Vec<fleam.CleanRow> = []
+    let why = "${if why == "" { "WSL did not answer" } else { why }}${if begun { "; it can be gone already" } else { "" }}"
+    let state = if begun { fleam.Outcome.Unknown } else { fleam.Outcome.Denied }
+    for h in hits { out.push(fleam.CleanRow { path: fleam.hit_path(t, h), kind: "", safe: false, back: "", frees: t.hit_disk(h), idle_days: .None, state, why: .Some(why.clone()) }) }
+    out
+}
+
+/// Changes that no saved tree knows yet.
+priv linear enum Open {
+    /// The tree from before them, and the folders in it that lost or got something.
+    Here { got: fleam.Answer, no: u64, touched: Vec<u32> }
+    /// The run in a distribution that made them, and saves them at its end.
+    There { far: str, link: Link }
+}
 
 /// Changes the disk, one thing after another, and tells what became of each at once. The saved trees learn of it when nothing else waits.
-fn change(d: Desk) needs { Waker, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, fleam.DiskSys } {
+fn change(d: Desk) needs { Waker, Kit, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, fleam.DiskSys } {
     let open: Option<Open> = .None
+    // Whether the window waits to hear that all is saved. A run in a distribution that failed or was stopped leaves nothing open.
+    let owed = false
     loop {
-        if d.changes.len() == 0u64 && std.mem.replace(mut open, .None) is .Some(o) { d.settle(move o); d.tell(News.Settled) }
-        let Change { got, no, home, settings, what } = try { d.changes.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+        if owed && d.changes.len() == 0u64 {
+            if std.mem.replace(mut open, .None) is .Some(o) { d.settle(move o) }
+            d.tell(News.Settled)
+            owed = false
+        }
+        let c = try { d.changes.recv()? } catch { std.sync.ChannelClosed { .. } => break }
         // What still waits when the window closes does not happen.
-        if d.stop.load(.Relaxed) { fleam.Answer.release(move got); continue }
-        let touched = match move what {
-            .Go { picks, marks, seen } => {
-                let gone = fleam.reclaim(got, home, picks, settings.idle_days, settings.keep, marks, .Some(seen), fleam.WORKERS, d.sweep)
-                let touched = gone.touched.clone()
-                d.tell(News.Gone { gone, free: room(got) })
-                touched
-            },
-            .Back { moved } => {
-                let (left, there) = fleam.restore(moved)
-                let touched: Vec<u32> = []
-                for path in there { if fleam.at_path(got.tree(), path) is .Some(d) { touched.push(d) } }
-                d.tell(News.Back { moved, left, free: room(got) })
-                touched
-            },
-        }
-        let next = Open { got: move got, no, touched }
-        if std.mem.replace(mut open, .None) is .Some(o) {
-            // The rows of another tree have other numbers.
-            if o.no == no { for t in o.touched { next.touched.push(t) }; Open.release(move o) } else { d.settle(move o) }
-        }
-        if std.mem.replace(mut open, .Some(move next)) is .Some(o) { Open.release(move o) }
+        if d.stop.load(.Relaxed) { Change.release(move c); continue }
+        let next = if c.far == "" { d.change_here(move c, std.mem.replace(mut open, .None)) } else { d.change_far(move c, std.mem.replace(mut open, .None)) }
+        if std.mem.replace(mut open, move next) is .Some(o) { d.settle(move o) }
+        owed = true
     }
     if move open is .Some(o) { d.settle(move o) }
     d.rests.notify_all()
 }
 
-priv fn Desk.settle(d: Desk, move o: Open) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, fleam.DiskSys } {
-    let Open { got, touched, .. } = move o
-    fleam.update(d.store, got, touched, fleam.WORKERS)
-    fleam.Answer.release(move got)
+priv fn Open.release(move o: Open) needs { std.sys.Process } { match move o { .Here { got, .. } => fleam.Answer.release(move got), .There { link, .. } => link.close() } }
+
+/// Makes the change `c` on this computer, after those that are `open`.
+priv fn Desk.change_here(d: Desk, move c: Change, move open: Option<Open>) -> Option<Open>
+    needs { Waker, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, fleam.DiskSys }
+{
+    let Change { got, no, home, settings, what, .. } = move c
+    let touched: Vec<u32> = []
+    match move what {
+        .Go { picks, marks, seen } => {
+            let gone = fleam.reclaim(got, home, picks, settings.idle_days, settings.keep, marks, .Some(seen), fleam.WORKERS, d.sweep)
+            touched = gone.touched.clone()
+            d.tell(News.Gone { gone, free: room(got) })
+        },
+        .Back { moved } => {
+            let (left, there) = fleam.restore(moved)
+            for path in there { if fleam.at_path(got.tree(), path) is .Some(d) { touched.push(d) } }
+            d.tell(News.Back { moved, left, free: room(got) })
+        },
+    }
+    if move open is .Some(o) {
+        // The rows of another tree have other numbers.
+        if o is .Here { no: was, touched: before, .. } && was == no { for t in before { touched.push(t) }; o.release() } else { d.settle(move o) }
+    }
+    .Some(.Here { got: move got, no, touched })
+}
+
+/// Has the distribution that `c` is about make that change, by the run that made the last one there if that is `open`.
+priv fn Desk.change_far(d: Desk, move c: Change, move open: Option<Open>) -> Option<Open>
+    needs { Waker, Kit, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, fleam.DiskSys }
+{
+    let Change { got, far, settings, what, .. } = move c
+    defer fleam.Answer.release(move got)
+    let kept: Option<Link> = match move open { .Some(o) => d.kept(move o, far), .None => .None }
+    let run: Result<Link, str> = match move kept {
+        .Some(l) => .Ok(move l),
+        .None => try { .Ok(Link.open(d.gate, far)?) } catch { Unlinked { why } => .Err(why) },
+    }
+    let (begun, freed) = (run is .Ok(_), 0u64)
+    let why = match move run {
+        .Ok(l) => {
+            let failed: Option<str> = try { d.tell(l.make(d, got, settings, what)?); .None } catch { Unlinked { why } => .Some(why) }
+            // A run that was told to stop does nothing more.
+            if failed is .None && !l.stopped { return .Some(.There { far, link: move l }) }
+            freed = l.freed
+            l.close()
+            failed ?? return .None
+        },
+        .Err(why) => why,
+    }
+    d.tell(match what {
+        .Go { picks, marks, .. } => News.Gone { gone: fleam.Gone { rows: refused(got.tree(), picks, marks, begun, why), moved: [], frees: freed, touched: [] }, free: got.volume.avail },
+        .Back { moved } => News.Back { moved: moved.clone(), left: moved.clone(), free: got.volume.avail },
+    })
+    .None
+}
+
+/// The run behind `o` when it is in the distribution `far`. Other changes are saved.
+priv fn Desk.kept(d: Desk, move o: Open, far: str) -> Option<Link> needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, fleam.DiskSys } {
+    match move o {
+        .There { far: was, link } => { if was == far { return .Some(move link) }; link.close() },
+        .Here { got, no, touched } => d.settle(.Here { got: move got, no, touched }),
+    }
+    .None
+}
+
+/// Has the run make a change and answers what became of it.
+priv fn Link.make(mut l: Link, d: Desk, got: fleam.Answer, settings: fleam.Settings, what: Act) -> News fails { Unlinked } {
+    let of = got.key()
+    let (idle_days, keep) = (settings.idle_days, settings.keep.clone())
+    l.ask(match what {
+        .Go { picks, marks, seen } => .Go { of, picks: picks.clone(), marks: marks.clone(), seen, idle_days, keep },
+        .Back { moved } => .Back { of, moved: moved.clone() },
+    }, b"")?
+    match l.hear(d, d.sweep.stop, got.image.view_of())? {
+        .Gone { gone, free } => News.Gone { gone, free },
+        .Back { left, free } => News.Back { moved: if what is .Back { moved } { moved.clone() } else { [] }, left, free },
+        _ => fail Unlinked { why: "" },
+    }
+}
+
+/// Has the saved trees learn of the changes `o`.
+priv fn Desk.settle(d: Desk, move o: Open) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, fleam.DiskSys } {
+    match move o {
+        .Here { got, touched, .. } => { fleam.update(d.store, got, touched, fleam.WORKERS); fleam.Answer.release(move got) },
+        .There { link, .. } => link.close(),
+    }
 }
 
 /// What is free now on the disk of `got`.
@@ -302,7 +421,7 @@ priv fn room(got: fleam.Answer) -> u64 needs { std.os.Libc, fleam.DiskSys } { tr
 
 /// Runs errands one at a time until there are no more.
 fn run_errands(d: Desk, git: Option<fleam.Git>)
-    needs { Waker, std.sys.Fs, std.sys.Process, std.os.Libc, std.tasks.Tasks, fleam.DiskSys }
+    needs { Waker, Kit, std.sys.Fs, std.sys.Process, std.os.Libc, std.tasks.Tasks, fleam.DiskSys }
 {
     loop {
         let errand = try { d.errands.recv()? } catch { std.sync.ChannelClosed { .. } => break }
@@ -322,14 +441,15 @@ fn run_errands(d: Desk, git: Option<fleam.Git>)
                     .Err(_) => News.Unable { why: "No folder picker available. Enter the path instead." },
                 },
             ),
-            .Visit { path, home } => d.tell(News.Visited { to: folder_at(path, home) }),
+            .Visit { path, far, home } => d.tell(News.Visited { to: folder_at(path, far, home) }),
+            // To ask Windows about a distribution would start it.
             .Measure { path, all } => d.tell(News.Measured {
-                free: try { .Some(fleam.place_of(path)?.1.avail) } catch { std.os.Errno { .. } => .None },
-                ntfs: fleam.is_ntfs(path),
+                free: if fleam.parted(path).0 != "" { .None } else { try { .Some(fleam.place_of(path)?.1.avail) } catch { std.os.Errno { .. } => .None } },
+                ntfs: fleam.parted(path).0 == "" && fleam.is_ntfs(path),
                 disks: if all { .Some(fleam.disks(path)) } else { .None },
                 path,
             }),
-            .Judge { paths, repositories, visit } => {
+            .Judge { far, paths, repositories, visit } => if far != "" { d.judge_far(far, paths, repositories, visit) } else {
                 let (out, count) = (std.sync.Channel.new<fleam.Worktree>(0u64), paths.len())
                 scope {
                     let judges = fork { fleam.judge_all(git, paths, out) }
@@ -344,9 +464,9 @@ fn run_errands(d: Desk, git: Option<fleam.Git>)
                 std.sync.Channel.release(move out)
                 d.tell(News.Stale { list: fleam.stale(git, repositories), visit })
             },
-            .Compare { groups, visit } => for g in groups {
+            .Compare { far, groups, visit } => for g in groups {
                 let same: Vec<Vec<u64>> = []
-                for part in fleam.verified(g.paths, g.size, d.stop) {
+                for part in if far == "" { fleam.verified(g.paths, g.size, d.stop) } else { d.compare_far(far, g) } {
                     let names: Vec<u64> = []
                     for k in part { names.push(g.names[k]) }
                     same.push(names)
@@ -359,8 +479,42 @@ fn run_errands(d: Desk, git: Option<fleam.Git>)
     }
 }
 
-/// The folder that the user means with `path`, or why there is none.
-priv fn folder_at(path: str, home: str) -> Result<str, str> needs { std.sys.Fs, fleam.DiskSys } {
+/// Has git in the distribution `far` look at the worktrees `paths`.
+priv fn Desk.judge_far(d: Desk, far: str, paths: Vec<str>, repositories: Vec<str>, visit: u64) needs { Waker, Kit, std.sys.Fs, std.sys.Process, std.os.Libc, fleam.DiskSys } {
+    let left: Map<str, bool> = Map.new()
+    for p in paths { left.insert(p.clone(), true) }
+    let why = try {
+        let l = Link.open(d.gate, far)?
+        defer l.close()
+        l.ask(.Judge { paths: paths.clone(), repositories: repositories.clone() }, b"")?
+        loop {
+            match l.hear(d, d.stop, b"")? {
+                .Judged { tree } => { let _ = left.remove(tree.path); d.tell(News.Judged { tree, visit }) },
+                .Stale { list } => { d.tell(News.Stale { list, visit }); return },
+                _ => fail Unlinked { why: "" },
+            }
+        }
+        ""
+    } catch { Unlinked { why } => why }
+    for path in left.keys() { d.tell(News.Judged { tree: fleam.Worktree { path: path.clone(), verdict: if why == "" { "WSL did not answer" } else { why.clone() } }, visit }) }
+}
+
+/// Which files of `g` in the distribution `far` have the same bytes.
+priv fn Desk.compare_far(d: Desk, far: str, g: Twins) -> Vec<Vec<u64>> needs { Kit, std.sys.Fs, std.sys.Process, std.os.Libc, fleam.DiskSys } {
+    let paths: Vec<str> = []
+    for p in g.paths { paths.push(std.text.from_utf8_lossy(p.view_of())) }
+    let there = try { d.ask_far(far, .Compare { paths, size: g.size }, b"", d.stop)? } catch { Unlinked { .. } => .Lack }
+    if there is .Same { parts } { parts } else { [] }
+}
+
+/// The folder that the user means with `path` while a place in the distribution `far` is shown, or one on this computer; or why there is none.
+/// Whether one in a distribution is there turns out when the window goes to it.
+priv fn folder_at(path: str, far: str, home: str) -> Result<str, str> needs { std.sys.Fs, fleam.DiskSys } {
+    let given = if std.os.target() is .Windows { path.replace("\\", "/") } else { path.clone() }
+    // Only a drive and `//` lead out of a distribution.
+    let leaves = far == "" || given.starts_with("//") || (given.len() > 1u64 && given.byte(1u64) == ':')
+    let (other, there) = fleam.parted(if leaves { given } else { fleam.placed(far, if given.starts_with("/") || given.starts_with("~") { given } else { "~/$given" }) })
+    if other != "" { return .Ok(fleam.placed(other, there)) }
     try {
         let at = fleam.resolved(fleam.from_home(path, home))?
         if std.sys.Fs.stat(at)?.kind is .Dir { .Ok(at) } else { .Err("Not a folder.") }
@@ -369,46 +523,36 @@ priv fn folder_at(path: str, home: str) -> Result<str, str> needs { std.sys.Fs, 
     }
 }
 
-/// Finds out what there is to say about the tree of `got`. What does not need the answer of another part runs beside it.
-priv fn find(store: str, got: fleam.Answer, home: str, keep: Vec<str>) -> Found needs { std.sys.Fs, std.os.Libc, fleam.DiskSys, std.tasks.Tasks } {
+/// Finds out what there is to say about the tree of `got`, which is of `site`; what only its disk can tell, by `link` if that is where it is.
+priv fn Desk.find(d: Desk, got: fleam.Answer, site: Site, move link: Option<Link>) -> Found needs { std.sys.Fs, std.sys.Process, std.os.Libc, fleam.DiskSys, std.tasks.Tasks } {
     let t = got.tree()
-    let sorted = fleam.sorted(t, home)
+    let sorted = fleam.sorted(t, site.home)
     scope {
-        let junk = fork { find_junk(t, home, keep) }
-        let apps = fork { fleam.apps(t, home, sorted) }
         let most = fork { most_of(t, sorted) }
         let all = fork { shares(t, sorted, 0u32) }
-        let trees = fork { find_trees(t) }
-        let models = fork { fleam.models(t) }
-        let large = fork { find_large(t, home) }
-        let (grew, since) = find_grown(store, t)
-        let (junk, locked, shared, thrown, thrown_count) = std.tasks.Task.join_ok(move junk)
-        let (worktrees, apart) = std.tasks.Task.join_ok(move trees)
+        let large = fork { find_large(t, site.home) }
+        let facts = match move link { .Some(l) => d.facts_far(move l), .None => fleam.facts(d.store, t, site.home, site.keep, sorted) }
+        let fleam.Facts { junk, locked, worktrees, apps, grew, since, thrown, thrown_count, models } = move facts
+        let shared = fork { fleam.joint(t, dirs_of(junk)) }
+        let apart = fleam.joint(t, worktrees)
+        let named: Map<u64, str> = Map.new()
+        for m in models { named.insert(m.file, m.name.clone()) }
         let (large, disks) = std.tasks.Task.join_ok(move large)
         Found {
-            junk, locked, shared, apart, worktrees, grew, since, thrown, thrown_count, large, disks,
-            apps: std.tasks.Task.join_ok(move apps),
+            shared: std.tasks.Task.join_ok(move shared), apart, junk, locked, worktrees, apps, grew, since, thrown, thrown_count, models: named, large, disks,
             most: std.tasks.Task.join_ok(move most),
             all: std.tasks.Task.join_ok(move all),
-            models: std.tasks.Task.join_ok(move models),
             sorted,
         }
     }
 }
 
-/// What tools can make again, without and with what is locked, and what the first holds together; and what is in the trash.
-priv fn find_junk(t: fleam.Tree, home: str, keep: Vec<str>) -> (Vec<fleam.Junk>, Vec<fleam.Junk>, fleam.Joint, Vec<fleam.Thrown>, u64)
-    needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, fleam.DiskSys }
-{
-    let (junk, locked): (Vec<fleam.Junk>, Vec<fleam.Junk>) = ([], [])
-    for j in try { fleam.junk(t, 0u32, home, keep, fleam.JUNK_MIN)? } catch { std.os.Errno { .. } => [] } {
-        if fleam.is_locked(t, j) { locked.push(j) } else { junk.push(j) }
-    }
-    let bins: Vec<u32> = []
-    for j in junk { if is_trash(j) { bins.push(j.dir) } }
-    let (thrown, count) = fleam.thrown(t, bins)
-    let shared = fleam.joint(t, dirs_of(junk))
-    (junk, locked, shared, thrown, count)
+/// What the run behind `l` says about the tree that it has just sent, or nothing when it stopped.
+priv fn Desk.facts_far(d: Desk, move l: Link) -> fleam.Facts needs { std.sys.Process } {
+    defer l.close()
+    let word = try { l.hear(d, d.stop, b"")? } catch { Unlinked { .. } => .Lack }
+    if word is .Facts { facts } { return facts }
+    fleam.Facts { junk: [], locked: [], worktrees: [], apps: [], grew: [], since: 0u64, thrown: [], thrown_count: 0u64, models: [] }
 }
 
 /// The files of [[fleam.COPY_MIN]] and more, and the disks of virtual machines among them.
@@ -420,19 +564,6 @@ priv fn find_large(t: fleam.Tree, home: str) -> (Vec<u64>, Vec<u64>) {
         if fleam.known_file(t, home, f) is .Some(i) && fleam.KNOWN[i].sort is .Machines { disks.push(f) }
     }
     (large, disks)
-}
-
-/// The git worktrees, and what they hold together.
-priv fn find_trees(t: fleam.Tree) -> (Vec<u32>, fleam.Joint) needs { std.sys.Fs } { let all = fleam.worktrees(t, 0u32); let apart = fleam.joint(t, all); (all, apart) }
-
-/// What grew since the older scan that is saved, and when that was made, or 0.
-priv fn find_grown(store: str, t: fleam.Tree) -> (Vec<fleam.Growth>, u64) needs { std.sys.Fs, std.tasks.Tasks } {
-    let .Some(map) = fleam.load(store, t.root(), true) else { return ([], 0u64) }
-    defer fleam.drop_map(move map)
-    let was = fleam.Tree.over(map.view_of())
-    // Until then the new files of the last week say more.
-    if was.scanned() + fleam.DAY / 2u64 * fleam.NS >= t.scanned() { return ([], 0u64) }
-    (fleam.grew(t, 0u32, was, 0u32, fleam.JUNK_MIN), was.scanned())
 }
 
 /// The [[fleam.Sort.index]] of what takes most of each folder.

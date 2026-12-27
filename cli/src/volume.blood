@@ -157,7 +157,7 @@ fn disk_under(path: str, mounted: Vec<Mount>) -> str {
 @derive(Eq)
 pub struct Disk { at: str, label: str, volume: Volume, here: bool }
 
-/// The disks of this computer: the drives of Windows that are not on a network, or `/` and the other [[drives]]. `path` is the place asked about.
+/// The disks of this computer: the drives of Windows that are not on a network and the distributions of WSL, of which only the size is known, or `/` and the other [[drives]]. `path` is the place asked about.
 pub fn disks(path: str) -> Vec<Disk> needs { std.sys.Fs, std.os.Libc, DiskSys } {
     let out: Vec<Disk> = []
     if std.os.target() is .Windows {
@@ -178,10 +178,14 @@ pub fn disks(path: str) -> Vec<Disk> needs { std.sys.Fs, std.os.Libc, DiskSys } 
             let _ = DiskSys.label(name.view_of(), mut into, 261u32, 0u64, 0u64, 0u64, 0u64, 0u32)
             out.push(Disk { at: at.clone(), label: until_nul(label.view_of()), volume, here: path.starts_with(at) })
         }
+        for d in distros() {
+            let used = try { if d.disk == "" { 0u64 } else { std.sys.Fs.stat(d.disk)?.len } } catch { std.sys.IoError { .. } => 0u64 }
+            out.push(Disk { at: placed(d.name, "/"), label: d.name.clone(), volume: Volume { total: 0u64, used, avail: 0u64 }, here: parted(path).0 == d.name })
+        }
         return out
     }
     let mounted = mounts("self")
-    let own = disk_under(path, mounted)
+    let own = if parted(path).0 == "" { disk_under(path, mounted) } else { "" }
     let all: Vec<(str, bool)> = [("/", disk_under("/", mounted) == own)]
     for m in drives(mounted) { if m.at != "/" { all.push((m.at.clone(), m.dev == own)) } }
     for (at, here) in all { let _ = try { out.push(Disk { at: at.clone(), label: "", volume: place_of(at)?.1, here }) } catch { std.os.Errno { .. } => {} } }
