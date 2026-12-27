@@ -310,7 +310,7 @@ pub fn overview(t: Tree, home: [u8], own: Settings, top: u32, move from: Origin,
     let trees = worktrees(t, top)
     let sorts: Vec<SortRow> = []
     let split = if top == 0u32 { s.disk.clone() } else { s.within(t, top) }
-    for i in 0..SORTS { if split[i] > 0u64 { sorts.push(SortRow { sort: Sort.at(i).name(), disk: split[i] }) } }
+    for i in 0..SORTS { if split[i] > 0u64 { sorts.push(SortRow { sort: Sort.at(i).name(std.os.target() is .Windows), disk: split[i] }) } }
     sorts.sort_by(|a: SortRow, b: SortRow| -> std.Ordering { b.disk.cmp(a.disk) })
     Overview {
         origin: from,

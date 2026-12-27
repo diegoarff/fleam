@@ -52,7 +52,7 @@ fn launch(verb: str, file: str, arguments: str, show: u32) -> Option<u64> needs 
     put_wide(mut info, file, FILE_AT)
     put_wide(mut info, arguments, ARGUMENTS_AT)
     // Without a folder of its own, a `file` that is only a name would first be looked for in the current one, where anything can be.
-    put_wide(mut info, setting(MACHINE, "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "SystemRoot"), FOLDER_AT)
+    put_wide(mut info, system_root(), FOLDER_AT)
     let base = DiskSys.address(info.view_of(), INFO.to_i32(), INFO)
     for at in [VERB_AT, FILE_AT, ARGUMENTS_AT, FOLDER_AT] { info.put_u64_le(at, base + std.bytes.load_u64_le(info.view_of(), at)) }
     let whole = info.len()

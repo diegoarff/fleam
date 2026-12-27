@@ -478,7 +478,7 @@ priv fn State.list_apps(mut s: State, t: fleam.Tree) {
         }
     })
     for i in rows { s.push(.At { what: .Dir { dir: s.known.apps[i].dir } }, 0u32) }
-    if rows.len() > 0u64 && !(std.os.target() is .Windows) { s.push(.Note { group: .Apps }, 0u32) }
+    if rows.len() > 0u64 && !s.is_windows() { s.push(.Note { group: .Apps }, 0u32) }
 }
 
 /// The types of the files that [[State.list_files]] lists: without those in the trash, unless the folder shown is in there.

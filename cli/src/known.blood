@@ -13,12 +13,13 @@ pub fn Sort.index(s: Sort) -> u64 {
     match s { .Files => 0u64, .Projects => 1u64, .Apps => 2u64, .Games => 3u64, .Machines => 4u64, .Data => 5u64, .System => 6u64, .Trash => 7u64 }
 }
 
-pub fn Sort.name(s: Sort) -> str {
+/// Its name on Windows or on Linux.
+pub fn Sort.name(s: Sort, windows: bool) -> str {
     match s {
         .Files => "Your files", .Projects => "Projects", .Apps => "Apps", .Games => "Games", .Data => "App data",
-        .Machines => if std.os.target() is .Windows { "WSL and containers" } else { "Containers and VMs" },
-        .System => if std.os.target() is .Windows { "Windows" } else { "System" },
-        .Trash => if std.os.target() is .Windows { "Recycle Bin" } else { "Trash" },
+        .Machines => if windows { "WSL and containers" } else { "Containers and VMs" },
+        .System => if windows { "Windows" } else { "System" },
+        .Trash => if windows { "Recycle Bin" } else { "Trash" },
     }
 }
 

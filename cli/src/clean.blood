@@ -25,6 +25,8 @@ pub enum Outcome {
     Denied
     /// A rest of it is still there.
     Partly
+    /// The distribution of WSL that it is in stopped before it said what became of it.
+    Unknown
     /// The user stopped before it, and all of it is where it was.
     Stopped
 }
@@ -407,6 +409,7 @@ priv fn refusal(code: i32) -> Stay {
 
 /// What became of a deletion, or would: a line for each thing, what went to the trash, the bytes that are free now, and the folders that
 /// lost or got something, for [[update]].
+@derive(std.Json)
 pub struct Gone { rows: Vec<CleanRow>, moved: Vec<Moved>, frees: u64, touched: Vec<u32> }
 
 /// Deletes `picks` for good, as far as [[check]] lets it, and moves `marks` to the trash. `go` is when the user saw what goes. Without it, this only

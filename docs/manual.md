@@ -305,6 +305,12 @@ Run `fleam.exe` for Windows drives even if you work in WSL. Reading `/mnt/c` fro
 
 The commands that `fleam.exe` prints have their quotes for PowerShell.
 
+### Look into WSL
+
+`fleam-window.exe` lists the distributions of WSL below the drives. Open one, or enter a path such as `//wsl.localhost/Ubuntu/home`. While you are there, `~` and paths that start with `/` mean the ones in that distribution. The map, the lists, the review, the trash and Undo work as they do on a drive. Deleted files that can come back go to the trash of that Linux home, not to the Recycle Bin. Games and programs in WSL have no tab, and a shell in the distribution runs the commands that fleam offers there.
+
+Windows reads the files of a distribution slowly. So the window carries the Linux command inside it, saves it as `~/.cache/fleam/window-VERSION-HASH` in the distribution, and starts it there for each scan and each deletion. A newer window replaces that file. Nothing of fleam runs in WSL in between, so WSL can shut down when it is idle. The saved scans stay in the distribution, and the command there uses the same ones. This needs an x86-64 distribution.
+
 ## Use it from an agent
 
 [`skill/SKILL.md`](../skill/SKILL.md) tells an agent when to call fleam and how to read the answer. Copy the `skill` directory into your agent's skills as `fleam`. An agent that cannot open a window can still look at the map: `fleam-window ~ --headless-render map.png --frames 3`.
@@ -317,10 +323,10 @@ fleam builds with Blood 0.0.23.
 $ blood build fleam.main -o bin/fleam                      # Linux command
 $ blood build fleamwindow.main -o bin/fleam-window         # Linux window
 $ blood build fleam.main --target x86_64-unknown-linux-musl -o bin/fleam-linux-x64
-$ tools/windows/build.sh                                   # both Windows programs, from Linux
+$ LINUX=bin/fleam-linux-x64 tools/windows/build.sh         # both Windows programs, from Linux
 ```
 
-The releases are built with `--lto thin`. That needs LLD, takes about a minute longer and makes repeat questions about 10% faster. The static Linux build runs on any distribution. To make it, set `BLOOD_MUSL_SYSROOT` to a directory with musl's headers and libraries. The Linux window needs wgpu-native, FreeType, HarfBuzz and the X11 and Wayland client libraries. When the linker finds only `libwgpu_native.a`, wgpu-native becomes a part of the program, as in the releases. `tools/windows/build.sh` lists what it needs. The Windows programs link only to libraries that come with Windows 10 and 11. Blood compiles x86-64 programs for processors with AVX2, which Intel has sold since 2013.
+The releases are built with `--lto thin`. That needs LLD, takes about a minute longer and makes repeat questions about 10% faster. The static Linux build runs on any distribution. To make it, set `BLOOD_MUSL_SYSROOT` to a directory with musl's headers and libraries. The Linux window needs wgpu-native, FreeType, HarfBuzz and the X11 and Wayland client libraries. When the linker finds only `libwgpu_native.a`, wgpu-native becomes a part of the program, as in the releases. `tools/windows/build.sh` lists what it needs. `LINUX` names the static Linux command that the Windows window starts in WSL. Without it, the window cannot open distributions. The Windows programs link only to libraries that come with Windows 10 and 11. Blood compiles x86-64 programs for processors with AVX2, which Intel has sold since 2013.
 
 `pkg/` holds Blood's own `ui`, `image`, `abi` and `verify` packages under Blood's MIT license. `ui` has these changes:
 

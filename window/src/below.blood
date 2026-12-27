@@ -154,7 +154,7 @@ priv fn heading_row(s: State, c: Look, t: fleam.Tree, w: f32, mut m: Scene, mut 
     // The name of the folder that the list is only about, as far as it is.
     let only: f32 = if s.dir == 0u32 || s.tab is .Tree || s.searching() { 0.0 } else { 150.0 }
     let first = only + if s.titled() is .Some((name, _)) { wide(name, c.head) + 40.0 } else if !views_on && !sieved { w - only } else {
-        (wide("Clean up", c.title) + wide("Browse", c.title) + wide(apps_name(), c.title)) * bold + 82.0
+        (wide("Clean up", c.title) + wide("Browse", c.title) + wide(s.apps_name(), c.title)) * bold + 82.0
     }
     let second = if views_on { (wide("Folders", c.title) + wide("Files", c.title) + wide("Types", c.title)) * bold + 82.0 } else { 0.0 }
     let rest = w - first - second - 24.0
@@ -250,7 +250,7 @@ priv fn about(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, mut m: Scene, mu
 priv fn State.page_sum(s: State, t: fleam.Tree) -> Option<(str, u64)> {
     if s.searching() || s.stage != Stage.Choose || s.known.sorted is .None { return .None }
     let (label, list): (str, List) = match s.tab {
-        .Trash => { if s.known.thrown_count == 0u64 { return .None }; ("In ${bin_name()}", .Trash) },
+        .Trash => { if s.known.thrown_count == 0u64 { return .None }; ("In ${s.bin_name()}", .Trash) },
         .Worktrees => ("Git worktrees", .Worktrees),
         .Growth => (if s.known.since > 0u64 { "Grew by" } else { "New this week" }, .Grew),
         .Apps => ("Not opened for 6 months", .Unused),
@@ -314,7 +314,7 @@ priv fn types(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, mut v: ui.View<M
         let form = form_of(y.ext).split(" or ")[0].replace("An ", "").replace("A ", "")
         rows.push(Bit {
             name: if y.ext == "" { "No type" } else { ".${y.ext}" },
-            note: if form == "" { s.bench.sorts[i].name() } else { sentence(form) },
+            note: if form == "" { s.bench.sorts[i].name(s.is_windows()) } else { sentence(form) },
             hue: s.sort_paint(c, s.bench.sorts[i].index()), disk: y.disk, on,
             does: if s.stage is .Choose { .Some(.Type { ext: if on { .None } else { .Some(y.ext.clone()) } }) } else { .None },
             shine: .Type { ext: y.ext.clone() },
@@ -332,7 +332,7 @@ priv fn kinds(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, mut v: ui.View<M
     for k in 0..s.here.kinds.len() {
         if s.here.kinds[k] == 0u64 { continue }
         let by = Sift.Sort { sort: k }
-        rows.push(Bit { name: fleam.Sort.at(k).name(), note: "", hue: s.sort_paint(c, k), disk: s.here.kinds[k], on: s.filter.legend == .Some(by), does: .Some(.Legend { by }), shine: .Everything })
+        rows.push(Bit { name: fleam.Sort.at(k).name(s.is_windows()), note: "", hue: s.sort_paint(c, k), disk: s.here.kinds[k], on: s.filter.legend == .Some(by), does: .Some(.Legend { by }), shine: .Everything })
     }
     rows.sort_by(|a: Bit, b: Bit| -> std.Ordering { b.disk.cmp(a.disk) })
     bits(s, c, "kinds", "Kinds in ${name_of(s, t, s.dir)}", rows, w, h, mut v)
@@ -348,7 +348,7 @@ priv fn of_each_kind(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, mut v: ui
     }
     let moves: u64 = 0u64
     for h in s.load.binned { moves += t.hit_disk(h) }
-    if s.load.binned.len() > 0u64 { rows.push(Bit { name: "To ${bin_name()}", note: many(s.load.binned.len(), "item"), hue: Paint { color: c.red }, disk: moves, on: false, does: .None, shine: .Everything }) }
+    if s.load.binned.len() > 0u64 { rows.push(Bit { name: "To ${s.bin_name()}", note: many(s.load.binned.len(), "item"), hue: Paint { color: c.red }, disk: moves, on: false, does: .None, shine: .Everything }) }
     rows.sort_by(|a: Bit, b: Bit| -> std.Ordering { b.disk.cmp(a.disk).then(by_name(a.name, b.name)) })
     bits(s, c, "leaves", "By kind", rows, w, h, mut v)
 }

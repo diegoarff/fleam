@@ -1,0 +1,53 @@
+/// The distributions of WSL on this Windows, and how a path says that it is in one.
+namespace fleam
+
+/// How Windows itself names the disks of distributions. The first is what this program writes.
+const SHARES: [str; 2] = ["//wsl.localhost/", "//wsl$$/"]
+
+/// The distribution that `place` is in and the path there, or an empty name and `place` as it is.
+pub fn parted(place: str) -> (str, str) {
+    for share in SHARES {
+        if place.len() <= share.len() || !alike(place[..share.len()], share) { continue }
+        let rest = place[share.len()..].clone()
+        let name = rest.split("/")[0].clone()
+        if name == "" { break }
+        let path = rest[name.len()..].clone()
+        // A path from the home folder, which is known only there.
+        if path == "/~" || path.starts_with("/~/") { path = path[1u64..].clone() }
+        return (name, if path == "" { "/" } else { path })
+    }
+    ("", place.clone())
+}
+
+/// `path` in the distribution `far`, written so that it stands for itself; as it is without one.
+pub fn placed(far: str, path: str) -> str { if far == "" { path.clone() } else { "${SHARES[0]}$far${if path.starts_with("~") { "/" } else { "" }}$path" } }
+
+/// Those of the folders `all` that are in the distribution `far`, as paths there; without one, all that are in none.
+pub fn within(all: Vec<str>, far: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for place in all { let (name, path) = parted(place); if name == far { out.push(path) } }
+    out
+}
+
+/// A distribution of WSL, and the file that holds its disk; empty when it keeps its files in a folder of Windows.
+pub struct Distro { name: str, disk: str }
+
+const LXSS: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Lxss"
+
+/// Those that this user has, but not the ones that Docker keeps for itself.
+pub fn distros() -> Vec<Distro> needs { DiskSys } {
+    let out: Vec<Distro> = []
+    for key in subkeys(USER, LXSS) {
+        let at = "$LXSS\\$key"
+        let name = setting(USER, at, "DistributionName")
+        // One that is still being installed, or removed, has another state.
+        if name == "" || setting(USER, at, "State") != "1" || name.starts_with("docker-desktop") { continue }
+        let file = setting(USER, at, "VhdFileName")
+        let disk = "${spelled(setting(USER, at, "BasePath"))}/${if file == "" { "ext4.vhdx" } else { file }}"
+        out.push(Distro { name, disk: if setting(USER, at, "Version") == "2" { disk } else { "" } })
+    }
+    out
+}
+
+/// The folder of Windows.
+pub fn system_root() -> str needs { DiskSys } { setting(MACHINE, "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "SystemRoot") }

@@ -2,6 +2,7 @@
 /// games of Steam and Epic.
 namespace fleam
 
+@derive(std.Json)
 pub struct App {
     name: str
     /// Its folder.
@@ -319,7 +320,7 @@ fn plain(name: str) -> str {
 }
 
 /// The keys in the registry key `at`.
-priv fn subkeys(root: u64, at: str) -> Vec<str> needs { DiskSys } {
+fn subkeys(root: u64, at: str) -> Vec<str> needs { DiskSys } {
     let out: Vec<str> = []
     if !(std.os.target() is .Windows) { return out }
     let h: u64 = 0u64

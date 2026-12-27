@@ -138,7 +138,7 @@ fn Portrait.show(p: Portrait, c: Look, w: f32, mut v: ui.View<Msg>) {
 fn State.titled(s: State) -> Option<(str, Option<Msg>)> {
     if s.stage is .Left { return .Some(("Not deleted", .None)) }
     if s.stage is .Review {
-        let name = match (s.deletes(), s.bins()) { (true, true) => "Items to remove", (true, false) => "Items to delete", _ => "Move to ${bin_name()}" }
+        let name = match (s.deletes(), s.bins()) { (true, true) => "Items to remove", (true, false) => "Items to delete", _ => "Move to ${s.bin_name()}" }
         return .Some((name, .Some(Msg.Back)))
     }
     if s.searching() { return .Some(("Search", .Some(Msg.Shut))) }
@@ -243,18 +243,12 @@ fn only_in(s: State, c: Look, t: fleam.Tree, room: f32, mut v: ui.View<Msg>) {
 
 fn tabs(s: State, c: Look, t: fleam.Tree, w: f32, mut m: Scene, mut v: ui.View<Msg>) {
     let all = v.scope_id().child("tabs").child("all")
-    for name in ["Clean up", "Browse", apps_name()] { m.tabs.push(all.child(name)) }
+    let ways: Vec<(str, bool, Msg)> = [("Clean up", s.tab is .Clean, Msg.Tab { tab: .Clean }), ("Browse", s.tab is .Tree | .Files | .Types, Msg.Tab { tab: .Tree })]
+    if s.apps_name() != "" { ways.push((s.apps_name(), s.tab is .Apps, Msg.Tab { tab: .Apps })) }
+    for way in ways { m.tabs.push(all.child(way.0)) }
     v.row("tabs", ui.Box { w: px(w), h: px(28.0), align: .Center, justify: .SpaceBetween }) { mut v =>
-        switch(
-            mut v, c, "all",
-            [
-                ("Clean up", s.tab is .Clean, Msg.Tab { tab: .Clean }),
-                ("Browse", s.tab is .Tree | .Files | .Types, Msg.Tab { tab: .Tree }),
-                (apps_name(), s.tab is .Apps, Msg.Tab { tab: .Apps }),
-            ],
-            13.0, 28.0,
-        )
-        only_in(s, c, t, w - wide("Clean up", c.title) - wide("Browse", c.title) - wide(apps_name(), c.title) - 90.0, mut v)
+        switch(mut v, c, "all", ways, 13.0, 28.0)
+        only_in(s, c, t, w - wide("Clean up", c.title) - wide("Browse", c.title) - wide(s.apps_name(), c.title) - 90.0, mut v)
     }
 }
 
@@ -289,12 +283,13 @@ fn views(s: State, c: Look, w: f32, mut m: Scene, mut v: ui.View<Msg>) {
 }
 
 /// The sign and the words that lead there from `h`, which holds some of them.
-fn see_apps(t: fleam.Tree, h: fleam.Hit) -> (Icon, str) {
-    if std.os.target() is .Windows && !is_games(t, place(t, h)) { (.Layers, "View apps") } else { (.Game, "View games") }
+fn State.see_apps(s: State, t: fleam.Tree, h: fleam.Hit) -> (Icon, str) {
+    if s.is_windows() && !is_games(t, place(t, h)) { (.Layers, "View apps") } else { (.Game, "View games") }
 }
 
 /// What the tab of installed programs is called. Linux keeps no list of them that fleam could read, but Steam does of its games.
-fn apps_name() -> str { if std.os.target() is .Windows { "Apps" } else { "Games" } }
+/// It is empty where there is no such tab: what is installed in WSL cannot be removed from Windows.
+fn State.apps_name(s: State) -> str { if s.far != "" { "" } else if s.is_windows() { "Apps" } else { "Games" } }
 
 /// What a deletion freed, and what was free before and after it; `gain` is how much of that is told so far.
 fn won(s: State, c: Look, gain: f32, w: f32, mut v: ui.View<Msg>) {
@@ -459,7 +454,7 @@ fn sieve(s: State, c: Look, t: fleam.Tree, w: f32, mut v: ui.View<Msg>) {
                 color: .Some(c.dim),
                 pad: ui.Insets.xy(8.0, 0.0),
             }))
-            small_button(mut v, c, "empty", "Empty ${bin_name()}…", c.blood, .Dialog { dialog: .Empty })
+            small_button(mut v, c, "empty", "Empty ${s.bin_name()}…", c.blood, .Dialog { dialog: .Empty })
             return
         }
         v.row("which", ui.Box { w: .Hug, h: px(26.0), align: .Center, gap: 6.0 }) { mut v =>
@@ -535,13 +530,13 @@ fn State.why_empty(s: State, t: fleam.Tree) -> str {
             "No files of this type here."
         } else { bare },
         .Apps => if s.rows.idle > 0u64 && s.known.apps.any(|a: fleam.App| -> bool { t.within(a.dir, s.dir) }) {
-            "No unused ${if std.os.target() is .Windows { "apps" } else { "games" }} in this range."
-        } else if std.os.target() is .Windows {
+            "No unused ${if s.is_windows() { "apps" } else { "games" }} in this range."
+        } else if s.is_windows() {
             "No installed apps in this folder."
         } else {
             "No Steam games here. Use your system's software manager for other apps."
         },
-        .Trash => if s.known.thrown_count > 0u64 { "Only files under 256 KB." } else { "${bin_name()} is empty." },
+        .Trash => if s.known.thrown_count > 0u64 { "Only files under 256 KB." } else { "${s.bin_name()} is empty." },
         .Worktrees => "No git worktrees here.",
         _ => if s.known.sorted is .None { "Analyzing…" } else { bare },
     }
@@ -594,7 +589,7 @@ fn heading(s: State, t: fleam.Tree, group: Group, now: u64) -> (str, str) {
             for l in s.items { if l.group == group && s.is_on(l) { match l.hit { .Dir { dir } => dirs.push(dir), .File { file } => files.push(file) } } }
             let name = match group {
                 .Risky => "Check carefully",
-                .Binned => "Move to ${bin_name()}",
+                .Binned => "Move to ${s.bin_name()}",
                 .Never => "Deleted permanently",
                 .Download => "Deleted (redownloadable)",
                 .Lately => "Used recently (rebuilt automatically)",
@@ -700,7 +695,7 @@ priv fn of_list(s: State, c: Look, t: fleam.Tree, list: List) -> Row {
         .Grew => (.Rise, .Files),
     }
     let (name, note) = match list {
-        .Trash => ("${many(sum.count, "item")} in ${bin_name()}", "Still using disk space"),
+        .Trash => ("${many(sum.count, "item")} in ${s.bin_name()}", "Still using disk space"),
         .Worktrees => (many(sum.count, "Git worktree"), "Linked checkouts"),
         .Old => (many(sum.count, "large file"), "Unchanged for 1+ year"),
         .Spare => (copies(sum.count, "duplicate file"), "Oldest copy kept"),
@@ -905,7 +900,7 @@ fn outcome(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, tall: bool, mut v: 
     v.col("outcome", ui.Box { w: px(w), h: px(h), gap: 4.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
         if s.stage is .Left { v.text_box("why", s.advice(), px(w - 16.0), .Hug, v.style(ink(c.text, c.dim))); return }
         if s.load.frees > 0u64 { sum_line(c, "now", bytes(s.load.frees), "deleted permanently, freed immediately", w, mut v) }
-        if s.load.bin > 0u64 { sum_line(c, "later", bytes(s.load.bin), "to ${bin_name()}, freed when emptied", w, mut v) }
+        if s.load.bin > 0u64 { sum_line(c, "later", bytes(s.load.bin), "to ${s.bin_name()}, freed when emptied", w, mut v) }
         if tall {
             let late: Vec<fleam.Junk> = []
             for j in s.load.picks { if s.is_late(t, j) { late.push(j) } }
@@ -938,7 +933,7 @@ fn command_in(text: str) -> str { let parts = text.split("`"); if parts.len() > 
 
 /// Explains `h` to somebody who never saw it.
 fn explain(s: State, t: fleam.Tree, h: fleam.Hit) -> Told {
-    let bin = bin_name()
+    let bin = s.bin_name()
     let plain = if s.goes(t, what_of(h)) { "Selected for $bin (restorable)." } else { "Moves to $bin (restorable)." }
     let then = if s.can_go(t, h) { " $plain" } else { "" }
     if s.thrown_of(t, h) is .Some(i) {
@@ -1209,7 +1204,7 @@ fn card(s: State, c: Look, t: fleam.Tree, h: fleam.Hit, folds: bool, acts: bool,
             } else if s.can_go(t, h) {
                 push(mut v, c, "mark", "Select", .Quiet, .None, space, half, Msg.Mark)
             } else if s.holds_app(t, h) {
-                push(mut v, c, "apps", see_apps(t, h).1, .Quiet, .None, "", half, .Tab { tab: .Apps })
+                push(mut v, c, "apps", s.see_apps(t, h).1, .Quiet, .None, "", half, .Tab { tab: .Apps })
             }
             if h is .Dir { dir } && h != (fleam.Hit.Dir { dir: s.dir }) {
                 // In a search, Enter goes to an app and not into it.

@@ -1,0 +1,57 @@
+/// What the window says about a tree and only the disk that it is of can tell. It is found out where that disk is: see [[Request]].
+namespace fleam
+
+@derive(std.Json)
+pub struct Facts {
+    /// What tools can make again, and what else they can, but in git worktrees that somebody locked.
+    junk: Vec<Junk>, locked: Vec<Junk>
+    worktrees: Vec<u32>
+    apps: Vec<App>
+    /// What grew since an older scan, and when that was made, or 0.
+    grew: Vec<Growth>, since: u64
+    /// The large things in the trash, and how many things there are with the small ones.
+    thrown: Vec<Thrown>, thrown_count: u64
+    models: Vec<Model>
+}
+
+/// The AI model that the file in row `file` belongs to.
+@derive(std.Json)
+pub struct Model { file: u64, name: str }
+
+/// Finds out what there is to say about `t`, side by side what does not need the answer of another part. `s` is [[sorted]] for it.
+pub fn facts(store: str, t: Tree, home: str, keep: Vec<str>, s: Sorted) -> Facts needs { std.sys.Fs, std.os.Libc, DiskSys, std.tasks.Tasks } {
+    scope {
+        let made = fork { remade(t, home, keep) }
+        let installed = fork { apps(t, home, s) }
+        let trees = fork { worktrees(t, 0u32) }
+        let named = fork { models(t) }
+        let (grew, since) = since_base(store, t)
+        let (junk, locked, thrown, thrown_count) = std.tasks.Task.join_ok(move made)
+        let names = std.tasks.Task.join_ok(move named)
+        let models: Vec<Model> = []
+        for file in names.keys() { models.push(Model { file, name: names.get(file) ?? "" }) }
+        Facts {
+            junk, locked, worktrees: std.tasks.Task.join_ok(move trees), apps: std.tasks.Task.join_ok(move installed), grew, since, thrown, thrown_count, models,
+        }
+    }
+}
+
+/// What tools can make again, without what is locked, and that; and what is in the trash.
+priv fn remade(t: Tree, home: str, keep: Vec<str>) -> (Vec<Junk>, Vec<Junk>, Vec<Thrown>, u64) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, DiskSys } {
+    let (open, locked, bins): (Vec<Junk>, Vec<Junk>, Vec<u32>) = ([], [], [])
+    for j in try { junk(t, 0u32, home, keep, JUNK_MIN)? } catch { std.os.Errno { .. } => [] } {
+        if is_locked(t, j) { locked.push(j) } else { open.push(j); if RULES[j.rule.to_u64()].kind == "trash" { bins.push(j.dir) } }
+    }
+    let (all, count) = thrown(t, bins)
+    (open, locked, all, count)
+}
+
+/// What grew since the older scan that is saved, and when that was made, or 0.
+priv fn since_base(store: str, t: Tree) -> (Vec<Growth>, u64) needs { std.sys.Fs, std.tasks.Tasks } {
+    let .Some(map) = load(store, t.root(), true) else { return ([], 0u64) }
+    defer drop_map(move map)
+    let was = Tree.over(map.view_of())
+    // Until then the new files of the last week say more.
+    if was.scanned() + DAY / 2u64 * NS >= t.scanned() { return ([], 0u64) }
+    (grew(t, 0u32, was, 0u32, JUNK_MIN), was.scanned())
+}

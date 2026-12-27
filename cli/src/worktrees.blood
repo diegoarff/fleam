@@ -5,7 +5,7 @@
 namespace fleam
 
 /// What would be lost with a worktree, the least first.
-@derive(Copy, Eq, Ord)
+@derive(Copy, Eq, Ord, std.Json)
 pub enum Fate {
     /// Nothing: all of it is committed, and another branch, a tag or a remote branch has the commits.
     Clean
@@ -36,6 +36,7 @@ fn Fate.word(f: Fate) -> str {
 /// Whether no work is lost when the worktree goes.
 pub fn Fate.is_safe(f: Fate) -> bool { f is .Clean | .Unpushed }
 
+@derive(std.Json)
 pub struct Worktree {
     path: str
     /// The folder of the repository, and the branch; each can be empty.

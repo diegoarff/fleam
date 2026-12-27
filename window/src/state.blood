@@ -26,11 +26,11 @@ fn Busy.says(b: Busy) -> str { match b { .No => "", .Updating => "Updating", .Sc
 @derive(Copy, Eq)
 enum Doing { Deleting { count: u64 }, Emptying, Tossing { count: u64 }, Returning }
 
-fn Doing.says(d: Doing) -> str {
+fn State.says(s: State, d: Doing) -> str {
     match d {
         .Deleting { .. } => "Deleting",
-        .Emptying => "Emptying ${bin_name()}",
-        .Tossing { .. } => "Moving to ${bin_name()}",
+        .Emptying => "Emptying ${s.bin_name()}",
+        .Tossing { .. } => "Moving to ${s.bin_name()}",
         .Returning => "Restoring",
     }
 }
@@ -39,7 +39,7 @@ fn Doing.says(d: Doing) -> str {
 fn Doing.tosses(d: Doing) -> bool { match d { .Deleting { count } | .Tossing { count } => count > 0u64, _ => false } }
 
 /// Whether it can stop before its end. Windows empties its Recycle Bin in one step.
-priv fn Doing.stops(d: Doing) -> bool { match d { .Deleting { .. } => true, .Emptying => !(std.os.target() is .Windows), .Tossing { count } => count > 1u64, .Returning => false } }
+priv fn State.stops(s: State, d: Doing) -> bool { match d { .Deleting { .. } => true, .Emptying => !s.is_windows(), .Tossing { count } => count > 1u64, .Returning => false } }
 
 /// What changes the disk while the user goes on.
 struct Work {
@@ -61,7 +61,7 @@ struct Work {
 fn State.works(s: State) -> bool { s.work.queue.len() > 0u64 }
 
 /// Whether the user can stop it.
-fn State.can_stop(s: State) -> bool { !s.work.stopping && s.work.queue.any(|d: Doing| -> bool { d.stops() }) }
+fn State.can_stop(s: State) -> bool { !s.work.stopping && s.work.queue.any(|d: Doing| -> bool { s.stops(d) }) }
 
 /// Looks up in `t` what is on its way out of it.
 fn State.trace(mut s: State, t: fleam.Tree) {
@@ -107,14 +107,18 @@ struct Note {
 }
 
 struct State {
+    /// The place shown: the folder that was read, on this computer or in the distribution of WSL `far`. Every other path here is one there.
     path: str
+    far: str = ""
     /// How large the window is, in points of text at 100 %.
     size: (u64, u64)
     /// Counts the places the user went to. What the workers find about an earlier one is dropped.
     visit: u64 = 1u64
     /// Counts the scans that the window asked for. Once there is a tree, only that of the last one counts.
     looks: u64 = 0u64
+    /// The home folder there, or `~` until that is known; and the one on this computer.
     home: str
+    own_home: str
     /// What [[fleam.disks]] says about `path`.
     disks: Vec<fleam.Disk> = []
     /// Whether `path` was not there any more when that was last looked at.
@@ -532,8 +536,23 @@ fn State.top(mut s: State) { s.rows.cursor = .None; s.rows.spot = 0u64; s.rows.s
 fn State.goals(s: State) -> Vec<str> {
     let out: Vec<str> = []
     for d in s.disks { out.push(d.at.clone()) }
-    if !out.contains(s.home) { out.push(s.home.clone()) }
+    if !out.contains(s.own_home) { out.push(s.own_home.clone()) }
     out
+}
+
+/// Whether the place shown is on Windows itself.
+fn State.is_windows(s: State) -> bool { std.os.target() is .Windows && s.far == "" }
+
+/// `path`, which is where the place shown is, for whoever does not know where that is.
+fn State.address(s: State, path: str) -> str { fleam.placed(s.far, path) }
+
+/// What the user wants to keep where the place shown is.
+fn State.keep(s: State) -> Vec<str> { fleam.within(s.settings.keep, s.far) }
+
+/// The row of `place` in the tree that is shown.
+priv fn State.row_at(s: State, t: fleam.Tree, place: str) -> Option<u32> {
+    let (far, path) = fleam.parted(place)
+    if far == s.far { fleam.at_path(t, path) } else { .None }
 }
 
 /// The folders around the one shown that the menu of a narrow window leads to, the nearest first.
@@ -543,7 +562,7 @@ fn State.around(s: State, t: Option<fleam.Tree>) -> Vec<u32> {
     let (d, goals) = (s.dir, s.goals())
     while s.bench.narrow && d != 0u32 && out.len() < 4u64 {
         d = t.parent(d)
-        if d != 0u32 && !goals.contains(fleam.path_text(t, d)) { out.push(d) }
+        if d != 0u32 && !goals.contains(s.address(fleam.path_text(t, d))) { out.push(d) }
     }
     out
 }
@@ -668,12 +687,12 @@ fn State.on(mut s: State, t: Option<fleam.Tree>, msg: Msg) {
             s.want.push(.Visit { path: s.typed.clone() })
         } else {
             let all: Vec<str> = []
-            if t is .Some(t) { for d in s.around(.Some(t)) { all.push(fleam.path_text(t, d)) } }
+            if t is .Some(t) { for d in s.around(.Some(t)) { all.push(s.address(fleam.path_text(t, d))) } }
             for goal in s.goals() { all.push(goal.clone()) }
             if s.choice < all.len() { s.on(t, .Place { path: all[s.choice].clone() }) }
         },
         .Choose { to } => if !s.choosing { s.choosing = true; s.chosen_for = to.clone(); s.wrong = ""; s.want.push(.Choose) },
-        .Rescan => if s.busy is .No { if s.no == 0u64 { s.move_to(s.path.clone()) } else { s.asked = true; s.want.push(.Look { max_age: 0u64 }) } },
+        .Rescan => if s.busy is .No { if s.no == 0u64 { s.move_to(s.address(s.path)) } else { s.asked = true; s.want.push(.Look { max_age: 0u64 }) } },
         .Again => if s.busy is .No && s.awaits is .Some((name, path, left)) {
             s.awaits = if left == 0u64 { .None } else { .Some((name.clone(), path.clone(), left - 1u64)) }
             s.want.push(.Look { max_age: 0u64 })
@@ -681,21 +700,21 @@ fn State.on(mut s: State, t: Option<fleam.Tree>, msg: Msg) {
         .Admin => if !s.asking { s.asking = true; s.want.push(.Ask) },
         .Place { path } => {
             // What is in the tree already needs no scan, and what is selected stays selected.
-            if s.no > 0u64 && t is .Some(t) && fleam.at_path(t, path) is .Some(dir) {
+            if s.no > 0u64 && t is .Some(t) && s.row_at(t, path) is .Some(dir) {
                 s.menu = false
                 s.dialog = .None
                 if dir != s.dir { s.on_tree(t, .Enter { dir }) }
                 return
             }
-            if path != s.folder { s.before.push(s.folder.clone()); s.after = [] }
+            if path != s.address(s.folder) { s.before.push(s.address(s.folder)); s.after = [] }
             s.move_to(path)
         },
         .Past => if s.is_page() && s.past.len() <= s.deep && t is .Some(t) { s.leave(t) } else if s.past.len() == 0u64 && s.before.try_pop() is .Some(path) {
-            s.after.push(s.folder.clone())
+            s.after.push(s.address(s.folder))
             s.move_to(path)
         } else if t is .Some(t) { s.on_tree(t, msg) },
         .Future => if s.future.len() == 0u64 && s.after.try_pop() is .Some(path) {
-            s.before.push(s.folder.clone())
+            s.before.push(s.address(s.folder))
             s.move_to(path)
         } else if t is .Some(t) { s.on_tree(t, msg) },
         .Undo => {
@@ -714,7 +733,7 @@ fn State.on(mut s: State, t: Option<fleam.Tree>, msg: Msg) {
                 s.note = Note {}
                 s.want.push(.Undo { moved: [] })
             } else if s.known.thrown_count > 0u64 {
-                s.say("Nothing to undo. Restore items from ${bin_name()}.", false)
+                s.say("Nothing to undo. Restore items from ${s.bin_name()}.", false)
             } else {
                 s.say("Nothing to undo.", false)
             }
@@ -738,7 +757,7 @@ fn State.on(mut s: State, t: Option<fleam.Tree>, msg: Msg) {
                 .Some(.Stuck) => if t is .Some(t) && s.stuck is .Some((_, path)) && fleam.at_path(t, path) is .Some(dir) {
                     s.want.push(.Toss { hits: [.Dir { dir }] })
                 },
-                .Some(.Hidden) => if std.os.target() is .Windows {
+                .Some(.Hidden) => if s.is_windows() {
                     if !s.asking { s.asking = true; s.want.push(.Ask) }
                 } else if t is .Some(t) { s.on_tree(t, .Text { text: COUNT }) },
                 .Some(.Elsewhere) => if disk_of(s) is .Some(path) { s.on(t, .Place { path }) },
@@ -759,8 +778,8 @@ fn State.lenses(s: State) -> Vec<Lens> { if s.known.since == 0u64 && !(s.lens is
 
 fn State.next_lens(s: State) -> Lens { match s.lens { .Kind => .Age, .Age => if s.known.since == 0u64 { .Kind } else { .Growth }, .Growth => .Kind } }
 
-/// Leaves the place that is shown for `path`.
-priv fn State.move_to(mut s: State, path: str) {
+/// Leaves the place that is shown for `place`.
+priv fn State.move_to(mut s: State, place: str) {
     s.menu = false
     s.dialog = .None
     s.stage = .Choose
@@ -769,8 +788,12 @@ priv fn State.move_to(mut s: State, path: str) {
     s.left = []
     s.awaits = .None
     if s.any() { s.say("Selection in ${root_name(s)} cleared.", false) }
+    let (far, path) = fleam.parted(place)
+    s.home = if far == "" { s.own_home.clone() } else if far == s.far { s.home.clone() } else { "~" }
+    s.far = far
+    if s.tab is .Apps && s.apps_name() == "" { s.tab = .Clean }
     s.path = path.clone()
-    s.folder = path.clone()
+    s.folder = path
     s.no = 0u64
     s.known = Known {}; s.here = Shares {}; s.here_at = Place {}
     s.visit += 1u64
@@ -798,6 +821,7 @@ priv fn State.move_to(mut s: State, path: str) {
 fn State.on_tree(mut s: State, t: fleam.Tree, msg: Msg) {
     if s.no == 0u64 && !(msg is .Enter { .. } | .Open | .Up | .Past | .Future | .Wheel { .. } | .Pick { .. } | .Step { .. }) { return }
     match msg {
+        .Tab { tab: .Apps } if s.apps_name() == "" => {},
         .Tab { tab } => {
             s.remember()
             s.search = Search { from: s.search.from }
@@ -943,10 +967,10 @@ fn State.on_tree(mut s: State, t: fleam.Tree, msg: Msg) {
             }
         },
         .Stop => if s.can_stop() { s.work.stopping = true; s.want.push(.Stop) },
-        .Show => s.want.push(.Show { path: fleam.hit_path(t, s.about() ?? fleam.Hit.Dir { dir: s.dir }) }),
+        .Show => s.want.push(.Show { path: s.address(fleam.hit_path(t, s.about() ?? fleam.Hit.Dir { dir: s.dir })) }),
         // Only what cannot run.
         .View => if s.about() is .Some(h) && photo_of(t, h) is .Some(_) {
-            s.want.push(.View { path: fleam.hit_path(t, h) })
+            s.want.push(.View { path: s.address(fleam.hit_path(t, h)) })
         } else {
             s.say("Only images, videos, and PDFs can be opened directly. Press E to show others in ${files_name()}.", false)
         },

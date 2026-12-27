@@ -619,7 +619,7 @@ priv fn State.send_away(mut s: State, t: fleam.Tree, adds: bool) {
         s.on_tree(t, .Review)
         return
     }
-    if s.is_leaving(t, what_of(h)) { s.say("${full_name(s, t, h)} is already moving to ${bin_name()}.", false); return }
+    if s.is_leaving(t, what_of(h)) { s.say("${full_name(s, t, h)} is already moving to ${s.bin_name()}.", false); return }
     s.load.cleared = .None
     s.note = Note {}
     s.want.push(.Toss { hits: [h] })

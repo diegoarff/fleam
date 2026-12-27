@@ -7,6 +7,7 @@
 # BLOOD  the blood compiler                                  (default: blood)
 # LLVM   the directory that holds clang and lld-link         (default: that of clang)
 # MINGW  the root that mingw-w64 is installed under          (default: /)
+# LINUX  the static fleam for Linux, which the window starts in WSL; without it, the window opens nothing there
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 llvm=${LLVM:-$(dirname "$(readlink -f "$(command -v clang)")")}
@@ -17,7 +18,8 @@ trap 'rm -r "$work"' EXIT
 
 "$llvm/clang" --target=x86_64-pc-windows-msvc -O2 -c tools/windows/crt.c -o "$work/crt.obj"
 "$llvm/lld-link" /lib /machine:x64 /def:tools/windows/more.def "/out:$work/more.lib"
-python3 tools/windows/resources.py "$work/resources.res"
+python3 tools/windows/resources.py "$work/fleam.main.res"
+python3 tools/windows/resources.py "$work/fleamwindow.main.res" ${LINUX:+"$LINUX"}
 
 # build ENTRY SUBSYSTEM OUT LIBRARY|/OPTION...
 build() {
@@ -38,7 +40,7 @@ build() {
   done
   find "$ir" -name '*.obj' > "$ir/objects"
   "$llvm/lld-link" /entry:mainCRTStartup "/subsystem:$subsystem" /nodefaultlib /Brepro /opt:ref /opt:icf /debug:none \
-    /stack:8388608 "/out:$out" "@$ir/objects" "$work/crt.obj" "${libs[@]}" "$work/more.lib" "$work/resources.res"
+    /stack:8388608 "/out:$out" "@$ir/objects" "$work/crt.obj" "${libs[@]}" "$work/more.lib" "$ir.res"
 }
 
 mkdir -p bin

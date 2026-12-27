@@ -49,20 +49,26 @@ priv struct Gauge {
     at: Pulse = Pulse {}
     /// When somebody was last asked to measure what is free.
     measured: u64 = 0u64
+    /// The place shown by its number, and since when.
+    visit: u64 = 0u64, since: u64 = 0u64
 }
 
 /// Brings the numbers up to `now`. What is free is measured every ten seconds, every second while the disks are in sight, and five times a second during a deletion.
 priv fn Gauge.read(mut g: Gauge, mut s: State, desk: Desk, now: u64) {
     g.at.now = now
+    if g.visit != s.visit { g.visit = s.visit; g.since = now }
+    g.at.waited = now - g.since
     g.at.seen = desk.meter.entries.load(.Relaxed)
     g.at.bytes = desk.meter.bytes.load(.Relaxed)
     g.at.items = if s.works() { desk.sweep.items.load(.Relaxed) } else { 0u64 }
     g.at.freed = if s.works() { desk.sweep.freed.load(.Relaxed) } else { 0u64 }
     g.at.free = s.free
+    // A distribution that is asked never rests. What is free there comes with each answer.
+    if s.far != "" && !s.lists_disks() { return }
     if s.measuring == 0u64 && now > g.measured + if s.works() { fleam.NS / 5u64 } else { if s.lists_disks() { fleam.NS } else { 10u64 * fleam.NS } } {
         g.measured = now
         s.measuring += 1u64
-        desk.send(.Measure { path: s.path.clone(), all: s.lists_disks() })
+        desk.send(.Measure { path: s.address(s.path), all: s.lists_disks() })
     }
 }
 
@@ -219,29 +225,29 @@ priv fn State.start(mut s: State, want: Want, mut got: Option<fleam.Answer>, mut
             s.busy = if max_age == fleam.ANY_AGE { .Updating } else { .Scanning }
             s.work.crossed = s.work.open
             s.looks += 1u64
-            let _ = desk.sites.send(Site { path: s.path.clone(), home: s.home.clone(), keep: s.settings.keep.clone(), how: fleam.Ask { max_age, full: false, workers: fleam.WORKERS }, visit: s.visit, look: s.looks })
+            let _ = desk.sites.send(Site { far: s.far.clone(), path: s.path.clone(), home: s.home.clone(), keep: s.keep(), how: fleam.Ask { max_age, full: false, workers: fleam.WORKERS }, visit: s.visit, look: s.looks })
             // The one that runs ends for this one.
             if runs { desk.meter.stop.store(true, .Relaxed) }
         },
-        .Measure => { s.measuring += 1u64; desk.send(.Measure { path: s.path.clone(), all: true }) },
+        .Measure => { s.measuring += 1u64; desk.send(.Measure { path: s.address(s.path), all: true }) },
         .Copy { text } => { let _ = ui.engine.host_clipboard_write(window, text); () },
-        .Visit { path } => desk.send(.Visit { path: path.clone(), home: s.home.clone() }),
+        .Visit { path } => desk.send(.Visit { path: path.clone(), far: s.far.clone(), home: s.own_home.clone() }),
         // The dialog of Windows belongs to the thread that has the window.
-        .Choose => if std.os.target() is .Windows { s.choose_here() } else { desk.send(.Choose { from: s.path.clone() }) },
+        .Choose => if std.os.target() is .Windows { s.choose_here() } else { desk.send(.Choose { from: s.address(s.path) }) },
         .Ask => desk.send(.Ask { path: s.path.clone() }),
         .Show { path } => desk.send(.Show { path: path.clone() }),
         .View { path } => desk.send(.View { path: path.clone() }),
         .Remove { app } => if got is .Some(a) {
             desk.send(.Remove { app: s.known.apps[app].clone(), at: fleam.path_text(a.tree(), s.known.apps[app].dir) })
         },
-        .Compare { groups } => desk.send(.Compare { groups: groups.clone(), visit: s.visit }),
-        .Judge { paths, repositories } => desk.send(.Judge { paths: paths.clone(), repositories: repositories.clone(), visit: s.visit }),
+        .Compare { groups } => desk.send(.Compare { far: s.far.clone(), groups: groups.clone(), visit: s.visit }),
+        .Judge { paths, repositories } => desk.send(.Judge { far: s.far.clone(), paths: paths.clone(), repositories: repositories.clone(), visit: s.visit }),
         .Stop => if s.works() { desk.sweep.stop.store(true, .Relaxed) } else if s.allowed { desk.quit_admin.store(true, .Relaxed) } else if s.no == 0u64 { desk.meter.stop.store(true, .Relaxed) },
         .Check => if got is .Some(a) && !s.waits(a.tree()) {
             s.load.asks += 1u64
             s.load.asked = true
             let picks = if s.dialog is .Some(.Empty) { s.load.trash.clone() } else { s.load.picks.clone() }
-            let c = Check { got: a.twin(desk.store), picks, home: s.home.clone(), settings: s.settings.clone(), no: s.load.asks }
+            let c = Check { got: a.twin(desk.store), picks, far: s.far.clone(), home: s.home.clone(), settings: fleam.Settings { keep: s.keep(), ..s.settings.clone() }, no: s.load.asks }
             if desk.checks.send(move c) is .Err(.Closed { item } | .Full { item }) { Check.release(move item) }
         },
         .Go => if got is .Some(a) {
@@ -285,7 +291,7 @@ priv fn State.change(mut s: State, got: fleam.Answer, desk: Desk, doing: Doing, 
         // What is in the trash goes, and the trash itself stays.
         for h in marks { s.work.items += 1u64; s.work.paths.push(fleam.hit_path(t, h)) }
     }
-    let c = Change { got: got.twin(desk.store), no: s.no, home: s.home.clone(), settings: s.settings.clone(), what: move what }
+    let c = Change { got: got.twin(desk.store), no: s.no, far: s.far.clone(), home: s.home.clone(), settings: fleam.Settings { keep: s.keep(), ..s.settings.clone() }, what: move what }
     if desk.changes.send(move c) is .Err(.Closed { item } | .Full { item }) { Change.release(move item) }
     s.trace(t)
     s.count(t)
@@ -299,7 +305,7 @@ priv fn Desk.send(d: Desk, move errand: Errand) { let _ = d.errands.send(move er
 priv fn State.choose_here(mut s: State) needs { ui.desktop.Host } {
     let opts = ui.desktop.OpenFileOptions {
         title: .Some("Choose folder"),
-        directory: .Some(s.path.replace("/", "\\")),
+        directory: .Some(s.address(s.path).replace("/", "\\")),
         can_choose_files: false,
         can_choose_directories: true,
     }

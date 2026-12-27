@@ -145,7 +145,7 @@ fn State.explain_worktree(s: State, d: u32) -> Told {
     Told {
         badge: if w.fate.is_safe() { "Safe to remove" } else { "Check first" },
         tone: if w.fate.is_safe() { .Good } else { .Care },
-        says: "Git worktree$of$on. ${sentence(w.verdict)}.$locked${if w.remove() is .Some(_) { " The command also takes it off git's list, which a move to ${bin_name()} does not." } else { "" }}",
+        says: "Git worktree$of$on. ${sentence(w.verdict)}.$locked${if w.remove() is .Some(_) { " The command also takes it off git's list, which a move to ${s.bin_name()} does not." } else { "" }}",
         command: w.remove() ?? "",
     }
 }
