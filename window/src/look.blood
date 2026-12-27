@@ -329,7 +329,7 @@ fn icon(mut v: ui.View<Msg>, key: str, what: Icon, side: f32, color: ui.Color) {
 priv fn strokes(what: Icon, k: f32, color: ui.Color, mut c: ui.canvas.Ctx) {
     let st = ui.canvas.StrokeStyle { width: std.num.max(1.5 * k, 1.15), ink: color, caps: ui.CAP_ROUND }
     match what {
-        .Search => { arc(mut c, k, 7.0, 7.0, 4.5, 0.0, ui.motion.TAU, st); path(mut c, k, [10.4, 10.4, 13.6, 13.6], st) },
+        .Search => { arc(mut c, k, 7.0, 7.0, 4.5, 0.0, motion.TAU, st); path(mut c, k, [10.4, 10.4, 13.6, 13.6], st) },
         .Refresh => { arc(mut c, k, 8.0, 8.0, 5.2, 0.35, 5.35, st); path(mut c, k, [11.4, 0.9, 11.2, 3.9, 8.2, 3.9], st) },
         .Play => path(mut c, k, [5.0, 3.2, 12.6, 8.0, 5.0, 12.8, 5.0, 3.2], st),
         .Layers => {
@@ -353,18 +353,18 @@ priv fn strokes(what: Icon, k: f32, color: ui.Color, mut c: ui.canvas.Ctx) {
         },
         .Moon => { arc(mut c, k, 8.0, 8.0, 5.4, -0.11, 4.82, st); arc(mut c, k, 12.2, 3.8, 3.8, 1.25, 3.46, st) },
         .Sun => {
-            arc(mut c, k, 8.0, 8.0, 2.9, 0.0, ui.motion.TAU, st)
+            arc(mut c, k, 8.0, 8.0, 2.9, 0.0, motion.TAU, st)
             for i in 0..8u64 {
-                let a = i.to_f32() * ui.motion.TAU / 8.0
+                let a = i.to_f32() * motion.TAU / 8.0
                 path(mut c, k, [8.0 + 5.2 * std.f32.cos(a), 8.0 + 5.2 * std.f32.sin(a), 8.0 + 6.4 * std.f32.cos(a), 8.0 + 6.4 * std.f32.sin(a)], st)
             }
         },
         .Sliders => {
             path(mut c, k, [2.2, 5.0, 8.2, 5.0], st)
-            arc(mut c, k, 10.1, 5.0, 1.9, 0.0, ui.motion.TAU, st)
+            arc(mut c, k, 10.1, 5.0, 1.9, 0.0, motion.TAU, st)
             path(mut c, k, [12.0, 5.0, 13.8, 5.0], st)
             path(mut c, k, [2.2, 11.0, 4.0, 11.0], st)
-            arc(mut c, k, 5.9, 11.0, 1.9, 0.0, ui.motion.TAU, st)
+            arc(mut c, k, 5.9, 11.0, 1.9, 0.0, motion.TAU, st)
             path(mut c, k, [7.8, 11.0, 13.8, 11.0], st)
         },
         .Drop => { path(mut c, k, [8.0, 1.8, 4.4, 8.0], st); path(mut c, k, [8.0, 1.8, 11.6, 8.0], st); arc(mut c, k, 8.0, 10.1, 4.17, -0.53, 3.67, st) },
@@ -387,7 +387,7 @@ priv fn strokes(what: Icon, k: f32, color: ui.Color, mut c: ui.canvas.Ctx) {
         .Lock => {
             path(mut c, k, [3.6, 7.4, 12.4, 7.4, 12.4, 13.4, 3.6, 13.4, 3.6, 7.4], st)
             path(mut c, k, [5.4, 7.2, 5.4, 5.2], st)
-            arc(mut c, k, 8.0, 5.2, 2.6, ui.motion.TAU / 2.0, ui.motion.TAU, st)
+            arc(mut c, k, 8.0, 5.2, 2.6, motion.TAU / 2.0, motion.TAU, st)
             path(mut c, k, [10.6, 5.2, 10.6, 7.2], st)
         },
         .Shield => path(mut c, k, [8.0, 1.8, 13.0, 3.8, 12.6, 9.0, 8.0, 14.2, 3.4, 9.0, 3.0, 3.8, 8.0, 1.8], st),
@@ -397,7 +397,7 @@ priv fn strokes(what: Icon, k: f32, color: ui.Color, mut c: ui.canvas.Ctx) {
             path(mut c, k, [6.0, 4.2, 6.4, 2.4, 9.6, 2.4, 10.0, 4.2], st)
             path(mut c, k, [4.2, 4.6, 5.0, 13.6, 11.0, 13.6, 11.8, 4.6], st)
         },
-        .Clock => { arc(mut c, k, 8.0, 8.0, 5.6, 0.0, ui.motion.TAU, st); path(mut c, k, [8.0, 4.9, 8.0, 8.2, 10.3, 9.6], st) },
+        .Clock => { arc(mut c, k, 8.0, 8.0, 5.6, 0.0, motion.TAU, st); path(mut c, k, [8.0, 4.9, 8.0, 8.2, 10.3, 9.6], st) },
         .Game => {
             path(mut c, k, [4.6, 4.8, 11.4, 4.8, 13.4, 6.6, 14.2, 11.4, 12.4, 12.0, 10.4, 9.8, 5.6, 9.8, 3.6, 12.0, 1.8, 11.4, 2.6, 6.6, 4.6, 4.8], st)
             path(mut c, k, [5.6, 6.4, 5.6, 8.2], st)
@@ -406,9 +406,9 @@ priv fn strokes(what: Icon, k: f32, color: ui.Color, mut c: ui.canvas.Ctx) {
         },
         .Rise => { path(mut c, k, [2.4, 11.8, 6.2, 8.0, 8.8, 10.2, 13.4, 5.2], st); path(mut c, k, [9.8, 4.8, 13.6, 4.8, 13.6, 8.6], st) },
         .Branch => {
-            arc(mut c, k, 4.6, 3.6, 1.5, 0.0, ui.motion.TAU, st)
-            arc(mut c, k, 4.6, 12.4, 1.5, 0.0, ui.motion.TAU, st)
-            arc(mut c, k, 11.6, 5.6, 1.5, 0.0, ui.motion.TAU, st)
+            arc(mut c, k, 4.6, 3.6, 1.5, 0.0, motion.TAU, st)
+            arc(mut c, k, 4.6, 12.4, 1.5, 0.0, motion.TAU, st)
+            arc(mut c, k, 11.6, 5.6, 1.5, 0.0, motion.TAU, st)
             path(mut c, k, [4.6, 5.2, 4.6, 10.8], st)
             path(mut c, k, [11.6, 7.2, 11.2, 8.4, 4.8, 9.6], st)
         },
@@ -441,7 +441,7 @@ priv fn arc(mut c: ui.canvas.Ctx, k: f32, x: f32, y: f32, r: f32, from: f32, to:
 
 /// Takes a bite of radius `r` out of a top right corner, by painting it in the color behind. A large one shows the marks of three teeth.
 fn bite(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, behind: ui.Color) {
-    let quarter = ui.motion.TAU / 4.0
+    let quarter = motion.TAU / 4.0
     let teeth = r >= 10.0
     // A band as wide as its circle is large fills the circle up to the center.
     let whole = if teeth { r * 0.72 } else { r }
@@ -526,7 +526,7 @@ fn in_lines(text: str, font: ui.Font, w: f32, most: u64) -> str {
 /// moment. The words below or above start at its left edge when `from` is 0, and end `side` further when it is 1.
 fn hint(mut v: ui.View<Msg>, c: Look, says: str, cap: str, from: f32, side: f32, near: Near) {
     let over = v.is_hovered(v.scope_id())
-    let rest = v.spring("rest", if over { 1.0 } else { 0.0 }, ui.motion.DRIFT)
+    let rest = v.spring("rest", if over { 1.0 } else { 0.0 }, motion.DRIFT)
     if !over || rest < 0.7 { return }
     let much = std.num.min((rest - 0.7) * 5.0, 1.0)
     let lines = wrapped(says, c.small, 270.0)

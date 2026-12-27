@@ -43,7 +43,7 @@ fn panel(s: State, c: Look, t: fleam.Tree, now: u64, w: f32, h: f32, mut m: Scen
     // The upper edge, the title and the gap below it.
     let room = h - 11.0 - 28.0 - 8.0 - under
     // From 0 to 1 while the figure climbs to what a deletion freed.
-    let gain = if s.still { 1.0 } else { v.spring("gain", if s.is_won() { 1.0 } else { 0.0 }, ui.motion.DRIFT) }
+    let gain = if s.still { 1.0 } else { v.spring("gain", if s.is_won() { 1.0 } else { 0.0 }, motion.DRIFT) }
     m.won = s.is_won() && plain && s.tab is .Clean && !sheet && room >= 220.0
     v.col("panel", ui.Box {
         style: v.style(ui.Style { bg: .Some(c.panel), border_w: 1.0, border: .Some(c.line), radius: c.corner(10.0), clip_children: true }),
@@ -213,7 +213,7 @@ priv fn lined(mut v: ui.View<Msg>, c: Look, key: str, names: Vec<(str, bool, Msg
         let (x, from, to): (f32, f32, f32) = (8.0, 0.0, 0.0)
         for n in names { let w = wide_caps(n.0, c.text); if n.1 { from = x; to = x + w }; x += w + gap }
         // The edge in front goes first.
-        let (left, right) = (v.spring("left", from, ui.motion.REFLOW), v.spring("right", to, ui.motion.GLIDE))
+        let (left, right) = (v.spring("left", from, motion.REFLOW), v.spring("right", to, motion.GLIDE))
         x = 8.0
         for n in names {
             let w = wide_caps(n.0, c.text)

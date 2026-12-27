@@ -181,7 +181,7 @@ struct Glance { on: Shine = .Everything, next: Shine = .Everything, rest: Step =
 
 priv fn Glance.follow(mut g: Glance, s: State, now: Shine, mut v: ui.View<Msg>) {
     if g.next != now { g.next = now.clone(); g.rest.start() }
-    let rested = g.rest.run("glance", ui.motion.SETTLE, mut v) > 0.8
+    let rested = g.rest.run("glance", motion.SETTLE, mut v) > 0.8
     // On a row it has rested already. The files of a type are at hand only while it stands out on the map.
     if rested || s.still || s.shine != Shine.Everything || g.on is .Type { .. } { g.on = g.next.clone() }
 }
@@ -206,7 +206,7 @@ priv fn about(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, mut m: Scene, mu
         outcome(s, c, t, w, OUTCOME, true, mut v)
         left -= OUTCOME
     } else if m.won {
-        won(s, c, if s.still { 1.0 } else { v.spring("gain", 1.0, ui.motion.DRIFT) }, w, mut v)
+        won(s, c, if s.still { 1.0 } else { v.spring("gain", 1.0, motion.DRIFT) }, w, mut v)
         left -= WON
     } else if clean && !(low && s.pick is .Some(_)) {
         hero(s, c, t, w, mut v)

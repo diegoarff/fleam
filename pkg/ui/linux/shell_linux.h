@@ -84,8 +84,6 @@
 #define MOD_SHIFT   2u
 #define MOD_ALT     4u
 #define MOD_SUPER   8u
-// On EV_DOWN and EV_UP: the right button, not the left one.
-#define BUTTON_RIGHT (1u << 16)
 #define MOD_REPEAT  16u
 _Static_assert(MOD_REPEAT == UI_MOD_REPEAT, "MOD_REPEAT must match UI_MOD_REPEAT");
 
@@ -151,7 +149,7 @@ typedef struct LinuxShell {
     uint32_t              cur_kind;
     uint32_t              ptr_serial;
     bool                  ptr_inside;
-    bool                  ptr_down;
+    uint8_t               ptr_buttons; // bit 0 left, bit 1 right, bit 2 middle
     struct wl_output     *wl_out[MAX_OUTPUTS];
     int32_t               out_x[MAX_OUTPUTS];
     int32_t               out_y[MAX_OUTPUTS];

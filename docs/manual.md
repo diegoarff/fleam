@@ -342,7 +342,7 @@ Windows reads the files of a distribution slowly. So the window carries the Linu
 
 ## Build
 
-fleam builds with Blood 0.0.23.
+fleam builds with Blood 0.0.25.
 
 ```console
 $ blood build fleam.main -o bin/fleam                      # Linux command
@@ -353,10 +353,11 @@ $ LINUX=bin/fleam-linux-x64 tools/windows/build.sh         # both Windows progra
 
 The releases are built with `--lto thin`. That needs LLD, takes about a minute longer and makes repeat questions about 10% faster. The static Linux build runs on any distribution. To make it, set `BLOOD_MUSL_SYSROOT` to a directory with musl's headers and libraries. The Linux window needs wgpu-native, FreeType, HarfBuzz and the X11 and Wayland client libraries. When the linker finds only `libwgpu_native.a`, wgpu-native becomes a part of the program, as in the releases. `tools/windows/build.sh` lists what it needs. `LINUX` names the static Linux command that the Windows window starts in WSL. Without it, the window cannot open distributions. The Windows programs link only to libraries that come with Windows 10 and 11. Blood compiles x86-64 programs for processors with AVX2, which Intel has sold since 2013.
 
-`pkg/` holds Blood's own `ui`, `image`, `abi` and `verify` packages under Blood's MIT license. `ui` has these changes:
+`pkg/` holds Blood's own `ui`, `motion`, `color`, `gpu`, `image`, `abi` and `verify` packages under Blood's MIT license. `ui` has these changes:
 
-- The Windows, X11 and Wayland windows report the right mouse button. The thumb buttons act as Alt+Left and Alt+Right.
-- The Windows window shows the icon of the program.
+- On Windows, X11 and Wayland, the thumb buttons of a mouse act as Alt+Left and Alt+Right.
+- A new text size leaves the window as large as it is.
+- On Windows, the dialogs to open and save a file belong to the window.
 - Enter and Space press the control that Tab reached, also where the program uses these keys for something else. After a click, the next key is not for the clicked control.
 - Every control that Tab can reach shows a ring when it does, all of it also at the edge of a list. Tab passes by what only hears the pointer, and by the controls inside another one. `Runner.ringed` tells the program which control has the ring.
 - A window has room for 2,048 pictures instead of 256.
