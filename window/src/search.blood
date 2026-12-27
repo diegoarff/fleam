@@ -60,7 +60,7 @@ fn State.look_up(mut s: State, t: fleam.Tree) {
     s.search.all = search(t, short(s, path).replace("~/", "").replace("/", " "))
     s.search.hits = largest_of(t, s.search.all, HITS)
     if path.starts_with("~/") { path = path.replace("~/", "${s.home}/") }
-    if hit_by(t, path) is .Some(own) { s.search.hits.sort_by(|a: fleam.Hit, b: fleam.Hit| -> std.Ordering { (a != own).cmp(b != own) }) }
+    if fleam.hit_by(t, path) is .Some(own) { s.search.hits.sort_by(|a: fleam.Hit, b: fleam.Hit| -> std.Ordering { (a != own).cmp(b != own) }) }
 }
 
 /// Whether anything that was found is in `dir`.

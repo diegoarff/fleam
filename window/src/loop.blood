@@ -197,7 +197,7 @@ fn run(mut s: State, args: Args, mut ledger: Ledger, desk: Desk) needs { std.tas
 /// Does what the arguments ask for once the tree is known.
 priv fn begin(mut s: State, args: Args, t: fleam.Tree) {
     if args.pick is .Some(text) {
-        if hit_by(t, if text.starts_with(s.path) { text.clone() } else { "${s.path}/$text" }) is .Some(hit) { s.on(.Some(t), Msg.Pick { hit }) }
+        if fleam.hit_by(t, if text.starts_with(s.path) { text.clone() } else { "${s.path}/$text" }) is .Some(hit) { s.on(.Some(t), Msg.Pick { hit }) }
     }
     if args.find is .Some(text) { s.on(.Some(t), Msg.Query { text: text.clone() }) }
     if args.show == .Some("review") { s.on(.Some(t), Msg.Review) }

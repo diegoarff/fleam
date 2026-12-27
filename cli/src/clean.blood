@@ -9,6 +9,8 @@ pub enum Outcome {
     Deleted
     /// It is in the trash.
     Moved
+    /// It is back from the trash.
+    Restored
     /// Somebody else removed it.
     Gone
     /// It is not as the scan saw it, or not as the plan showed it.
@@ -89,21 +91,29 @@ fn seal(t: Tree, d: u32) -> u64 {
 
 /// What the last plan showed otherwise.
 priv const OTHER: str = "changed since the plan"
+priv const NEW: str = "not in the last plan"
 
-/// Takes out of `list` what `plan` did not have as `ready` and as it is now, and answers a row for each, and one for whatever in `top` it
-/// had and `list` does not.
-fn hold_to(t: Tree, mut list: Vec<Junk>, plan: Planned, top: str) -> Vec<CleanRow> needs { std.sys.Fs } {
+priv fn within_any(path: str, tops: Vec<str>) -> bool { tops.any(|top: str| -> bool { under(path, top) }) }
+
+/// Takes out of `list` what is not in `tops`, and what `plan` did not have as `ready` and as it is now. Answers a row for each of the second,
+/// one for whatever in `tops` the plan had and `list` does not, and one for each of `tops` that neither has anything in.
+fn hold_to(t: Tree, mut list: Vec<Junk>, plan: Planned, tops: Vec<str>) -> Vec<CleanRow> needs { std.sys.Fs } {
     let shown: Map<u64, u64> = Map.new()
     let held: Map<u64, u64> = Map.new()
     for i in 0..plan.rows.len() {
-        if plan.rows[i].state != .Ready { held.insert(plan.paths[i], i) } else if under(plan.rows[i].path, top) { shown.insert(plan.paths[i], plan.seals[i]) }
+        if plan.rows[i].state != .Ready { held.insert(plan.paths[i], i) } else if within_any(plan.rows[i].path, tops) { shown.insert(plan.paths[i], plan.seals[i]) }
     }
     let (keep, out): (Vec<Junk>, Vec<CleanRow>) = ([], [])
+    for top in tops {
+        let has = list.any(|j: Junk| -> bool { under(path_text(t, j.dir), top) }) || plan.rows.any(|r: CleanRow| -> bool { under(r.path, top) })
+        if !has { out.push(CleanRow { path: top.clone(), kind: "", safe: false, back: "", frees: 0u64, idle_days: .None, state: .Changed, why: .Some(NEW) }) }
+    }
     for j in list {
+        if !within_any(path_text(t, j.dir), tops) { continue }
         let key = fnv(t.path(j.dir).view_of())
         let was = shown.remove(key)
         if was == .Some(seal(t, j.dir)) { keep.push(j); continue }
-        let stay = Stay { state: .Changed, why: if was is .Some(_) { OTHER } else { "not in the last plan" } }
+        let stay = Stay { state: .Changed, why: if was is .Some(_) { OTHER } else { NEW } }
         if held.get_view(key) is .Some(i) {
             let r = plan.rows[i]
             stay = Stay { state: r.state, why: "not ready in the last plan: ${r.why ?? ""}" }
@@ -442,11 +452,17 @@ pub fn reclaim(got: Answer, home: str, picks: Vec<Junk>, idle: u64, keep: Vec<st
     Gone { rows, moved, frees: frees + lost, touched }
 }
 
-/// Lists the folders `touched` of `got` again in each saved tree that has one of them. A question about a folder is answered by the latest
+/// Lists the folders `touched` of `got` again in every saved tree. A question about a folder is answered by the latest
 /// tree of that folder or of one above it, which need not be the one that `got` came from.
 pub fn update(store: str, got: Answer, touched: Vec<u32>, workers: u64) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, DiskSys } {
-    let (paths, seen): (Vec<std.bytes.Bytes>, Map<u64, bool>) = ([], Map.new())
+    let paths: Vec<std.bytes.Bytes> = []
     for d in touched { paths.push(got.tree().path(d)) }
+    relist(store, paths, workers)
+}
+
+/// Lists the folders at `paths` again in each saved tree that has one of them.
+fn relist(store: str, paths: Vec<std.bytes.Bytes>, workers: u64) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, DiskSys } {
+    let seen: Map<u64, bool> = Map.new()
     for path in paths {
         let len = path.len()
         loop {
@@ -460,7 +476,7 @@ pub fn update(store: str, got: Answer, touched: Vec<u32>, workers: u64) needs { 
                     for p in paths { if at_path(t, p.view_of()) is .Some(d) { rows.push(d) } }
                     rows.sort_unstable()
                     // A folder that is not there any more answers no question.
-                    let _ = try { Answer.release(keep(store, patch(t, workers, rows)?, root, .Saved, got.volume)) } catch { std.os.Errno { .. } => {} }
+                    let _ = try { Answer.release(keep(store, patch(t, workers, rows)?, root, .Saved, place_of(t.root())?.1)) } catch { std.os.Errno { .. } => {} }
                 }
             }
             if len <= 1u64 { break }

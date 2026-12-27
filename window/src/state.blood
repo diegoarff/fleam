@@ -66,7 +66,7 @@ fn State.can_stop(s: State) -> bool { !s.work.stopping && s.work.queue.any(|d: D
 /// Looks up in `t` what is on its way out of it.
 fn State.trace(mut s: State, t: fleam.Tree) {
     s.work.leaving = []
-    for path in s.work.paths { if hit_by(t, path) is .Some(h) { s.work.leaving.push(h) } }
+    for path in s.work.paths { if fleam.hit_by(t, path) is .Some(h) { s.work.leaving.push(h) } }
 }
 
 /// Whether `what` is on its way out, or gone already.
@@ -446,16 +446,6 @@ fn follow(old: fleam.Tree, new: fleam.Tree, h: fleam.Hit) -> Option<fleam.Hit> {
     let .File { file } = h else { return .Some(.Dir { dir: d }) }
     let (from, to) = new.files_in(d)
     for f in from..to { if new.file_name(f).eq(old.file_name(file)) { return .Some(.File { file: f }) } }
-    .None
-}
-
-/// The thing at the absolute `path`.
-fn hit_by(t: fleam.Tree, path: str) -> Option<fleam.Hit> {
-    if fleam.at_path(t, path) is .Some(dir) { return .Some(.Dir { dir }) }
-    let name = std.path.file_name(path) ?? path
-    let .Some(dir) = fleam.at_path(t, std.path.parent(path) ?? path) else { return .None }
-    let (from, to) = t.files_in(dir)
-    for f in from..to { if t.file_name(f).eq(name) { return .Some(.File { file: f }) } }
     .None
 }
 

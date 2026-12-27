@@ -189,6 +189,15 @@ pub fn at_path(t: Tree, path: [u8]) -> Option<u32> {
     t.find(path[from..])
 }
 
+/// The folder, or the file of [[BIG]] and more, at the absolute `path`.
+pub fn hit_by(t: Tree, path: str) -> Option<Hit> {
+    if at_path(t, path) is .Some(dir) { return .Some(.Dir { dir }) }
+    let name = std.path.file_name(path) ?? path
+    let (from, to) = t.files_in(at_path(t, std.path.parent(path) ?? path)?)
+    for f in from..to { if t.file_name(f).eq(name) { return .Some(.File { file: f }) } }
+    .None
+}
+
 /// Every rebuildable directory under `top` with at least `min` allocated bytes, and the trash and what is left of a deletion whatever their size, largest first.
 /// Those that `keep` names, or that hold or are in one of its folders, are left out. None is inside another, and none is the root, whose folder the tree does not know.
 pub fn junk(t: Tree, top: u32, home: [u8], keep: Vec<str>, min: u64) -> Vec<Junk> needs { std.sys.Fs, std.os.Libc, DiskSys } fails { std.os.Errno } {

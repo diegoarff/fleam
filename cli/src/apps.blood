@@ -51,6 +51,39 @@ pub fn apps(t: Tree, home: [u8], s: Sorted) -> Vec<App> needs { std.sys.Fs, Disk
 /// How long ago it was last opened, when that is known.
 pub fn App.idle_days(a: App, now: u64) -> Option<u64> { if a.opened == 0u64 { .None } else { .Some((now / NS).saturating_sub(a.opened) / DAY) } }
 
+/// The one of `apps` that `h` is, or is part of.
+pub fn app_of(t: Tree, apps: Vec<App>, h: Hit) -> Option<u64> {
+    let d = match h { .Dir { dir } => dir, .File { file } => t.file_dir(file) }
+    let best: Option<u64> = .None
+    for i in 0..apps.len() { if t.within(d, apps[i].dir) && (best is .None || (best is .Some(b) && t.within(apps[i].dir, apps[b].dir))) { best = .Some(i) } }
+    best
+}
+
+/// Why `h` is better left to its own program, which uninstalls it or makes it smaller; or `None`.
+pub fn theirs(t: Tree, home: [u8], apps: Vec<App>, h: Hit) -> Option<str> {
+    if app_of(t, apps, h) is .Some(i) {
+        let a = apps[i]
+        return .Some(if h == (Hit.Dir { dir: a.dir }) { "uninstall this ${if a.game { "game" } else { "app" }} instead" } else { "part of ${a.name}; uninstall ${a.name} instead" })
+    }
+    if h is .Dir { dir } {
+        let held: Vec<u64> = []
+        for i in 0..apps.len() { if t.within(apps[i].dir, dir) { held.push(i) } }
+        if held.len() == 1u64 { return .Some("contains ${apps[held[0]].name}; uninstall it instead") }
+        if held.len() > 1u64 {
+            let name = if held.any(|i: u64| -> bool { !apps[i].game }) { "apps" } else { "games" }
+            return .Some("contains ${held.len()} $name (including ${apps[held[0]].name}); uninstall them instead")
+        }
+    }
+    // What a tool keeps its own records of, or a folder around it that is.
+    let known = if h is .File { file } { known_file(t, home, file) } else { Option<u64>.None }
+    let d = match h { .Dir { dir } => dir, .File { file } => t.file_dir(file) }
+    while known is .None && d != 0u32 { known = known_dir(t, home, d); d = t.parent(d) }
+    if known is .Some(i) && KNOWN[i].what != "" && KNOWN[i].fix != "" && KNOWN[i].sort is .Machines | .Games | .Apps | .Projects {
+        return .Some("${KNOWN[i].what}. ${capital(KNOWN[i].fix)}")
+    }
+    .None
+}
+
 /// Keeps one app for each folder, and gives each byte to the innermost.
 fn apart(t: Tree, move found: Vec<App>) -> Vec<App> {
     found.sort_by(|a: App, b: App| -> std.Ordering { a.dir.cmp(b.dir) })

@@ -273,7 +273,9 @@ fn change(d: Desk) needs { Waker, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.
                 touched
             },
             .Back { moved } => {
-                let (left, touched) = fleam.restore(got.tree(), home, moved)
+                let (left, there) = fleam.restore(moved)
+                let touched: Vec<u32> = []
+                for path in there { if fleam.at_path(got.tree(), path) is .Some(d) { touched.push(d) } }
                 d.tell(News.Back { moved, left, free: room(got) })
                 touched
             },

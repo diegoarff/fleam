@@ -109,6 +109,11 @@ fn recycle_bin(t: Tree) -> Option<u32> {
     .None
 }
 
+/// The trash folders that something at `path` can go to: that of the home folder, or else that of its own disk.
+fn trashes(home: str, path: str) -> Vec<str> needs { std.sys.Fs } {
+    if std.os.target() is .Windows { ["${path[..2u64]}/$$Recycle.Bin"] } else { [std.path.join(home, ".local/share/Trash"), "${mount_of(path)}/${own_trash()}"] }
+}
+
 /// The folders that the trash is in, as far as the tree covers it.
 priv fn bins(t: Tree, home: str) -> Vec<u32> {
     let out: Vec<u32> = []
@@ -183,28 +188,50 @@ pub fn before_trash(path: str) -> str needs { std.sys.Fs } {
     origin_of("${std.path.parent(up) ?? ""}/info", leaf) ?? path.clone()
 }
 
-/// Puts things back where they were, and answers which of them had to stay in the trash, and the folders that lost or got something, for [[update]].
-pub fn restore(t: Tree, home: str, moved: Vec<Moved>) -> (Vec<Moved>, Vec<u32>) needs { std.sys.Fs, std.os.Libc, DiskSys } {
-    let touched = bins(t, home)
-    let left: Vec<Moved> = []
+/// Puts things back where they were, and answers which of them had to stay in the trash, and the folders that lost or got something.
+pub fn restore(moved: Vec<Moved>) -> (Vec<Moved>, Vec<str>) needs { std.sys.Fs } {
+    let (left, touched): (Vec<Moved>, Vec<str>) = ([], [])
     for m in moved {
-        let up = try { std.path.parent(m.was)? } catch { _ => "" }
         let ok = try {
             if m.now == "" || std.sys.Fs.exists(m.was)? { false } else {
+                let up = std.path.parent(m.was)?
+                // The nearest folder that is there already gets the others.
+                let near = up.clone()
+                while !std.sys.Fs.exists(near)? { near = std.path.parent(near)? }
                 std.sys.Fs.make_dir_all(up)?
                 std.sys.Fs.rename(m.now, m.was)?
                 let (bin, name) = (std.path.parent(m.now)?, std.path.file_name(m.now)?)
-                let info = if std.os.target() is .Windows { "$bin/$$I${name[2u64..]}" } else { "${std.path.parent(bin)?}/info/$name.trashinfo" }
-                let _ = try { std.sys.Fs.remove(info)? } catch { _ => {} }
+                let notes = if std.os.target() is .Windows { bin.clone() } else { "${std.path.parent(bin)?}/info" }
+                let _ = try { std.sys.Fs.remove(if std.os.target() is .Windows { "$notes/$$I${name[2u64..]}" } else { "$notes/$name.trashinfo" })? } catch { _ => {} }
+                for path in [near, bin, notes] { if !touched.contains(path) { touched.push(path.clone()) } }
                 true
             }
         } catch { _ => false }
-        if !ok { left.push(Moved { was: m.was.clone(), now: m.now.clone() }); continue }
-        // The nearest folder that was there before.
-        while at_path(t, up) is .None && up.len() > 1u64 { up = try { std.path.parent(up)? } catch { _ => "" } }
-        if at_path(t, up) is .Some(d) { touched.push(d) }
+        if !ok { left.push(m.clone()) }
     }
-    (left, if left.len() < moved.len() { touched } else { [] })
+    (left, touched)
+}
+
+/// What the notes in the trash folder `trash` say is in there, and for Windows when it came.
+fn notes_in(trash: str) -> Vec<(Moved, u64)> needs { std.sys.Fs } {
+    let out: Vec<(Moved, u64)> = []
+    if !(std.os.target() is .Windows) {
+        for e in try { std.sys.Fs.list("$trash/info")? } catch { _ => [] } {
+            if !e.name.ends_with(".trashinfo") { continue }
+            let name = e.name[..e.name.len() - 10u64].clone()
+            if origin_of("$trash/info", name) is .Some(was) { out.push((Moved { was, now: "$trash/files/$name" }, 0u64)) }
+        }
+        return out
+    }
+    // One folder for each user; the others do not open.
+    for user in try { std.sys.Fs.list(trash)? } catch { _ => [] } {
+        for e in try { std.sys.Fs.list("$trash/${user.name}")? } catch { _ => continue } {
+            if !e.name.starts_with("$$I") { continue }
+            let note = try { std.sys.Fs.read_regular_bounded("$trash/${user.name}/${e.name}", 70_000u64)? } catch { _ => continue }
+            if note_of(note.view_of()) is .Some(n) { out.push((Moved { was: n.0.clone(), now: "$trash/${user.name}/$$R${e.name[2u64..]}" }, n.1)) }
+        }
+    }
+    out
 }
 
 /// Finds out where the Recycle Bin put what was just moved there.
@@ -213,18 +240,8 @@ pub fn restore(t: Tree, home: str, moved: Vec<Moved>) -> (Vec<Moved>, Vec<u32>) 
 priv fn find_in_bin(mut moved: Vec<Moved>) needs { std.sys.Fs } {
     let times: Vec<u64> = Vec.filled(moved.len(), 0u64)
     let first: [u8] = moved[0].was
-    let bin = "${std.text.from_utf8_lossy(first[..2u64])}/$$Recycle.Bin"
-    // One folder for each user; the others do not open.
-    for user in try { std.sys.Fs.list(bin)? } catch { _ => return } {
-        for e in try { std.sys.Fs.list("$bin/${user.name}")? } catch { _ => continue } {
-            if !e.name.starts_with("$$I") { continue }
-            let note = try { std.sys.Fs.read_regular_bounded("$bin/${user.name}/${e.name}", 70_000u64)? } catch { _ => continue }
-            if note_of(note.view_of()) is .Some(n) {
-                for i in 0..moved.len() {
-                    if moved[i].was == n.0 && n.1 > times[i] { times[i] = n.1; moved[i].now = "$bin/${user.name}/$$R${e.name[2u64..]}" }
-                }
-            }
-        }
+    for n in notes_in("${std.text.from_utf8_lossy(first[..2u64])}/$$Recycle.Bin") {
+        for i in 0..moved.len() { if moved[i].was == n.0.was && n.1 > times[i] { times[i] = n.1; moved[i].now = n.0.now.clone() } }
     }
 }
 
@@ -261,8 +278,7 @@ priv fn to_trash(home: str, path: str) -> Result<str, str> needs { std.sys.Fs, s
             .Err("in use, path too long, or permission denied")
         }
     }
-    // The trash of the home folder, or else that of its own disk.
-    for trash in [std.path.join(home, ".local/share/Trash"), "${mount_of(path)}/${own_trash()}"] {
+    for trash in trashes(home, path) {
         match put_in(trash, path) {
             .Ok(now) => return .Ok(now),
             .Err(kind) => if kind is .Denied { return .Err("permission denied") } else if kind == (std.sys.IoKind.Other { code: std.os.ENOSPC }) {

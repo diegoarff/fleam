@@ -39,9 +39,10 @@ pub struct JunkRow { path: str, kind: str, disk: u64, frees: u64, idle_days: Opt
 @derive(std.Json)
 pub struct SortRow { sort: str, disk: u64 }
 
-/// `back` says what brings the folders back. Rules of one kind can differ in that, and then it has each text once.
+/// `clean_frees` is what `fleam clean` frees of it now, which leaves projects alone that somebody worked in lately; one that is not `safe`
+/// needs its `--kind`. `back` says what brings the folders back. Rules of one kind can differ in that, and then it has each text once.
 @derive(std.Json)
-pub struct KindRow { kind: str, dirs: u64, disk: u64, frees: u64, safe: bool, back: str }
+pub struct KindRow { kind: str, dirs: u64, disk: u64, frees: u64, clean_frees: u64, safe: bool, back: str }
 
 /// `frees` is what comes back when it is deleted. When files in it have names elsewhere that is less than `now`, and it may have taken no new room.
 @derive(std.Json)
@@ -81,6 +82,10 @@ pub struct Overview {
     clean_idle_days: u64
     worktrees: u64
     worktree_frees: u64
+    /// The programs and games that `fleam apps` lists.
+    apps: u64
+    apps_disk: u64
+    /// Those that are in no folder of `junk`.
     files: Vec<FileRow>
 }
 
@@ -257,21 +262,22 @@ pub fn chosen(j: Junk, kinds: Vec<str>, idle: u64, now: u64) -> bool {
     (named || (kinds.len() == 0u64 && r.safe)) && (j.idle_days(now) ?? idle) >= idle
 }
 
-pub fn by_kind(t: Tree, all: Vec<Junk>) -> Vec<KindRow> {
+fn by_kind(t: Tree, all: Vec<Junk>, idle: u64) -> Vec<KindRow> {
     let out: Vec<KindRow> = []
     for j in all {
         let r = RULES[j.rule.to_u64()]
         let known = false
         for k in out { if k.kind == r.kind { known = true } }
         if known { continue }
-        let (dirs, back): (Vec<u32>, str) = ([], "")
+        let (dirs, now, back): (Vec<u32>, Vec<u32>, str) = ([], [], "")
         for i in all {
             let own = RULES[i.rule.to_u64()]
             if own.kind != r.kind { continue }
             dirs.push(i.dir)
+            if chosen(i, [r.kind.clone()], idle, t.scanned()) { now.push(i.dir) }
             if !back.split("; ").contains(own.back) { back = if back == "" { own.back.clone() } else { "$back; ${own.back}" } }
         }
-        out.push(KindRow { kind: r.kind.clone(), dirs: dirs.len(), disk: together(t, dirs), frees: freed(t, dirs, []), safe: r.safe, back })
+        out.push(KindRow { kind: r.kind.clone(), dirs: dirs.len(), disk: together(t, dirs), frees: freed(t, dirs, []), clean_frees: freed(t, now, []), safe: r.safe, back })
     }
     out.sort_by(|a: KindRow, b: KindRow| -> std.Ordering { b.frees.cmp(a.frees) })
     out
@@ -281,7 +287,8 @@ pub fn overview(t: Tree, home: [u8], own: Settings, top: u32, move from: Origin,
     let rows: Vec<DirRow> = []
     let s = sorted(t, home)
     let units: Vec<u32> = []
-    for a in apps(t, home, s) { units.push(a.dir) }
+    let (owned, owned_disk): (u64, u64) = (0u64, 0u64)
+    for a in apps(t, home, s) { units.push(a.dir); if t.within(a.dir, top) { owned += 1u64; owned_disk += a.disk } }
     // What says how to make it smaller, unless it only holds the games.
     for p in s.places {
         let .Dir { dir } = p.0 else { continue }
@@ -293,10 +300,13 @@ pub fn overview(t: Tree, home: [u8], own: Settings, top: u32, move from: Origin,
     for d in most { rows.push(dir_row(t, home, d)) }
     let all: Vec<Junk> = []
     for j in junk(t, top, home, own.keep, JUNK_MIN)? { if t.disk(j.dir) >= JUNK_MIN || j.is_safe() { all.push(j) } }
-    let take: Vec<u32> = []
-    for j in all { if chosen(j, [], own.idle_days, t.scanned()) { take.push(j.dir) } }
-    let (files, named): (Vec<FileRow>, Map<u64, str>) = ([], models(t))
-    for f in large_files(t, top, want / 2u64, 0u64, 0xFFFF_FFFFu32) { files.push(file_row(t, home, f, named)) }
+    let (take, made): (Vec<u32>, Vec<u32>) = ([], [])
+    for j in all { made.push(j.dir); if chosen(j, [], own.idle_days, t.scanned()) { take.push(j.dir) } }
+    let (files, named, rest): (Vec<FileRow>, Map<u64, str>, Wanted) = ([], models(t), Wanted { older: 0u64, newer: .None, exts: [], outside: outermost(t, made) })
+    for f in large_files(t, top, 0xFFFF_FFFF_FFFF_FFFFu64, 0u64, 0xFFFF_FFFFu32) {
+        if files.len() == want / 2u64 { break }
+        if rest.has(t, f) { files.push(file_row(t, home, f, named)) }
+    }
     let trees = worktrees(t, top)
     let sorts: Vec<SortRow> = []
     let split = if top == 0u32 { s.disk.clone() } else { s.within(t, top) }
@@ -312,11 +322,13 @@ pub fn overview(t: Tree, home: [u8], own: Settings, top: u32, move from: Origin,
         spots: rows,
         elsewhere: t.disk(top) - together(t, most),
         unseen: unseen(t, top),
-        junk: by_kind(t, all),
+        junk: by_kind(t, all, own.idle_days),
         clean_frees: freed(t, take, []),
         clean_idle_days: own.idle_days,
         worktrees: trees.len(),
         worktree_frees: freed(t, trees, []),
+        apps: owned,
+        apps_disk: owned_disk,
         files,
     }
 }
@@ -342,11 +354,33 @@ pub fn listing(t: Tree, home: [u8], top: u32, move from: Origin, want: u64) -> L
     Listing { origin: from, dir: dir_row(t, home, top), here: here(t, top), dirs, files, more_dirs, more_files, small_files }
 }
 
-/// The largest `want` files under `top` that nobody changed for `older` days.
-pub fn file_list(t: Tree, home: [u8], top: u32, move from: Origin, older: u64, want: u64) -> Files needs { std.sys.Fs } {
+/// Which files somebody asks for: unchanged for `older` days, changed in the last `newer` days, with one of `exts` when it has some,
+/// and in no folder of `outside`, which are in the order of the tree with none in another one.
+struct Wanted { older: u64, newer: Option<u64>, exts: Vec<str>, outside: Vec<u32> }
+
+priv fn Wanted.has(w: Wanted, t: Tree, f: u64) -> bool {
+    let now = t.scanned() / NS
+    let at = t.file_mtime(f).to_u64()
     // The time of a file can be in the future.
-    let before = if older == 0u64 { 0xFFFF_FFFFu64 } else { (t.scanned() / NS).saturating_sub(older.saturating_mul(DAY)) }
-    let all = large_files(t, top, 0xFFFF_FFFF_FFFF_FFFFu64, 0u64, before.to_u32())
+    if w.older > 0u64 && at > now.saturating_sub(w.older.saturating_mul(DAY)) { return false }
+    if w.newer is .Some(days) && at < now.saturating_sub(days.saturating_mul(DAY)) { return false }
+    if w.exts.len() > 0u64 && !w.exts.contains(ext_of(t.file_name(f))) { return false }
+    let d = t.file_dir(f)
+    let i = w.outside.view_of().partition_point(|o: u32| -> bool { o <= d })
+    i == 0u64 || !t.within(d, w.outside[i - 1u64])
+}
+
+/// The folders under `top` that tools can make again, and the trash.
+fn made_in(t: Tree, top: u32, home: [u8]) -> Vec<u32> needs { std.sys.Fs, std.os.Libc, DiskSys } fails { std.os.Errno } {
+    let out: Vec<u32> = []
+    for j in junk(t, top, home, [], JUNK_MIN)? { out.push(j.dir) }
+    outermost(t, out)
+}
+
+/// The largest `want` files under `top` that `which` has.
+fn file_list(t: Tree, home: [u8], top: u32, move from: Origin, which: Wanted, want: u64) -> Files needs { std.sys.Fs } {
+    let all: Vec<u64> = []
+    for f in large_files(t, top, 0xFFFF_FFFF_FFFF_FFFFu64, 0u64, 0xFFFF_FFFFu32) { if which.has(t, f) { all.push(f) } }
     let more = all.len().saturating_sub(want)
     all.truncate(want)
     let (files, named): (Vec<FileRow>, Map<u64, str>) = ([], models(t))

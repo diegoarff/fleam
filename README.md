@@ -55,6 +55,7 @@ $ fleam copies ~             # duplicate files
 $ fleam grew ~               # what grew since an earlier scan
 $ fleam clean ~              # plan what would go and what it frees
 $ fleam clean ~ --yes        # delete what the last plan lists
+$ fleam trash --move FILE    # move files and folders to the trash; --restore puts them back
 ```
 
 Every command takes `--json`. For coding agents, copy the `skill` folder into your agent's skills as `fleam` and read [`skill/SKILL.md`](skill/SKILL.md).
