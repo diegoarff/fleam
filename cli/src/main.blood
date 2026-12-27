@@ -146,6 +146,16 @@ priv enum Cmd {
         @cli.Command(positional: true, value_name: "VALUE", help: "New value; for a list of folders, those to add")
         values: Vec<str>,
     },
+    @cli.Command(help: "Look for a new version and show what it changes; pass --yes to install it")
+    Update {
+        @cli.Command(help: "Replace this program with the new version")
+        yes: bool,
+    },
+    @cli.Command(help: "List what each version changed")
+    Changes {
+        @cli.Command(value_name: "VERSION", help: "Only versions after this one, such as 0.2.0")
+        since: Option<str>,
+    },
 }
 
 /// The directory that the command is about.
@@ -153,7 +163,7 @@ priv fn Cmd.path(c: Cmd) -> Option<cli.RawOperand> {
     match c {
         .Show { path, .. } | .Ls { path, .. } | .Files { path, .. } | .Types { path, .. } | .Junk { path, .. } => path.clone(),
         .Apps { path, .. } | .Copies { path, .. } | .Worktrees { path } | .Grew { path, .. } | .Clean { path, .. } => path.clone(),
-        .Trash { .. } | .Settings { .. } => .None,
+        .Trash { .. } | .Settings { .. } | .Update { .. } | .Changes { .. } => .None,
     }
 }
 
@@ -172,6 +182,7 @@ enum Fault {
     Closed { path: str },
     System { code: i32 },
     NoBase,
+    NoUpdate { why: str },
 }
 
 /// What the operand says, or the current folder without one.
@@ -297,6 +308,20 @@ fn run(c: Cli, home: str, store: str, color: bool) -> str
         page.settings(l)
         return page.text()
     }
+    if c.cmd is .Update { yes } {
+        let u = try { updated(store, yes)? } catch { Unfit { why } => fail Fault.NoUpdate { why } }
+        if c.shared.json { return std.json.encode(u) }
+        page.updated(u)
+        return page.text()
+    }
+    if c.cmd is .Changes { since } {
+        let after = since ?? ""
+        if after != "" && !newer(after, "") { fail Unfit { why: "not a version: $after" } }
+        let all = VersionList { version: VERSION.clone(), versions: versions(CHANGES, after) }
+        if c.shared.json { return std.json.encode(all) }
+        page.versions(all.versions)
+        return page.text()
+    }
     let own = read_settings(settings_file())?
     if c.cmd is .Trash { top, toss, restore, paths } {
         if toss || restore {
@@ -385,7 +410,7 @@ fn run(c: Cli, home: str, store: str, color: bool) -> str
             if json { return std.json.encode(g) }
             page.grown(g)
         },
-        .Clean { .. } | .Trash { .. } | .Settings { .. } => {},
+        .Clean { .. } | .Trash { .. } | .Settings { .. } | .Update { .. } | .Changes { .. } => {},
     }
     page.text()
 }
@@ -518,6 +543,7 @@ priv fn Fault.failure(f: Fault, c: Cli) -> Failure {
         .Closed { path } => ("denied", "permission denied: $path"),
         .NoBase => ("no-baseline", "no baseline scan yet; try again after 10 minutes"),
         .System { code } => ("system", std.os.Errno { code }.message()),
+        .NoUpdate { why } => ("no-update", "$why; all versions are at $RELEASES"),
     }
     Failure { error: error.clone(), message: message.clone() }
 }
@@ -540,14 +566,20 @@ pub fn main() -> u8 {
                 return 0u8
             },
         }
-        let json = c.shared.json
+        let (json, store) = (c.shared.json, store_dir())
+        if std.os.target() is .Windows { drop_old(own_file()) }
         let color = std.sys.Stdio.is_tty(1i32) && std.sys.Env.var("NO_COLOR").is_none() && std.sys.Env.var("TERM") != .Some("dumb")
             // Only Windows Terminal is sure to understand color codes.
             && (!(std.os.target() is .Windows) || std.sys.Env.var("WT_SESSION").is_some())
-        let text = try { run(c, home_dir(), store_dir(), color)? } catch {
+        let text = try { run(c, home_dir(), store, color)? } catch {
             Unfit { why } => { complain(json, Failure { error: "not-valid", message: why }); return 1u8 },
             std.os.Errno { code } => { complain(json, Fault.System { code }.failure(c)); return 1u8 },
             e => { complain(json, e.failure(c)); return 1u8 },
+        }
+        if !json && c.cmd is .Show { .. } && std.sys.Stdio.is_tty(2i32) && known_release(store) is .Some((r, _)) && r.is_news()
+            && try { read_settings(settings_file())?.updates != "off" } catch { Unfit { .. } => false }
+        {
+            std.sys.Stdio.eprintln("fleam ${r.version} is out; see 'fleam update'.")
         }
         try { std.sys.Stdio.write_out(if text.ends_with("\n") { text } else { "$text\n" })?; 0u8 } catch {
             std.sys.IoError { kind, .. } => { if !(kind is .BrokenPipe) { std.sys.Stdio.eprintln("fleam: write failed") }; 1u8 },

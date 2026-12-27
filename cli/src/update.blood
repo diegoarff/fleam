@@ -1,0 +1,194 @@
+/// New versions: what each one changed, which one is the newest, and how a program that runs puts that one in its own place.
+namespace fleam
+
+/// Where the files of every version are. That of the newest one has `release.json` beside them, which is a [[Release]].
+pub const RELEASES: str = "https://github.com/diegoarff/fleam/releases"
+
+/// One thing that a version changed. `kind` is `new`, `faster`, `safer`, `fixed` or `note`.
+@derive(std.Json, Eq)
+pub struct Change { kind: str, text: str }
+
+@derive(std.Json, Eq)
+pub struct Version { version: str, date: str, changes: Vec<Change> }
+
+/// The versions in `text`, which is written as [[CHANGES]] is, that are newer than `after`; or all of them when that is empty.
+pub fn versions(text: str, after: str) -> Vec<Version> {
+    let (out, kind): (Vec<Version>, str) = ([], "")
+    for line in text.replace("\r", "").split("\n") {
+        if line.starts_with("## ") {
+            let head = line.replace("## ", "").split(" ")
+            if after != "" && !newer(head[0], after) { return out }
+            out.push(Version { version: head[0].clone(), date: if head.len() > 1u64 { std.text.trim_matches(head[1], "()") } else { "" }, changes: [] })
+        } else if line.starts_with("### ") { kind = std.text.lower(line[4u64..]) } else if line.starts_with("- ") && out.len() > 0u64 {
+            out[out.len() - 1u64].changes.push(Change { kind: kind.clone(), text: line[2u64..].clone() })
+        }
+    }
+    out
+}
+
+/// The three numbers of `version`, or `None` when it is something else.
+priv fn numbers(version: str) -> Option<[u64; 3]> {
+    let parts = version.split(".")
+    if parts.len() != 3u64 { return .None }
+    try { .Some([std.num.parse_u64(parts[0])?, std.num.parse_u64(parts[1])?, std.num.parse_u64(parts[2])?]) } catch { _ => .None }
+}
+
+/// Whether `a` is a version, and newer than `b`.
+pub fn newer(a: str, b: str) -> bool {
+    let (Option.Some(a), b) = (numbers(a), numbers(b) ?? [0u64, 0u64, 0u64]) else { return false }
+    for i in 0..3u64 { if a[i] != b[i] { return a[i] > b[i] } }
+    false
+}
+
+@derive(std.Json, Eq)
+pub struct Program { name: str, size: u64, sha256: str }
+
+/// What fleam knows about the newest version: its programs, and what every version changed, as [[CHANGES]] has it.
+@derive(std.Json, Eq)
+pub struct Release { version: str, files: Vec<Program>, changes: str }
+
+/// Whether it is newer than this program.
+pub fn Release.is_news(r: Release) -> bool { newer(r.version, VERSION) }
+
+/// The one of its programs that this is.
+pub fn Release.program(r: Release, window: bool) -> Option<Program> {
+    let name = if std.os.target() is .Windows {
+        if window { "fleam-window.exe" } else { "fleam.exe" }
+    } else { "fleam-${if window { "window-" } else { "" }}linux-${if std.os.host_cpu() is .Aarch64 { "arm64" } else { "x64" }}" }
+    for f in r.files { if f.name == name { return .Some(f.clone()) } }
+    .None
+}
+
+priv fn release_file(store: str) -> str { std.path.join(store, "release.json") }
+
+/// What was found out last about the newest version, and when, in nanoseconds since 1970. Neither this nor any command but `fleam update` goes online.
+pub fn known_release(store: str) -> Option<(Release, u64)> needs { std.sys.Fs } {
+    let file = release_file(store)
+    try { .Some((std.json.decode<Release>(std.sys.Fs.read_text(file)?)?, std.sys.Fs.stat(file)?.modified.ns.to_u64())) } catch { _ => .None }
+}
+
+/// Asks GitHub about the newest version, and saves the answer in `store`.
+pub fn newest_release(store: str) -> Release needs { std.sys.Fs, std.sys.Process, DiskSys } fails { Unfit } {
+    let text = fetch("$RELEASES/latest/download/release.json", "", 1_048_576u64)?
+    let r = try { std.json.decode<Release>(text)? } catch { std.json.Bad { .. } => fail Unfit { why: "GitHub's answer about the latest version is damaged" } }
+    if numbers(r.version) is .None { fail Unfit { why: "GitHub's answer about the latest version is damaged" } }
+    // Without it, the next one asks again.
+    let _ = try { std.sys.Fs.make_dir_all(store)?; std.sys.Fs.write_atomic(release_file(store), text)? } catch { std.sys.IoError { .. } => {} }
+    r
+}
+
+/// Gets what is at `url`, of at most `most` bytes, by the curl of the system, which knows its proxies and certificates. Answers it, or writes it to the
+/// file `to`.
+priv fn fetch(url: str, to: str, most: u64) -> str needs { std.sys.Process, DiskSys } fails { Unfit } {
+    let cmd = std.sys.command(if std.os.target() is .Windows { "${system_root()}\\System32\\curl.exe" } else { "curl" })
+    std.sys.timeout(mut cmd, 1800u64 * NS)
+    for a in [
+        "--silent", "--show-error", "--fail", "--location", "--proto", "=https", "--proto-redir", "=https", "--user-agent", "fleam", "--connect-timeout", "10",
+        // A connection that all but stands still ends.
+        "--speed-limit", "1000", "--speed-time", "30", "--max-filesize", "$most", "--output", if to == "" { "-" } else { to.clone() }, url.clone(),
+    ] { std.sys.arg(mut cmd, a) }
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail Unfit { why: "curl is not installed" },
+        std.sys.IoError { .. } => fail Unfit { why: "couldn't reach GitHub" },
+    }
+    if out.status is std.sys.Exit.Code { code: 0u8 } { return out.stdout }
+    if out.status is std.sys.Exit.Code { code: 127u8 } { fail Unfit { why: "curl is not installed" } }
+    // `curl: (6) Could not resolve host: github.com`
+    let said = std.text.trim(out.stderr).split("\n")[0].split(") ")
+    fail Unfit { why: "couldn't reach GitHub${if said.len() > 1u64 { ": ${said[1]}" } else { "" }}" }
+}
+
+/// The file of the program that runs.
+pub fn own_file() -> str needs { std.os.Libc } {
+    let path = try { std.os.self_path()? } catch { std.os.Errno { .. } => "" }
+    if std.os.target() is .Windows { path.replace("\\", "/") } else { path }
+}
+
+/// The name beside `own` for the program that comes, or on Windows for the one that goes. Windows starts only a file that ends in `.exe`.
+priv fn twin_file(own: str, what: str) -> str { std.path.join(std.path.parent(own) ?? "", ".$what-${std.path.file_name(own) ?? ""}") }
+
+/// Puts `p`, the program of version `version`, in the place of the one at `own`. Until it is there, whole and able to run here, the old one stays.
+pub fn install(version: str, p: Program, own: str, store: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, DiskSys } fails { Unfit } {
+    let new = twin_file(own, "new")
+    try {
+        std.sys.Fs.make_dir_all(store)?
+        std.sys.Fs.with_lock(std.path.join(store, "update.lock"), .Exclusive) {
+            // What a killed update left.
+            let _ = try std.sys.Fs.remove(new)
+            defer { let _ = try std.sys.Fs.remove(new); () }
+            std.sys.Fs.close_quiet(move std.sys.Fs.open_mode_os(std.path.OsPath.from_str(new), .CreateNew, 0o755u32)?)
+            let _ = fetch("$RELEASES/download/v$version/${p.name}", new, p.size)?
+            inspect(new, p)?
+            try_out(new, version)?
+            swap(new, own)?
+        }?
+    } catch {
+        std.sys.IoError { kind: .Denied, .. } => fail Unfit { why: "no permission to change $own" },
+        std.sys.IoError { kind, .. } => fail Unfit { why: "couldn't replace $own: ${kind.message()}" },
+        Unfit { why } => fail Unfit { why },
+    }
+}
+
+/// Makes sure that the file `new` is `p`, and on the disk.
+priv fn inspect(new: str, p: Program) needs { std.sys.Fs } fails { Unfit, std.sys.IoError } {
+    let sum: Vec<u8> = Vec.filled(32u64, 0u8)
+    let fd = std.sys.Fs.open(new, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.sync(fd, .Ordered)?
+    let map = std.sys.Fs.mmap_ro_fd(fd)?
+    defer drop_map(move map)
+    let h = std.crypto.Sha256.new()
+    h.update(map.view_of())
+    h.finish_into(mut sum)
+    if map.view_of().len != p.size || std.text.to_hex(sum) != p.sha256 { fail Unfit { why: "the download is damaged" } }
+}
+
+/// Makes sure that the program `new` runs on this system. A window can need a newer one.
+priv fn try_out(new: str, version: str) needs { std.sys.Process } fails { Unfit } {
+    let cmd = std.sys.command(new)
+    std.sys.arg(mut cmd, "--version")
+    std.sys.timeout(mut cmd, 30u64 * NS)
+    let said = try { std.sys.Process.run_status(cmd)?.stdout } catch { std.sys.IoError { .. } => "" }
+    if std.text.trim(said) != version { fail Unfit { why: "version $version doesn't run on this system" } }
+}
+
+/// Gives the program `new` the name `own`. Windows keeps the file of a program that runs, but lets it have another name.
+priv fn swap(new: str, own: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if !(std.os.target() is .Windows) { std.sys.Fs.rename(new, own)?; return }
+    let old = twin_file(own, "old")
+    drop_old(own)
+    rename_soon(own, old)?
+    try { rename_soon(new, own)? } catch { std.sys.IoError { kind, path } => { let _ = try std.sys.Fs.rename(old, own); fail std.sys.IoError { kind, path } } }
+}
+
+/// Renames `from`, also when something that looks at new files, such as a virus scanner, has it open for a moment.
+priv fn rename_soon(from: str, to: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    for wait in [50i64, 100i64, 200i64, 400i64, 800i64] {
+        if try { std.sys.Fs.rename(from, to)?; true } catch { std.sys.IoError { .. } => false } { return }
+        std.sys.Clock.sleep(std.time.millis(wait))
+    }
+    std.sys.Fs.rename(from, to)?
+}
+
+/// Deletes the program that an update on Windows took the place of, once it no longer runs.
+pub fn drop_old(own: str) needs { std.sys.Fs } { if std.os.target() is .Windows { let _ = try std.sys.Fs.remove(twin_file(own, "old")); () } }
+
+/// What `fleam changes` says: the changes of each version, the newest one first.
+@derive(std.Json)
+pub struct VersionList { version: str, versions: Vec<Version> }
+
+/// What `fleam update` says. `state` is `current`, `available` or `updated`; `versions` are those between `version`, which ran, and `latest`.
+@derive(std.Json)
+pub struct Update { version: str, latest: str, state: str, file: str, versions: Vec<Version>, next: Option<str> }
+
+/// Looks for a newer version, and with `yes` puts it in the place of this command.
+pub fn updated(store: str, yes: bool) -> Update needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, DiskSys } fails { Unfit } {
+    let (r, own) = (newest_release(store)?, own_file())
+    let u = Update { version: VERSION.clone(), latest: r.version.clone(), state: "current", file: own.clone(), versions: [], next: .None }
+    if !r.is_news() { return u }
+    u.versions = versions(r.changes, VERSION)
+    let .Some(p) = r.program(false) else { fail Unfit { why: "version ${r.version} has no program for this system" } }
+    if yes { install(r.version, p, own, store)? } else { u.next = .Some("Run 'fleam update --yes' to install it (${size(p.size)}).") }
+    u.state = if yes { "updated" } else { "available" }
+    u
+}

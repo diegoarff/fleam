@@ -32,6 +32,8 @@ When the user would rather choose, open the window: `fleam-window ~`, or `fleam-
 
 `fleam settings --json` lists what the user has set for the command and the window, and what each setting takes. `fleam settings NAME VALUE` changes one, also in an open window, and `--reset` brings back its default. Change a setting only when the user asks for it.
 
+`fleam update --json` asks GitHub for a newer version and lists what it changes. `state` is `available` when there is one. `--yes` installs it, in place of the command that runs; do that only when the user asks for it. `fleam changes --since VERSION --json` lists what changed after a version, without going online.
+
 `keep` lists folders that fleam never deletes. `fleam settings keep DIR` adds one, and with `--remove` it takes one out. Never take one out, or delete what is in it another way, unless the user names that folder and says so.
 
 ## Read the numbers

@@ -1,0 +1,74 @@
+/// What each version changed, for people. The notes of a release on GitHub are the same text, and so is what an older fleam shows before it updates.
+namespace fleam
+
+/// The newest version first. A line with `##` starts a version and one with `###` a kind of change; each `-` is a change on one line.
+pub const CHANGES: str = r#"
+## 0.3.0 (2026-12-27)
+
+### New
+
+- fleam updates itself. The window looks for a new version once a day, shows what it changes, and installs it when you say so. In a terminal, use `fleam update`.
+- "What's new" in the window and `fleam changes` list what each version changed.
+- A settings panel (Ctrl+comma) for the theme, text size, motion, previews, the folder to open, deleting and protected folders. `fleam settings` changes the same settings.
+- On Windows, fleam looks into WSL and cleans it up. It also shows how much of a WSL disk is unused, and how Windows gets that back.
+- When a deletion leaves nothing in the folder shown, the window goes up to the next one.
+- `fleam trash` moves files to the trash and puts them back.
+- `fleam files` filters by age and file extension, and `fleam clean --only` deletes part of a plan.
+- With `--json`, a command that fails says why as JSON.
+- When a file can't be deleted because it is open, fleam names the program that has it open.
+- The buttons for back and forward on a mouse work, and the keyboard reaches everything on the map.
+- The window remembers its size and view.
+- Help explains the map, deleting and searching.
+
+### Faster
+
+- The window uses no processor time while nothing happens.
+- Groups of files that look alike are compared at the same time.
+
+### Fixed
+
+- After a deletion, the list keeps its place, and Escape and Undo work.
+- What the Recycle Bin has no room for counts as deleted.
+
+### Note
+
+- Choose your theme and text size once more, because they are now in the settings.
+
+## 0.2.0 (2026-12-25)
+
+### New
+
+- `M` puts the map below the list, across the whole window. The list then shows what each thing is, its size and its date.
+- A deletion runs in the background, and you can stop it.
+- fleam finds the caches of browsers and of apps made with one, the models of LM Studio, and the caches of Blood and Dart. App caches and models go only when you pick them.
+- Icons choose the view and the colors of the map. A row lights up its place on the map once the pointer has rested on it for a moment.
+- Help (`?`) shows the version.
+
+### Faster
+
+- On Windows, scanning a drive again takes about half as long. For a C: drive with 2.1 million files and folders that was 0.24 s, and 0.46 s with 0.1.1.
+- As administrator, a first scan of that drive took 1.6 s, and 1.8 s with 0.1.1.
+- A deletion works on several folders at a time.
+
+### Safer
+
+- `fleam clean` leaves the Python caches of installed programs and containers alone.
+- `--kind shared-packages` keeps Poetry environments that have a git checkout in them.
+- A deleted git checkout in the Recycle Bin no longer stops fleam from emptying it.
+
+### Note
+
+- After the update, the first question about a folder scans it again.
+
+## 0.1.1 (2026-12-24)
+
+### New
+
+- The Blood theme prints much more in red: its name, the open list, the space you can free, and the dots and lines of games, containers and apps.
+
+## 0.1.0 (2026-12-24)
+
+### New
+
+- The first release.
+"#

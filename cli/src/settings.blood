@@ -19,6 +19,8 @@ pub struct Settings {
     idle_days: u64 = 14u64
     /// When the Delete key opens the review first: only for what is hard to get back, or always.
     review: str = "risky"
+    /// Whether the window looks for new versions, and whether it installs one without being told.
+    updates: str = "ask"
     /// Folders that neither program deletes, moves or empties, with all that is in them.
     keep: Vec<str> = []
 }
@@ -38,7 +40,7 @@ pub enum Form {
 
 pub struct Setting { name: str, title: str, help: str, form: Form }
 
-pub const SETTINGS: [Setting; 9] = [
+pub const SETTINGS: [Setting; 10] = [
     Setting { name: "theme", title: "Theme", help: "Colors of the window", form: .Word { of: "system light dark blood", path: false } },
     Setting { name: "text_size", title: "Text size", help: "Size of everything in the window", form: .Number { stops: "80 90 100 110 125 140 160", least: 80, most: 160, unit: "%" } },
     Setting { name: "motion", title: "Motion", help: "Reduced shows changes without animation", form: .Word { of: "full reduced", path: false } },
@@ -47,6 +49,7 @@ pub const SETTINGS: [Setting; 9] = [
     Setting { name: "review", title: "Review before Delete", help: "Delete opens the review for risky items only, or always", form: .Word { of: "risky always", path: false } },
     Setting { name: "emptied", title: "Emptied folder", help: "Go up when a deletion leaves nothing in the folder shown", form: .Word { of: "up stay", path: false } },
     Setting { name: "idle_days", title: "Recent projects", help: "Build files stay for this long after a project changed", form: .Number { stops: "0 3 7 14 30 60 90 180", least: 0, most: 3650, unit: " days" } },
+    Setting { name: "updates", title: "Updates", help: "Ask before installing a new version, install it right away, or never look for one", form: .Word { of: "ask install off", path: false } },
     Setting { name: "keep", title: "Protected folders", help: "fleam never deletes or moves these folders or anything in them", form: .Folders },
 ]
 
@@ -71,6 +74,7 @@ pub fn Settings.words(s: Settings, name: str) -> Vec<str> {
         "review" => [s.review.clone()],
         "emptied" => [s.emptied.clone()],
         "idle_days" => ["${s.idle_days}"],
+        "updates" => [s.updates.clone()],
         _ => s.keep.clone(),
     }
 }
@@ -98,6 +102,7 @@ pub fn Settings.put(mut s: Settings, what: Setting, words: Vec<str>) fails { Unf
         "review" => s.review = words[0].clone(),
         "emptied" => s.emptied = words[0].clone(),
         "idle_days" => s.idle_days = count_of(words[0]) ?? s.idle_days,
+        "updates" => s.updates = words[0].clone(),
         _ => s.keep = words.clone(),
     }
 }

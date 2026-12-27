@@ -167,7 +167,8 @@ fn run(mut s: State, args: Args, mut ledger: Ledger, desk: Desk) needs { std.tas
             { mut s, move msg, mut cmds =>
                 if !(msg is .Tick) { fresh = true }
                 if s.still { cmds.focus(ui.Id.none()); return }
-                if msg is .Quit { cmds.quit() }
+                if msg is .Restart { s.renewal.again = true }
+                if msg is .Quit | .Restart { cmds.quit() }
                 if !guard.stops(s, msg, std.sys.Clock.wall().ns.to_u64()) { s.answer(if got is .Some(a) { .Some(a.tree()) } else if rough.tree is .Some(a) { .Some(a.tree()) } else { .None }, msg, mut cmds) }
             },
         )
@@ -230,6 +231,8 @@ priv fn State.start(mut s: State, want: Want, mut got: Option<fleam.Answer>, mut
             if runs { desk.meter.stop.store(true, .Relaxed) }
         },
         .Measure => { s.measuring += 1u64; desk.send(.Measure { path: s.address(s.path), all: true }) },
+        .Renew { max_age } => desk.send(.Renew { max_age }),
+        .Install => if s.renewal.next is .Some(r) { desk.send(.Install { release: r.clone() }) },
         .Weigh => if !s.weighing { s.weighing = true; desk.send(.Weigh { known: s.vdisks.clone() }) },
         .Copy { text } => { let _ = ui.engine.host_clipboard_write(window, text); () },
         .Visit { path } => desk.send(.Visit { path: path.clone(), far: s.far.clone(), home: s.own_home.clone() }),

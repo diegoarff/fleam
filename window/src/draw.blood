@@ -90,7 +90,7 @@ pub fn draw(s: State, got: Option<fleam.Answer>, rough: Option<fleam.Answer>, at
         // Without a place its page has the same list.
         if s.menu && !lost { places(s, c, if got is .Some(a) { .Some(a.tree()) } else { .None }, volume.avail, vp, mut v) }
         v.key(ui.KeyIn.Char { ch: ',' }, ui.Mods { cmd: true }, Msg.Dialog { dialog: .Settings })
-        if s.dialog is .Some(.Settings) { settings(s, c, vp, mut v) } else if s.dialog is .Some(on) && got is .Some(a) { dialog(s, c, a.tree(), volume, on, vp, mut v) }
+        if s.dialog is .Some(.Settings) { settings(s, c, vp, mut v) } else if s.dialog is .Some(.Versions) { versions(s, c, vp, mut v) } else if s.dialog is .Some(on) && got is .Some(a) { dialog(s, c, a.tree(), volume, on, vp, mut v) }
     }
 }
 
@@ -271,7 +271,7 @@ priv fn header(s: State, c: Look, t: fleam.Tree, now: u64, w: f32, narrow: bool,
     let crumb = ui.Style { hover_bg: .Some(c.raised), radius: c.corner(6.0), pad: ui.Insets.xy(7.0, 0.0) }
     // Nothing can be searched before it is found.
     let rough = s.no == 0u64
-    let find_w: f32 = if rough { 0.0 } else if narrow { if s.search.on { w - 134.0 } else { 0.0 } } else { std.num.min(w * 0.22, 250.0) }
+    let find_w: f32 = if rough { 0.0 } else if narrow { if s.search.on { w - 134.0 - if s.version_news() == "" { 0.0 } else { 32.0 } } else { 0.0 } } else { std.num.min(w * 0.22, 250.0) }
     // The path needs the room more.
     let fresh = if w < 900.0 || rough {
         ""
@@ -281,7 +281,9 @@ priv fn header(s: State, c: Look, t: fleam.Tree, now: u64, w: f32, narrow: bool,
         if now < t.scanned() + 60u64 * fleam.NS { "scanned just now" } else { "scanned ${fleam.age((now - t.scanned()) / fleam.NS)} ago" }
     }
     let brand: f32 = if narrow { 30.0 } else { 146.0 }
-    let room = w - find_w - brand - wide(fresh, c.small) - if narrow { 146.0 } else { 206.0 }
+    let news = if rough { "" } else { s.version_news() }
+    let news_w: f32 = if news == "" { 0.0 } else if narrow { 32.0 } else { wide(news, c.small) + 26.0 }
+    let room = w - find_w - brand - wide(fresh, c.small) - news_w - if narrow { 146.0 } else { 206.0 }
     v.row("header", ui.Box { w: px(w), h: px(HEADER), align: .Center, justify: .SpaceBetween }) { mut v =>
         v.row("path", ui.Box { w: .Hug, align: .Center, gap: 1.0 }) { mut v =>
             // A narrow window has room for one of them.
@@ -375,6 +377,10 @@ priv fn header(s: State, c: Look, t: fleam.Tree, now: u64, w: f32, narrow: bool,
         }
         v.row("tools", ui.Box { w: .Hug, align: .Center, gap: 2.0 }) { mut v =>
             if fresh != "" { v.text("fresh", fresh, v.style(ui.Style { font: c.small, color: .Some(c.faint), pad: ui.Insets.xy(6.0, 0.0) })) }
+            if news != "" {
+                let look_at = Msg.Dialog { dialog: .Versions }
+                if narrow { icon_button(mut v, c, "news", .Get, news, "", false, look_at) } else { small_button(mut v, c, "news", news, c.ink, look_at); v.spacer("beside", px(4.0), px(1.0)) }
+            }
             // The wheel turns where the button was.
             if !(s.busy is .No) {
                 v.row("wait", ui.Box { w: px(30.0), h: px(30.0), align: .Center, justify: .Center }) { mut v => ui.kit.spinner(mut v, "spin", 14.0, c.dim) }
@@ -1033,7 +1039,7 @@ priv fn dialog(s: State, c: Look, t: fleam.Tree, volume: fleam.Volume, on: Dialo
     let inner = w - 44.0
     over(c, w, vp, mut v) { mut v =>
         match on {
-            .Settings => {},
+            .Settings | .Versions => {},
             .Keys => help(s, c, inner, vp.h - 2.0 * (TRAY + GAP) - 44.0, mut v),
             .Empty => {
                 let sum = s.known.shared.freed(t, dirs_of(s.load.trash))
@@ -1195,7 +1201,10 @@ priv fn help(s: State, c: Look, w: f32, room: f32, mut v: ui.View<Msg>) {
     }
     if last > 0u64 { v.on_input(|move ev| if ev.kind is .Wheel { dy, .. } { .Send(leaf(s, from, last, if dy > 0.0 { 1i64 } else { -1i64 })) } else { .Pass }) }
     v.row("end", ui.Box { w: px(w), align: .Center, justify: .SpaceBetween }) { mut v =>
-        v.text("version", "fleam ${fleam.VERSION}", v.style(ink(c.small, c.faint)))
+        v.row("version", ui.Box { w: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+            v.text("number", "fleam ${fleam.VERSION}", v.style(ink(c.small, c.faint)))
+            small_button(mut v, c, "news", "What's new", c.dim, Msg.Dialog { dialog: .Versions })
+        }
         push(mut v, c, "ok", "Close", .Quiet, .None, "Esc", .Hug, Msg.Shut)
     }
 }

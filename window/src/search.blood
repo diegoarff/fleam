@@ -38,6 +38,7 @@ fn State.deeds(s: State) -> Vec<Deed> {
     for k in COLORS { out.push(Deed { sign: k.deed().1, name: k.deed().0, cap: if s.settings.theme == k.name() { "now" } else { "" }, does: .Set { name: "theme", words: .Some([k.name().clone()]) } }) }
     for z in ZOOMS { out.push(Deed { sign: z.0, name: z.1.clone(), cap: z.2.clone(), does: .Zoom { by: z.3 } }) }
     out.push(Deed { sign: .Sliders, name: "Settings", cap: "Ctrl ,", does: .Dialog { dialog: .Settings } })
+    out.push(Deed { sign: .Get, name: if s.renewal.next is .Some(r) { "Update to ${r.version}" } else { "What's new" }, cap: "", does: .Dialog { dialog: .Versions } })
     out.push(Deed { sign: .Help, name: "Keyboard shortcuts", cap: "?", does: .Dialog { dialog: .Keys } })
     out
 }

@@ -7,10 +7,19 @@ fn reveal(path: str) -> bool needs { std.sys.Process, std.os.Libc, fleam.DiskSys
     handed(std.path.parent(path) ?? "/")
 }
 
-/// Opens the file at `path` with the program that the desktop has for it, and answers whether there is one.
+/// Opens the file or the address `path` with the program that the desktop has for it, and answers whether there is one.
 fn open_file(path: str) -> bool needs { std.sys.Process, std.os.Libc, fleam.DiskSys } {
-    if std.os.target() is .Windows { return fleam.shell_open(path.replace("/", "\\"), "") }
+    if std.os.target() is .Windows { return fleam.shell_open(if path.starts_with("https://") { path.clone() } else { path.replace("/", "\\") }, "") }
     handed(path)
+}
+
+/// Starts the window at `own` on the place `path`. It goes on when this one ends.
+fn start(own: str, path: str) needs { std.sys.Process, std.os.Libc, fleam.DiskSys } {
+    if std.os.target() is .Windows { let _ = fleam.shell_open(own, "\"$path\""); return }
+    let cmd = std.sys.command(own)
+    std.sys.arg(mut cmd, path)
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true, detached: true }
+    try { if std.sys.IoChild.detach(move std.sys.spawn_io(cmd, options)?) is .Err(e) { let std.sys.IoDetachError { child, .. } = move e; child.abort() } } catch { std.sys.IoError { .. } => {} }
 }
 
 /// Starts what removes `app`, which asks first, and answers whether it is there. It is when the person at the computer does not let Windows start it.
