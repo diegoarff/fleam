@@ -1,7 +1,7 @@
 /// `fleam-window`: the map of a disk and what can be deleted from it, in one window.
 Package {
     name: "fleamwindow"
-    version: "0.3.0"
+    version: "0.3.1"
     src: "src"
     entry: "fleamwindow.main"
     ffi: Ffi { symbols: ["fleam_font", "fleam_photo", "blood_ui_post_event", "FindResourceW", "LoadResource", "LockResource", "SizeofResource", "RtlMoveMemory"], common: Link { c_sources: ["font/font.c", "photo/photo.c"], c_flags: ["-std=c23"] } }
