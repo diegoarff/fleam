@@ -148,6 +148,7 @@ $ fleam settings theme --reset         # back to the default
 | `previews` | `on` | `off` shows no pictures from photos, videos and PDFs |
 | `start` | `home`, on Windows `disk` | what the window opens: `home`, `disk`, `last` for the folder it showed last, or the path of a folder |
 | `review` | `risky` | when the Delete key opens the review: for `risky` items, or `always` |
+| `emptied` | `up` | when a deletion leaves nothing in the folder shown, the window goes `up` to where there is something, or `stay` |
 | `idle_days` | `14` | how many days a project must be unchanged before its build files are safe to delete |
 | `keep` | none | protected folders |
 
