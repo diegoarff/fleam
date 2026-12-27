@@ -74,7 +74,7 @@ fn State.spots(s: State, w: f32) -> Spots {
 fn State.weight(s: State, t: fleam.Tree, item: Item) -> u64 {
     match item {
         .Kind { rule } => if s.kind(rule) is .Some(i) { s.load.kinds[i].frees } else { 0u64 },
-        .More { list } => s.sum(t, list).disk,
+        .More { list } => s.sum(list).disk,
         .At { what } => if s.stage is .Choose && s.tab is .Growth && !s.search.on && hit_of(what) is .Some(h) { s.rows.more.get(key_of(h)) ?? 0u64 } else { size_of(t, what) },
         .Left { at } => s.left[at].frees,
         _ => 0u64,
@@ -257,7 +257,7 @@ priv fn State.page_sum(s: State, t: fleam.Tree) -> Option<(str, u64)> {
         .Files if s.page is .Some(_) || s.rows.twins => if s.rows.twins { ("Newer copies", .Spare) } else { ("Large files unchanged for 1 year", .Old) },
         _ => return .None,
     }
-    .Some((label, s.sum(t, list).disk))
+    .Some((label, s.sum(list).disk))
 }
 
 /// One line of a list beside the list: a name, what that is, a bar and an amount. `does` is what a click does, and `shine` what stands out on the map meanwhile.

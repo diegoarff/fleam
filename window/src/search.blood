@@ -98,6 +98,24 @@ fn form_of(ext: str) -> str {
     ""
 }
 
+/// Whether the type in a file's `name` is one of `types`, the middle column of [[FORMS]].
+fn is_one_of(name: [u8], types: [u8]) -> bool {
+    let (from, to) = fleam.ext_in(name)
+    let (at, i): (u64, u64) = (1u64, 1u64)
+    while from < to && i < types.len {
+        if types[i] == ' ' {
+            if i - at == to - from {
+                let k: u64 = 0u64
+                while at + k < i && types[at + k] == std.text.ascii_lower(name[from + k]) { k += 1u64 }
+                if at + k == i { return true }
+            }
+            at = i + 1u64
+        }
+        i += 1u64
+    }
+    false
+}
+
 /// Which of `words` are in `name`, one bit for each.
 priv fn words_in(name: [u8], words: Vec<std.bytes.Bytes>) -> u32 {
     let out: u32 = 0u32
@@ -109,8 +127,9 @@ priv fn words_in(name: [u8], words: Vec<std.bytes.Bytes>) -> u32 {
 @inline
 priv fn has_text(name: [u8], text: [u8]) -> bool {
     if name.len < text.len { return false }
+    let (small, large) = (text[0u64], if text[0u64] >= 'a' && text[0u64] <= 'z' { text[0u64] - 32u8 } else { text[0u64] })
     for i in 0..name.len - text.len + 1u64 {
-        if std.text.ascii_lower(name[i]) != text[0u64] { continue }
+        if name[i] != small && name[i] != large { continue }
         let k: u64 = 1u64
         while k < text.len && std.text.ascii_lower(name[i + k]) == text[k] { k += 1u64 }
         if k == text.len { return true }
@@ -119,7 +138,7 @@ priv fn has_text(name: [u8], text: [u8]) -> bool {
 }
 
 /// What a search asks for: words, so many bytes or more or fewer, and a change so many days ago or longer, or less long.
-/// `forms` has the bit of each word that says what a file is, and what that is; `odd` is what looks like a size or an age, and is neither.
+/// `forms` has the bit of each word that says what a file is, and the types of such files; `odd` is what looks like a size or an age, and is neither.
 priv struct Wish { words: Vec<std.bytes.Bytes>, forms: Vec<(u32, str)> = [], odd: Option<str> = .None, least: u64, under: u64, older: u64, newer: u64 }
 
 /// Reads a search. Spaces and slashes part its words. `>1gb`, `<200mb`, `>1y` and `<7d` are no words, and neither is the start of one of them.
@@ -132,7 +151,7 @@ priv fn Wish.of(text: str) -> Wish {
         let b = word.view_of()
         if b.len == 0u64 || w.words.len() == 32u64 { continue }
         if b[0u64] != '<' && b[0u64] != '>' {
-            for f in FORMS { if f.2.contains(" ${std.text.from_utf8_lossy(b)} ") { w.forms.push((1u32 << w.words.len().to_u32(), f.0.clone())) } }
+            for f in FORMS { if f.2.contains(" ${std.text.from_utf8_lossy(b)} ") { w.forms.push((1u32 << w.words.len().to_u32(), f.1.clone())) } }
             w.words.push(word)
             continue
         }
@@ -175,10 +194,7 @@ priv fn Wish.fits(w: Wish, t: fleam.Tree, bytes: u64, changed: u32) -> bool {
 /// The words that are in the name of the file `f`, or say what it is.
 priv fn Wish.met(w: Wish, t: fleam.Tree, f: u64) -> u32 {
     let out = words_in(t.file_name(f), w.words)
-    if w.forms.len() > 0u64 {
-        let form = form_of(fleam.ext_of(t.file_name(f)))
-        for x in w.forms { if x.1 == form { out |= x.0 } }
-    }
+    for x in w.forms { if is_one_of(t.file_name(f), x.1) { out |= x.0 } }
     out
 }
 
@@ -232,10 +248,9 @@ priv fn search(t: fleam.Tree, text: str) -> Vec<fleam.Hit> {
             }
             let (from, to) = t.files_in(d)
             for f in from..to {
+                if bound && !wish.fits(t, t.file_disk(f), t.file_mtime(f)) { continue }
                 let own = wish.met(t, f)
-                if (own != 0u32 || every == 0u32) && (own | met[d.to_u64()]) == every && wish.fits(t, t.file_disk(f), t.file_mtime(f)) {
-                    out.push(fleam.Hit.File { file: f })
-                }
+                if (own != 0u32 || every == 0u32) && (own | met[d.to_u64()]) == every { out.push(fleam.Hit.File { file: f }) }
             }
         }
     }

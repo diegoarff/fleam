@@ -273,7 +273,7 @@ priv fn header(s: State, c: Look, t: fleam.Tree, now: u64, w: f32, narrow: bool,
     } else if !(s.busy is .No) {
         s.busy.says()
     } else {
-        "scanned ${fleam.age(now.saturating_sub(t.scanned()) / fleam.NS)} ago"
+        if now < t.scanned() + 60u64 * fleam.NS { "scanned just now" } else { "scanned ${fleam.age((now - t.scanned()) / fleam.NS)} ago" }
     }
     let brand: f32 = if narrow { 30.0 } else { 146.0 }
     let room = w - find_w - brand - wide(fresh, c.small) - if narrow { 146.0 } else { 206.0 }

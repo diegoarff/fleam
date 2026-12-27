@@ -120,7 +120,9 @@ fn run(mut s: State, args: Args, mut ledger: Ledger, desk: Desk) needs { std.tas
             if want is .Set { name, words } { ledger.change(mut s, name, words) } else { s.start(want, mut got, mut rough, desk, r.window_handle(ui.app.MAIN)) }
             r.invalidate_all()
         }
+        desk.bell.rang.store(false, .Release)
         while next(desk.news, s.still && (!(s.busy is .No) || s.trees.asked.len() + s.measuring > 0u64)) is .Some(item) {
+            let (gauged, was) = (item is .Measured { .. } && !s.lists_disks(), (s.free, s.away, s.ntfs))
             got = hear(mut s, move got, if rough.tree is .Some(r) { .Some(r.tree()) } else { .None }, move item)
             if got is .Some(a) && s.known.sorted is .Some(_) && known != s.visit {
                 if known == 0u64 { begin(mut s, args, a.tree()) }
@@ -128,12 +130,13 @@ fn run(mut s: State, args: Args, mut ledger: Ledger, desk: Desk) needs { std.tas
                 // A saved tree is shown at once, and then brought up to date.
                 if !s.still && std.sys.Clock.wall().ns.to_u64() > a.tree().scanned() + 60u64 * fleam.NS { s.want.push(.Look { max_age: 0u64 }) }
             }
-            r.invalidate_all()
+            // Mostly the disk is as full as before.
+            if !gauged || was != (s.free, s.away, s.ntfs) { r.invalidate_all() }
         }
         if s.want.len() > 0u64 { continue }
         if rough.follow(mut s, desk.meter, got is .Some(_) || s.lost != "") { r.invalidate_all() }
         if got is .Some(a) { s.sift(a.tree()) } else if rough.tree is .Some(a) { s.sift(a.tree()) }
-        while next(desk.prints, s.still && scene.album.waiting > 0u64) is .Some(p) {
+        while next(desk.prints, s.still && scene.album.making > 0u64) is .Some(p) {
             let _ = r.with_window(ui.app.MAIN) { mut w => scene.album.keep(p, mut w) }
             fresh = true
             r.invalidate_all()
@@ -147,25 +150,26 @@ fn run(mut s: State, args: Args, mut ledger: Ledger, desk: Desk) needs { std.tas
         gauge.read(mut s, desk, now)
         let ripe = guard.ripe(s, now)
         if std.mem.replace(mut gauge.at.ripe, ripe) != ripe { r.invalidate_all() }
-        let waits = scene.album.waiting > 0u64
         let more = r.next(
             mut s,
             { s, mut sh =>
                 let theme: ui.tokens.Theme = if s.colors is .Light { .Light } else { .Dark }
                 sh.window_with(ui.app.MAIN, "${shown(if s.folder == s.path { root_name(s) } else { std.path.file_name(s.folder) ?? s.folder })} - fleam", ui.app.WindowSpec { theme, motion: if s.settings.motion == "full" { .Full } else { .Reduced }, ..ui.app.WindowSpec.standard(wide, high) })
-                clocks(s, waits || ripe < 1.0, mut sh)
+                clocks(s, ripe < 1.0, mut sh)
             },
             { _w, s, mut v => draw(s, got, rough.tree, gauge.at, mut scene, mut v) },
             { mut s, move msg, mut cmds =>
-                fresh = true
+                if !(msg is .Tick) { fresh = true }
                 if s.still { cmds.focus(ui.Id.none()); return }
                 if msg is .Quit { cmds.quit() }
                 if !guard.stops(s, msg, std.sys.Clock.wall().ns.to_u64()) { s.answer(if got is .Some(a) { .Some(a.tree()) } else if rough.tree is .Some(a) { .Some(a.tree()) } else { .None }, msg, mut cmds) }
             },
         )
         if !more { break }
+        // For a picture the loop waits for the workers itself.
+        if !s.still { desk.bell.window.store(r.window_handle(ui.app.MAIN), .Release) }
 
-        for shot in std.mem.replace(mut scene.album.asks, []) { let _ = desk.shots.send(shot.clone()) }
+        for shot in scene.album.orders() { let _ = desk.shots.send(shot.clone()) }
         // Pixels in a point: of the display, or of the picture that is drawn without one.
         let (fine, new): (f32, bool) = (1.0, false)
         let _ = r.with_window(ui.app.MAIN) { mut w =>
@@ -303,26 +307,23 @@ priv fn State.choose_here(mut s: State) needs { ui.desktop.Host } {
     if try { ui.desktop.open_files(opts)? } catch { _ => .None } is .Some(all) && all.len() > 0u64 { s.want.push(.Visit { path: all[0].clone() }) }
 }
 
-/// Sets when the window next wakes by itself; `soon` is for pictures that are on their way, and for the button that fills.
+/// Sets when the window next wakes by itself; `soon` is for the button that fills.
 priv fn clocks(s: State, soon: bool, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
-    if soon { sh.every("soon", std.time.millis(16), Msg.Tick) }
-    if s.awaits_news() { sh.every("news", std.time.millis(16), Msg.Tick) }
+    // A picture without a display is done after so many frames.
+    if soon || s.still { sh.every("soon", std.time.millis(16), Msg.Tick) }
+    // The numbers of a scan and of a deletion count up. Everything else that the workers have to say wakes the window.
+    if !(s.busy is .No) || s.work.open { sh.every("count", std.time.millis(50), Msg.Tick) }
     // A pointer on its way down the list lights up nothing.
     if s.next is .Some(_) { sh.every("rest${s.turn}", std.time.millis(250), Msg.Rested) }
     if s.word.text != "" { sh.every("word${s.word.no}", std.time.seconds(5), Msg.Hush { no: s.word.no }) }
     if s.awaits is .Some(_) { sh.every("app", std.time.seconds(15), Msg.Again) }
     // A drive can come and go while its name is in sight.
     if s.lists_disks() { sh.every("disks", std.time.seconds(1), Msg.Tick) }
-    sh.every("clock", std.time.seconds(10), Msg.Tick)
+    sh.every("clock", std.time.seconds(60), Msg.Tick)
 }
 
 /// Whether the window lists the disks to go to.
 priv fn State.lists_disks(s: State) -> bool { s.menu || (s.no == 0u64 && s.lost != "") }
-
-/// Whether a worker is about to say something.
-priv fn State.awaits_news(s: State) -> bool {
-    !(s.busy is .No) || s.work.open || s.load.asked || s.asking || s.choosing || s.trees.asked.len() + s.measuring + s.proof.left > 0u64 || s.alike != s.no
-}
 
 /// Whether a menu or a question lies over the window.
 priv fn State.covered(s: State) -> bool { s.menu || s.dialog is .Some(_) || s.context is .Some(_) }
