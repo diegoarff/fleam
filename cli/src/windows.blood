@@ -30,8 +30,8 @@ const IS_DIRECTORY: u32 = 0x10u32
 const IS_REPARSE: u32 = 0x400u32
 /// Set in the tag of a junction, symlink or mount point; clear for a cloud or compressed file.
 const NAMES_ANOTHER: u32 = 0x2000_0000u32
-/// `FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`: the contents are in the cloud.
-const IS_ELSEWHERE: u32 = 0x40_1000u32
+/// `FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`: the contents are in the cloud.
+const IS_ELSEWHERE: u32 = 0x44_1000u32
 /// A file smaller than this usually lives in the file table and occupies no clusters.
 const IN_TABLE: u64 = 1024u64
 /// The part of an NTFS file id that is its place in the file table. The rest counts its reuse.

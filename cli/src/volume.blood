@@ -86,6 +86,14 @@ pub shareable extern service DiskSys {
     fn query_info(h: u64, @ptr mut status: [u8], @ptr mut info: [u8], len: u32, class: u32) -> u32 = "NtQueryInformationFile";
     @target(os: "windows")
     fn nt_close(h: u64) -> u32 = "NtClose";
+    @target(os: "windows")
+    fn ask_holders(mut session: u32, flags: u32, @ptr mut key: [u8]) -> u32 = "RmStartSession";
+    @target(os: "windows")
+    fn add_files(session: u32, count: u32, @ptr files: [u8], apps: u32, app_list: u64, services: u32, service_list: u64) -> u32 = "RmRegisterResources";
+    @target(os: "windows")
+    fn holders(session: u32, mut needed: u32, mut count: u32, @ptr mut out: [u8], mut reasons: u32) -> u32 = "RmGetList";
+    @target(os: "windows")
+    fn end_holders(session: u32) -> u32 = "RmEndSession";
 }
 
 /// Bytes, as `df` counts them.

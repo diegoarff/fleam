@@ -353,7 +353,7 @@ priv fn z(s: str) -> Vec<u16> {
     out
 }
 
-priv fn until_nul(units: [u8]) -> str {
+fn until_nul(units: [u8]) -> str {
     let end: u64 = 0u64
     while end + 2u64 <= units.len && std.bytes.load_u16_le(units, end) != 0u16 { end += 2u64 }
     let out = std.bytes.Bytes.new()

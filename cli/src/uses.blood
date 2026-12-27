@@ -247,6 +247,49 @@ fn Starter.names(s: Starter, path: [u8], home: [u8]) -> bool {
     false
 }
 
+/// The length of `RM_PROCESS_INFO`, and where in it the name of the program is.
+priv const HOLDER: u64 = 668u64
+priv const HOLDER_NAME: u64 = 12u64
+/// As many files as fleam asks about, and as many programs as it hears of.
+priv const ASKED: u64 = 1000u64
+priv const HEARD: u64 = 16u64
+
+/// Windows: what has one of the files of `h` open, as in "in use by Paint". `None` when nothing has, or only a small file is open, for the tree
+/// does not name those.
+fn held_by(t: Tree, h: Hit) -> Option<str> needs { DiskSys } {
+    if !(std.os.target() is .Windows) { return .None }
+    let (from, to) = match h { .Dir { dir } => t.files_under(dir), .File { file } => (file, file + 1u64) }
+    // One text with every path, and where each starts.
+    let (text, starts): (std.bytes.Bytes, Vec<u64>) = (std.bytes.Bytes.new(), [])
+    let name: Vec<u16> = []
+    for f in from..std.num.min(to, from + ASKED) {
+        starts.push(text.len())
+        wide(file_path(t, f).view_of(), mut name)
+        for u in name { text.push_u16_le(u) }
+    }
+    if starts.len() == 0u64 { return .None }
+    // Each starts with a backslash.
+    let base = DiskSys.address(text.view_of(), 0x5Ci32, text.len())
+    let list = std.bytes.Bytes.new()
+    for at in starts { list.push_u64_le(base + at) }
+    let key = std.bytes.Bytes.zeroed(66u64)
+    let into_key = key.slice_mut(0u64, 66u64)
+    let session: u32 = 0u32
+    if DiskSys.ask_holders(mut session, 0u32, mut into_key) != 0u32 { return .None }
+    defer { let _ = DiskSys.end_holders(session) }
+    if DiskSys.add_files(session, starts.len().to_u32(), list.view_of(), 0u32, 0u64, 0u32, 0u64) != 0u32 { return .None }
+    let out = std.bytes.Bytes.zeroed(HOLDER * HEARD)
+    let into = out.slice_mut(0u64, HOLDER * HEARD)
+    let (needed, count, reasons): (u32, u32, u32) = (0u32, HEARD.to_u32(), 0u32)
+    if DiskSys.holders(session, mut needed, mut count, mut into, mut reasons) != 0u32 { return .None }
+    let names: Vec<str> = []
+    for i in 0..count.to_u64() {
+        let who = until_nul(out.view_range(i * HOLDER + HOLDER_NAME, (i + 1u64) * HOLDER))
+        if who != "" && !names.contains(who) { names.push(who) }
+    }
+    if names.len() == 0u64 { .None } else { .Some("in use by ${std.text.join(names, ", ")}") }
+}
+
 /// The program among `used` that uses `j`. One that works in the project uses what was built or installed there.
 fn user_of(t: Tree, j: Junk, used: Vec<Use>) -> Option<str> {
     let path = t.path(j.dir)

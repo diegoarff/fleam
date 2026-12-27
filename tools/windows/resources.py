@@ -1,6 +1,6 @@
-"""Writes the icon of the Windows programs as a resource file: python3 icon.py OUT.res
+"""Writes the icon and the manifest of the Windows programs as a resource file: python3 resources.py OUT.res
 
-The same shape as `logo` in window/src/look.blood: a rounded square with a bite out of its corner."""
+The icon has the same shape as `logo` in window/src/look.blood: a rounded square with a bite out of its corner."""
 import struct, sys, zlib
 
 RED = (0xD9, 0x2F, 0x36)
@@ -53,7 +53,23 @@ def resource(kind, name, data):
     return head + data + bytes(-len(data) % 4)
 
 
-ICON, GROUP = 3, 14
+# Windows 10 and 11, paths of any length, sharp letters on every display, and the rights of whoever starts it.
+MANIFEST_XML = b"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3"><security><requestedPrivileges>
+    <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+  </requestedPrivileges></security></trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1"><application>
+    <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+  </application></compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3"><windowsSettings>
+    <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+    <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+  </windowsSettings></application>
+</assembly>
+"""
+
+ICON, GROUP, MANIFEST = 3, 14, 24
 out = resource(0, 0, b"")
 group = struct.pack("<HHH", 0, 1, len(SIZES))
 for i, n in enumerate(SIZES, 1):
@@ -61,5 +77,6 @@ for i, n in enumerate(SIZES, 1):
     out += resource(ICON, i, picture)
     group += struct.pack("<BBBBHHIH", n % 256, n % 256, 0, 0, 1, 32, len(picture), i)
 out += resource(GROUP, 1, group)
+out += resource(MANIFEST, 1, MANIFEST_XML)
 with open(sys.argv[1], "wb") as f:
     f.write(out)

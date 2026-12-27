@@ -59,11 +59,12 @@ const GONE: str = "already gone"
 pub struct Moved { was: str, now: str }
 
 /// Moves `picks` to the trash. Each gets a row that says so, or why not, and the folders that lost or got something are added to `touched`.
-fn discard(t: Tree, home: str, keep: Vec<str>, picks: Vec<Hit>, mut rows: Vec<CleanRow>, mut touched: Vec<u32>, sweep: Sweep) -> Vec<Moved>
+/// The answer has what is in the trash now, and the bytes of what Windows deleted instead, after it asked, because the Recycle Bin has no room for it.
+fn discard(t: Tree, home: str, keep: Vec<str>, picks: Vec<Hit>, mut rows: Vec<CleanRow>, mut touched: Vec<u32>, sweep: Sweep) -> (Vec<Moved>, u64)
     needs { std.sys.Fs, std.sys.Clock, std.os.Libc, DiskSys }
 {
     let moved: Vec<Moved> = []
-    if picks.len() == 0u64 { return moved }
+    if picks.len() == 0u64 { return (moved, 0u64) }
     let s = sorted(t, home)
     for h in picks {
         let path = hit_path(t, h)
@@ -81,15 +82,21 @@ fn discard(t: Tree, home: str, keep: Vec<str>, picks: Vec<Hit>, mut rows: Vec<Cl
         } else if h is .Dir { dir } && !is_same(t, dir) { row.stays(Stay { state: .Changed, why: "changed since the scan" }) } else {
             match to_trash(home, path) {
                 .Ok(now) => { moved.push(Moved { was: path.clone(), now }); touched.push(up); let _ = sweep.items.fetch_add(1u64, .Relaxed); () },
-                .Err(why) => row.stays(Stay { state: .Denied, why }),
+                .Err(why) => row.stays(if held_by(t, h) is .Some(by) { Stay { state: .InUse, why: by } } else { Stay { state: .Denied, why } }),
             }
         }
         rows.push(row)
     }
-    if moved.len() == 0u64 { return moved }
-    if std.os.target() is .Windows { find_in_bin(mut moved) }
+    if moved.len() == 0u64 { return (moved, 0u64) }
     for d in bins(t, home) { touched.push(d) }
-    moved
+    if !(std.os.target() is .Windows) { return (moved, 0u64) }
+    find_in_bin(mut moved)
+    let (there, frees): (Vec<Moved>, u64) = ([], 0u64)
+    for m in moved {
+        if m.now != "" { there.push(Moved { was: m.was.clone(), now: m.now.clone() }); continue }
+        for i in 0..rows.len() { if rows[i].path == m.was && rows[i].state == .Moved { rows[i].state = .Deleted; frees += rows[i].frees } }
+    }
+    (there, frees)
 }
 
 /// The name of this user's trash at the top of a disk that the home folder is not on.

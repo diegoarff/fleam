@@ -40,14 +40,14 @@ const COMPACT: str =
 const PRUNE: str =
     "`docker system prune` removes stopped containers (and their changes), dangling images, and build cache; add `-a` for all unused images"
 
-pub const KNOWN: [Known; 89] = [
+pub const KNOWN: [Known; 90] = [
     Known { at: "/pagefile.sys", sort: .System, what: "Windows virtual memory", fix: "managed by Windows; restarting often shrinks it" },
     Known { at: "/swapfile.sys", sort: .System, what: "virtual memory for suspended apps", fix: "managed by Windows" },
     Known {
         at: "/hiberfil.sys",
         sort: .System,
         what: "hibernation file; also used by Fast Startup",
-        fix: "`powercfg /h off` as administrator disables hibernation and Fast Startup",
+        fix: "as administrator, `powercfg /h /type reduced` keeps only Fast Startup, and `powercfg /h off` disables both",
     },
     Known { at: "/Windows", sort: .System, what: "", fix: "" },
     Known {
@@ -67,6 +67,12 @@ pub const KNOWN: [Known; 89] = [
         sort: .System,
         what: "downloaded Windows updates",
         fix: "stop wuauserv and bits as administrator, empty the Download folder, then restart them",
+    },
+    Known {
+        at: "/Windows/ServiceProfiles/NetworkService/AppData/Local/Microsoft/Windows/DeliveryOptimization/Cache",
+        sort: .System,
+        what: "updates that Windows shares with other PCs",
+        fix: STORAGE,
     },
     Known { at: "/Windows/MEMORY.DMP", sort: .System, what: "Windows crash dump", fix: STORAGE },
     Known {

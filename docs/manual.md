@@ -78,7 +78,7 @@ The same field starts actions, such as finding duplicates, emptying the trash or
 
 Nothing is selected when the window opens. Check what should go, or press the button at the bottom right for all caches that tools make again. To keep something in a folder that is selected, clear its box. The rest stays selected, except files under 256 KiB beside it, which have no box of their own. "Review" lists what leaves, how much of it is free at once and how much goes to the trash. Nothing is deleted for good before you confirm that list.
 
-fleam deletes for good only what a tool can rebuild. Everything else goes to the trash, or to the Recycle Bin on Windows, and takes space until you empty it. Ctrl+Z puts the last things back, then the ones before them. An item in the trash has a "Restore" button, and the trash itself has one that empties it.
+fleam deletes for good only what a tool can rebuild. Everything else goes to the trash, or to the Recycle Bin on Windows, and takes space until you empty it. Ctrl+Z puts the last things back, then the ones before them. An item in the trash has a "Restore" button, and the trash itself has one that empties it. When something is too large for the Recycle Bin, Windows asks whether to delete it for good. If you agree, fleam counts it as deleted, and Ctrl+Z cannot bring it back.
 
 A deletion runs in the background. You can browse, select, scan again or look at another folder meanwhile, and what you delete next waits its turn. The line at the bottom says how much of the space came free already, and its bar counts the files.
 
@@ -252,7 +252,7 @@ fleam measures folders whose path is longer than 4,096 bytes but cannot clean in
 
 fleam cannot see the programs of other users, and most containers run as another user. Of those it knows only which folders they were given, and a folder with many projects in it does not count as each of them. fleam cannot see what Docker Desktop has open either, because its containers run in a system of their own.
 
-On Windows there is no list of open files to read without administrator rights, so the plan cannot name what is in use. Windows refuses the rename while a program has something inside open, and the directory stays whole.
+On Windows there is no list of open files to read without administrator rights, so the plan cannot name what is in use. Windows refuses the rename while a program has something inside open, and the directory stays whole. fleam then asks Windows which program that is. It names the program when a file of 256 KiB or more is what is open.
 
 ## Git worktrees
 
