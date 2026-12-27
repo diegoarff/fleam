@@ -246,6 +246,7 @@ priv fn State.start(mut s: State, want: Want, mut got: Option<fleam.Answer>, mut
             s.load.marked = []
             s.load.goal = 0u64
             s.change(a, desk, if picks.len() == 0u64 { .Tossing { count: marks.len() } } else { .Deleting { count: marks.len() } }, .Go { picks, marks, seen: s.load.seen }, frees)
+            let _ = s.resume(a.tree())
         },
         .Empty => if got is .Some(a) {
             let picks = s.load.trash.clone()

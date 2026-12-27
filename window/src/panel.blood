@@ -155,7 +155,7 @@ fn State.titled(s: State) -> Option<(str, Option<Msg>)> {
 
 /// Whether the [[sieve]] stands above the list. A page lists only what the row that led to it promised.
 fn State.is_sieved(s: State) -> bool {
-    (s.page is .None && s.tab is .Files | .Apps) || (s.tab is .Files && s.rows.twins) || (s.tab is .Trash && s.rows.lines.len() > 0u64)
+    (s.page is .None && s.tab is .Files | .Apps) || (s.tab is .Files && s.rows.twins) || (s.tab is .Trash && s.known.thrown_count > 0u64)
 }
 
 fn nothing(c: Look, why: str, w: f32, mut v: ui.View<Msg>) {
@@ -539,7 +539,7 @@ fn State.why_empty(s: State, t: fleam.Tree) -> str {
         } else {
             "No Steam games here. Use your system's software manager for other apps."
         },
-        .Trash => "Nothing from here in ${bin_name()}.",
+        .Trash => if s.known.thrown_count > 0u64 { "Only files under 256 KB." } else { "${bin_name()} is empty." },
         .Worktrees => "No git worktrees here.",
         _ => if s.known.sorted is .None { "Analyzing…" } else { bare },
     }

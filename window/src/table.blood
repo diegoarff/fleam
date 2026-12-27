@@ -104,7 +104,7 @@ fn listing(s: State, c: Look, t: fleam.Tree, now: u64, w: f32, h: f32, mut m: Sc
                     w - BAR,
                     mut v,
                 ),
-                .Type { at } => type_line(s, c, i, at, k, mut v),
+                .Type { at } => type_line(s, c, t, i, at, k, mut v),
                 .At { what } => if table {
                     line(s, c, t, i, what, k, step, mut v)
                 } else {
@@ -334,14 +334,14 @@ priv fn State.ground(s: State, c: Look, ix: u64, radius: f32) -> ui.Style {
 }
 
 /// What a row does with the pointer, besides a click. `box` is how far its box to tick reaches.
-priv fn hears(s: State, ix: u64, move shine: Shine, box: f32, mut v: ui.View<Msg>) {
+priv fn hears(s: State, t: fleam.Tree, ix: u64, move shine: Shine, box: f32, mut v: ui.View<Msg>) {
     if s.still { return }
     let item = s.rows.lines[ix].item
     // The small things of a folder have no name, and only the folder can be asked about.
     let about: Option<fleam.Hit> = if item is .At { what } {
         if hit_of(what) is .Some(h) { .Some(h) } else if what is .Rest { dir, .. } { .Some(fleam.Hit.Dir { dir }) } else { .None }
     } else {
-        .None
+        s.hit_in(t, item)
     }
     let own = hit_at(item) is .Some(_) && s.stage is .Choose
     v.on_input(|move ev| match ev.kind {
@@ -478,7 +478,7 @@ priv fn row(s: State, c: Look, t: fleam.Tree, ix: u64, r: Row, most: u64, w: f32
             }
         }
     }
-    hears(s, ix, r.shine.clone(), if r.tick is .Some(_) { left } else { 0.0 }, mut v)
+    hears(s, t, ix, r.shine.clone(), if r.tick is .Some(_) { left } else { 0.0 }, mut v)
 }
 
 /// The name of a part of the list, and what is in it together, `after` points from the right edge; with `all`, a button for all of it.
@@ -592,10 +592,10 @@ priv fn line(s: State, c: Look, t: fleam.Tree, ix: u64, what: What, k: Columns, 
         }
         if c.print && !rest { v.spacer("gap", px(if tree { 2.0 } else { 4.0 }), px(1.0)); swatch(mut v, c, s.paint(c, t, what)) }
     }
-    hears(s, ix, if hit is .Some(hit) { Shine.Only { hit } } else { Shine.Everything }, k.tick + 4.0, mut v)
+    hears(s, t, ix, if hit is .Some(hit) { Shine.Only { hit } } else { Shine.Everything }, k.tick + 4.0, mut v)
 }
 
-priv fn type_line(s: State, c: Look, ix: u64, at: u64, k: Columns, mut v: ui.View<Msg>) {
+priv fn type_line(s: State, c: Look, t: fleam.Tree, ix: u64, at: u64, k: Columns, mut v: ui.View<Msg>) {
     let y = s.rows.types[at]
     let sum: u64 = 0u64
     for o in s.rows.types { sum += o.disk }
@@ -617,7 +617,7 @@ priv fn type_line(s: State, c: Look, ix: u64, at: u64, k: Columns, mut v: ui.Vie
         cell(bytes(y.disk), c.text, c.ink, right + k.size, FLAT, mut v)
         cell(number(y.files), c.small, c.dim, right + k.size + k.count, FLAT, mut v)
     }
-    hears(s, ix, Shine.Type { ext: y.ext.clone() }, 0.0, mut v)
+    hears(s, t, ix, Shine.Type { ext: y.ext.clone() }, 0.0, mut v)
 }
 
 /// Where the list is, `at` of `end`; it can be dragged.
