@@ -7,8 +7,8 @@ struct Args {
     priv theme: Option<str>,
     @cli.Command(value_name: "TAB", help: "Initial tab: clean, review, tree, files, types, apps, growth, worktrees, or trash")
     priv show: Option<str>,
-    @cli.Command(value_name: "LENS", default: "kind", help: "Map coloring: kind, age, or growth")
-    priv lens: str,
+    @cli.Command(value_name: "LENS", help: "Map coloring: kind, age, or growth")
+    priv lens: Option<str>,
     @cli.Command(help: "Start in layered map view")
     priv layers: bool,
     @cli.Command(help: "Start with the map below the list")
@@ -29,9 +29,9 @@ struct Args {
     priv path: Option<cli.RawOperand>,
 }
 
-/// How the window was left, for the next time, and the folder that it showed. The whole window is `across` wide and `tall` high. The panel is 0 wide, and the list above the map 0 high, when nobody changed it.
+/// How the window was left, for the next time, and the folder that it showed. `aged` is whether the map had colors by age. The whole window is `across` wide and `tall` high. The panel is 0 wide, and the list above the map 0 high, when nobody changed it.
 @derive(std.Json, Eq)
-priv struct Left { path: str = "", wide: u64 = 0u64, table: bool = false, below: bool = false, high: u64 = 0u64, across: u64 = 1180u64, tall: u64 = 760u64 }
+priv struct Left { path: str = "", wide: u64 = 0u64, table: bool = false, below: bool = false, high: u64 = 0u64, across: u64 = 1180u64, tall: u64 = 760u64, aged: bool = false, layers: bool = false }
 
 priv const TABS: [(str, Tab); 9] = [
     ("clean", .Clean), ("review", .Clean), ("tree", .Tree), ("files", .Files), ("types", .Types), ("apps", .Apps), ("growth", .Growth),
@@ -348,16 +348,17 @@ pub fn main() -> u8 {
             return 1u8
         }
         let home = fleam.home_dir()
-        let lens: Lens = match args.lens {
-            "kind" => .Kind, "age" => .Age, "growth" => .Growth,
-            _ => { std.sys.Stdio.eprintln("fleam-window: unknown lens '${args.lens}'; use kind, age, or growth"); return 2u8 },
-        }
         let store = fleam.store_dir()
         let still = args.headless_render.is_some()
         let kept = std.path.join(store, "window.json")
         // A picture does not depend on the last time.
         let left = Left {}
         if !still { left = try { std.json.decode<Left>(std.sys.Fs.read_text(kept)?)? } catch { _ => left } }
+        let word = args.lens ?? (if left.aged { "age" } else { "kind" })
+        let lens: Lens = match word {
+            "kind" => .Kind, "age" => .Age, "growth" => .Growth,
+            _ => { std.sys.Stdio.eprintln("fleam-window: unknown lens '$word'; use kind, age, or growth"); return 2u8 },
+        }
         let ledger = Ledger { file: fleam.settings_file(), theme: args.theme.clone() }
         // Whoever only gets a picture gets the same one everywhere. What is wrong with the file is said once the window is there.
         let settings = fleam.Settings {}
@@ -384,7 +385,7 @@ pub fn main() -> u8 {
             settings,
             tab,
             lens,
-            layers: args.layers,
+            layers: args.layers || left.layers,
             wide,
             table: left.table,
             bench: Bench { on: args.below || left.below, high: if left.high == 0u64 { .None } else { .Some(left.high.to_f32()) } },
@@ -405,7 +406,7 @@ pub fn main() -> u8 {
             let runners = fork { std.tasks.parallel_for(RUNNERS) { _ => run_errands(desk, git) } }
             let makers = fork { std.tasks.parallel_for(MAKERS) { _ => make_photos(cache, desk.shots, desk.prints, desk.bell) } }
             run(mut s, args, mut ledger, desk)
-            let now = Left { path: s.folder.clone(), wide: (s.wide ?? 0.0).to_u64(), table: s.table, below: s.bench.on, high: (s.bench.high ?? 0.0).to_u64(), across: s.size.0, tall: s.size.1 }
+            let now = Left { path: s.folder.clone(), wide: (s.wide ?? 0.0).to_u64(), table: s.table, below: s.bench.on, high: (s.bench.high ?? 0.0).to_u64(), across: s.size.0, tall: s.size.1, aged: s.lens is .Age, layers: s.layers }
             if !still && now != left { let _ = try { std.sys.Fs.write_atomic(kept, std.json.encode(now))? } catch { std.sys.IoError { .. } => {} } }
             if !still {
                 // The window is gone by now. A deletion ends between two files, and a scan with a whole tree saved; whoever else is still in a

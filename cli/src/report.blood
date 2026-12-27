@@ -389,7 +389,7 @@ fn file_list(t: Tree, home: [u8], top: u32, move from: Origin, which: Wanted, wa
 }
 
 pub fn type_list(t: Tree, top: u32, move from: Origin, want: u64) -> Types {
-    let all = types(t, top)
+    let all = types(t, top, [])
     let more = all.len().saturating_sub(want)
     all.truncate(want)
     Types { origin: from, min_file: BIG, more, types: all }

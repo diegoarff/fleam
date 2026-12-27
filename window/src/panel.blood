@@ -155,7 +155,7 @@ fn State.titled(s: State) -> Option<(str, Option<Msg>)> {
 
 /// Whether the [[sieve]] stands above the list. A page lists only what the row that led to it promised.
 fn State.is_sieved(s: State) -> bool {
-    (s.page is .None && s.tab is .Files | .Apps) || (s.tab is .Files && s.rows.twins) || (s.tab is .Trash && s.known.thrown_count > 0u64)
+    (s.page is .None && (s.tab is .Files || (s.tab is .Apps && s.known.apps.len() > 0u64))) || (s.tab is .Files && s.rows.twins) || (s.tab is .Trash && s.known.thrown_count > 0u64)
 }
 
 fn nothing(c: Look, why: str, w: f32, mut v: ui.View<Msg>) {
@@ -355,13 +355,21 @@ fn hero(s: State, c: Look, t: fleam.Tree, w: f32, mut v: ui.View<Msg>) {
             from -= 1u64
         }
         if from == goals.len() { return }
+        // One alone that takes only what is safe says nothing new.
+        let all_of = goals[goals.len() - 1u64]
+        if goals.len() - from == 1u64 && all_of.late + all_of.caches == 0u64 { return }
         // What a goal takes besides the safe files, and whether that is in use.
         let (beyond, longest): (Vec<(str, bool)>, f32) = ([], 0.0)
         // The one that is pointed at, or else chosen.
         let about: Option<u64> = .None
         for i in from..goals.len() {
             let Goal { bytes: goal, late, caches } = goals[i]
-            let has = if late > 0u64 { "${bytes(late)} used recently" } else if caches > 0u64 { "${bytes(caches)} app caches" } else { "" }
+            let has = match (late > 0u64, caches > 0u64) {
+                (true, true) => "${bytes(late)} recent, ${bytes(caches)} caches",
+                (true, false) => "${bytes(late)} used recently",
+                (false, true) => "${bytes(caches)} app caches",
+                _ => "",
+            }
             if has != "" { longest = std.num.max(longest, wide("${amount_of(goal)} includes $has", c.small) + 16.0) }
             let id = v.scope_id().child("enough").child("goals").child(amount_of(goal))
             if v.is_hovered(id) || s.ring == id || (about is .None && s.meets(goal)) { about = .Some(i - from) }
@@ -395,7 +403,7 @@ fn hero(s: State, c: Look, t: fleam.Tree, w: f32, mut v: ui.View<Msg>) {
             if hint != "" {
                 v.row("clock", ui.Box { w: .Hug, align: .Center, gap: 5.0 }) { mut v =>
                     let color = if lit { c.grew } else { c.dim }
-                    if hint.ends_with("lately") { icon(mut v, "sign", .Clock, 11.0, color) }
+                    if about is .Some(i) && beyond[i].1 { icon(mut v, "sign", .Clock, 11.0, color) }
                     v.text("says", fit(hint, c.small, all_w + left - 16.0, false), v.style(ink(c.small, color)))
                 }
             }

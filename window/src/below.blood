@@ -46,7 +46,7 @@ fn State.sort_types(mut s: State, t: fleam.Tree) {
     let at = Place { dir: s.dir, no: s.no, units: s.units_rev }
     if !s.is_below() || s.known.sorted is .None || s.bench.at == at { return }
     s.bench.at = at
-    s.bench.types = fleam.types(t, s.dir)
+    s.bench.types = s.types_here(t)
     s.bench.types.sort_by(|a: fleam.Type, b: fleam.Type| -> std.Ordering { b.disk.cmp(a.disk) })
     s.bench.sorts = s.sorts_of(t, s.bench.types)
 }

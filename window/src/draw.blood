@@ -254,10 +254,10 @@ priv fn keys(s: State, mut v: ui.View<Msg>) {
 }
 
 /// The keys that the window knows, for the list of them; the first half beside the second.
-priv const KEYS: [(str, str); 26] = [
+priv const KEYS: [(str, str); 28] = [
     ("Space", "Select or unselect"), ("Shift Up, Down", "Select range"), ("Ctrl A", "Select all in search or filter"), ("R", "Review selection"), ("Ctrl Enter", "Confirm delete in review"), ("Delete", "Move to Trash or add to review"),
-    ("Ctrl Z", "Undo"), ("Arrows", "Move selection"), ("Enter", "Open folder"), ("Backspace", "Go up a folder"),
-    ("Alt Left, Right", "Back and forward"), ("/ or Ctrl K", "Search or run command"), ("Ctrl O", "Open drive or folder"), ("1 2 3", "Switch tab"), ("L", "Color map by kind or age"), ("V", "Toggle flat or layered map"), ("M", "Move map below or beside list"), ("F6", "Switch between list and map"),
+    ("Ctrl Z", "Undo"), ("Arrows", "Move through list or map"), ("Left, Right", "Close or open folder in tree"), ("Enter", "Open folder"), ("Backspace", "Go up a folder"),
+    ("Alt Left, Right", "Back and forward"), ("/ or Ctrl K", "Search or run command"), ("Shift F10", "Show actions"), ("Ctrl O", "Open drive or folder"), ("1 2 3", "Switch tab"), ("L", "Color map by kind, age, or growth"), ("V", "Toggle flat or layered map"), ("M", "Move map below or beside list"), ("F6", "Switch between list and map"),
     ("S or Ctrl S", "Toggle matching items only"), ("Ctrl +, -, 0", "Zoom text in, out, or reset"), ("Ctrl ,", "Open settings"),
     ("E", "Show in files"), ("O", "Open image, video, or PDF"), ("C", "Copy path"), ("F5", "Rescan"), ("Escape", "Close, stop deleting, or go up"),
 ]
@@ -1119,15 +1119,19 @@ priv fn leaf(s: State, from: u64, last: u64, by: i64) -> Msg { Msg.Choice { by: 
 
 /// How to read the map, and every key, in at most `room`. The keys that have no room are scrolled to.
 priv fn help(s: State, c: Look, w: f32, room: f32, mut v: ui.View<Msg>) {
-    v.text("title", "Keyboard shortcuts", v.style(ink(c.head, c.ink)))
+    v.text("title", "Help", v.style(ink(c.head, c.ink)))
     let two = w > 520.0
-    // The title, what follows, the button, and the gaps.
-    let left = room - if two { 118.0 } else { 136.0 }
-    v.text_box(
-        "map",
-        "Red items are selected.",
-        px(w), .Hug, v.style(ink(c.text, c.dim)),
-    )
+    let basics = [
+        "Click the map to pick something, double-click to open a folder, right-click for actions. What is red is selected.",
+        "Caches that tools rebuild are deleted for good after you review them. Everything else moves to ${bin_name()}, and Ctrl+Z puts it back.",
+        "Search by name, size and age, such as >1gb or >1y. Words like photos, videos, archives, installers and models find files of that kind.",
+    ]
+    // The title, the button, and the gaps.
+    let left = room - if two { 96.0 } else { 114.0 }
+    for i in 0..basics.len {
+        left -= wrapped(basics[i], c.text, w).len().to_f32() * 20.0 + 6.0
+        v.text_box("basic$i", basics[i], px(w), .Hug, v.style(ink(c.text, c.dim)))
+    }
     let keys: Vec<(str, str)> = []
     for k in KEYS {
         if (k.0 == "V" && !s.roomy) || (k.0 == "M" && s.bench.narrow) { continue }

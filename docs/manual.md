@@ -127,13 +127,13 @@ fleam refuses to delete the system, your home folder and folders that many progr
 | Ctrl+Plus, Ctrl+Minus, Ctrl+0 | make everything larger, smaller, or 100% again |
 | Ctrl+Comma | open the settings |
 | Escape | close what is open; with nothing open, stop a deletion; after that, go back a step |
-| `?` | list the keys |
+| `?` | explain the map, deleting and searching, and list the keys |
 
 Tab reaches every button, and stops once at the map and once at the list. Inside those the arrows move, Enter opens and Space selects. In the search, the arrows go through what it found while the field keeps the other keys. After an arrow key, Space selects. Tab goes into the list, where the whole table applies. The right mouse button, or Shift+F10, opens a menu with the same actions.
 
 The window has three themes: light, dark, and Blood, which is near black and gray with red. In Blood, dots and lines tell the kinds of files apart, and a box of plain red is what you selected. Pick one in the settings, or with Ctrl+K and its name.
 
-The window opens with the layout and the size you left it with. `--theme` picks a theme for one time. `--below` puts the map below the list. `--show`, `--lens`, `--layers`, `--find` and `--pick` start it elsewhere.
+The window opens with the layout, the size and the colors by kind or age you left it with. `--theme` picks a theme for one time. `--below` puts the map below the list. `--show`, `--lens`, `--layers`, `--find` and `--pick` start it elsewhere.
 
 ## Settings
 
