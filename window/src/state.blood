@@ -14,7 +14,7 @@ enum Tab { Clean, Tree, Files, Types, Apps, Growth, Worktrees, Trash }
 
 /// A question that has to be answered first, or the list of keys.
 @derive(Copy, Eq)
-enum Dialog { Empty, Uninstall { app: u64 }, Stuck, Hidden, Elsewhere, Keys, Settings }
+enum Dialog { Empty, Uninstall { app: u64 }, Stuck, Hidden, Elsewhere, Compact { disk: u64 }, Keys, Settings }
 
 /// How far the look at the place shown is.
 @derive(Copy, Eq)
@@ -121,6 +121,10 @@ struct State {
     own_home: str
     /// What [[fleam.disks]] says about `path`.
     disks: Vec<fleam.Disk> = []
+    /// The disks of the distributions of WSL, whether somebody is asking about them now, and those in the tree that is shown.
+    vdisks: Vec<Vdisk> = []
+    weighing: bool = false
+    held: Vec<Slab> = []
     /// Whether `path` was not there any more when that was last looked at.
     away: bool = false
     /// What is free on the disk of `path` now, or 0 until that is measured; and how many measurements are under way.
@@ -263,6 +267,7 @@ enum Want {
     Set { name: str, words: Option<Vec<str>> },
     Judge { paths: Vec<str>, repositories: Vec<str> },
     Compare { groups: Vec<Twins> },
+    Weigh,
 }
 
 fn place(t: fleam.Tree, h: fleam.Hit) -> u32 { match h { .Dir { dir } => dir, .File { file } => t.file_dir(file) } }
@@ -760,6 +765,7 @@ fn State.on(mut s: State, t: Option<fleam.Tree>, msg: Msg) {
                 .Some(.Hidden) => if s.is_windows() {
                     if !s.asking { s.asking = true; s.want.push(.Ask) }
                 } else if t is .Some(t) { s.on_tree(t, .Text { text: COUNT }) },
+                .Some(.Compact { disk }) => if t is .Some(t) { s.on_tree(t, .Text { text: s.vdisks[disk].compact() }) },
                 .Some(.Elsewhere) => if disk_of(s) is .Some(path) { s.on(t, .Place { path }) },
                 _ => {},
             }
@@ -804,6 +810,7 @@ priv fn State.move_to(mut s: State, place: str) {
     s.trees = Trees {}
     s.free = 0u64
     s.ntfs = false
+    s.held = []
     s.work.leaving = []
     s.past = []
     s.future = []
@@ -883,6 +890,7 @@ fn State.on_tree(mut s: State, t: fleam.Tree, msg: Msg) {
                 .Some(h) if found && s.app_of(t, h) is .Some(i) && s.is_app(i, h) => { s.go(t, s.dir); s.on_tree(t, .Pick { hit: h }) },
                 .Some(.Dir { dir }) => { s.enter(t, dir); s.pick = .None },
                 .Some(.File { file }) => {
+                    if s.door(.File { file }) is .Some(path) { s.on(.Some(t), .Place { path }); return }
                     s.enter(t, t.file_dir(file))
                     if found && !(s.tab is .Clean) && s.row_of(.File { file }) is .None { s.on_tree(t, .Tab { tab: .Tree }) }
                 },

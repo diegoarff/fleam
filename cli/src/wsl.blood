@@ -29,8 +29,8 @@ pub fn within(all: Vec<str>, far: str) -> Vec<str> {
     out
 }
 
-/// A distribution of WSL, and the file that holds its disk; empty when it keeps its files in a folder of Windows.
-pub struct Distro { name: str, disk: str }
+/// A distribution of WSL, and the file that holds its disk; empty when it keeps its files in a folder of Windows. A `sparse` one gives back by itself what the distribution no longer uses.
+pub struct Distro { name: str, disk: str, sparse: bool }
 
 const LXSS: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Lxss"
 
@@ -43,8 +43,12 @@ pub fn distros() -> Vec<Distro> needs { DiskSys } {
         // One that is still being installed, or removed, has another state.
         if name == "" || setting(USER, at, "State") != "1" || name.starts_with("docker-desktop") { continue }
         let file = setting(USER, at, "VhdFileName")
-        let disk = "${spelled(setting(USER, at, "BasePath"))}/${if file == "" { "ext4.vhdx" } else { file }}"
-        out.push(Distro { name, disk: if setting(USER, at, "Version") == "2" { disk } else { "" } })
+        let disk = ""
+        if setting(USER, at, "Version") == "2" {
+            disk = "${spelled(setting(USER, at, "BasePath"))}/${if file == "" { "ext4.vhdx" } else { file }}"
+            disk = spelled(true_path(disk) ?? disk)
+        }
+        out.push(Distro { name, sparse: disk != "" && is_sparse(disk), disk })
     }
     out
 }

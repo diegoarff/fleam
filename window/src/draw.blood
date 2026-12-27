@@ -73,6 +73,7 @@ pub fn draw(s: State, got: Option<fleam.Answer>, rough: Option<fleam.Answer>, at
         let volume = if got is .Some(a) { a.volume } else { fleam.Volume { total: 0u64, used: 0u64, avail: 0u64 } }
         // The scan knew what was free then, and the disk what is free now.
         if got is .Some(_) && at.free > 0u64 { volume.used = (volume.used + volume.avail).saturating_sub(at.free); volume.avail = at.free }
+        volume = s.real(volume)
         if got is .Some(a) {
             page(s, c, a.tree(), volume, at, vp, mut m, mut v)
         } else if s.lost != "" {
@@ -1075,6 +1076,16 @@ priv fn dialog(s: State, c: Look, t: fleam.Tree, volume: fleam.Volume, on: Dialo
                         mut v,
                     )
                 }
+            },
+            .Compact { disk } => {
+                let d = s.vdisks[disk]
+                let unused = ""
+                for h in s.held { if h.disk == disk && h.unused > 0u64 { unused = "Windows can get up to ${bytes(h.unused)} back. " } }
+                ask(
+                    c, "Compact the disk of ${d.name}?", d.file,
+                    "${unused}This stops everything in WSL and can take several minutes. Quit Docker Desktop first. Then right-click Start, choose Terminal (Admin) and run this in PowerShell:\n\n${d.compact()}",
+                    "Copy command", .Main, inner, mut v,
+                )
             },
             .Elsewhere => ask(
                 c, "${bytes(volume.used.saturating_sub(t.disk(0u32)))} elsewhere on this disk", "",

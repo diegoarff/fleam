@@ -58,11 +58,103 @@ priv fn plain(said: str) -> str { let line = said.split("\n")[0].trim_end(); if 
 
 /// Runs the shell command `what` in the distribution `far` and answers its pipes.
 priv fn Gate.shell(g: Gate, far: str, what: str, file: str) -> std.sys.IoChild needs { std.sys.Process } fails { Unlinked } {
+    g.open(["-d", far.clone(), "--cd", "/", "--exec", "/bin/sh", "-c", what.clone(), file.clone()])?
+}
+
+priv fn Gate.open(g: Gate, args: Vec<str>) -> std.sys.IoChild needs { std.sys.Process } fails { Unlinked } {
     let cmd = std.sys.command(g.program)
-    for a in ["-d", far.clone(), "--cd", "/", "--exec", "/bin/sh", "-c", what.clone(), file.clone()] { std.sys.arg(mut cmd, a) }
+    for a in args { std.sys.arg(mut cmd, a) }
     cmd.env = .Some(g.env.clone())
     let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: false }
     try { std.sys.spawn_io(cmd, options)? } catch { std.sys.IoError { .. } => fail Unlinked { why: "WSL couldn't be started" } }
+}
+
+/// What WSL answers to `args`, or nothing when it fails.
+priv fn Gate.says(g: Gate, args: Vec<str>) -> str needs { std.sys.Process } {
+    try {
+        let out = std.sys.IoChild.close(move g.open(args)?)?
+        if out.status is std.sys.Exit.Code { code: 0u8 } { std.text.trim(out.stdout) } else { "" }
+    } catch { Unlinked { .. } => "", std.sys.IoError { .. } => "" }
+}
+
+/// The disk of the distribution `name`: the `file` that holds it, and how much of it the distribution uses, or 0 when that is not known. See [[fleam.Distro]].
+@derive(std.Json, Eq)
+struct Vdisk { name: str, file: str, sparse: bool, used: u64 }
+
+/// The disks of the distributions. To ask one that does not run would start it, so of that one this says what `known` says.
+fn Gate.weigh(g: Gate, known: Vec<Vdisk>) -> Vec<Vdisk> needs { std.sys.Process, fleam.DiskSys } {
+    let all: Vec<Vdisk> = []
+    for d in fleam.distros() {
+        if d.disk == "" { continue }
+        let used = 0u64
+        for k in known { if k.file == d.disk { used = k.used } }
+        all.push(Vdisk { name: d.name, file: d.disk, sparse: d.sparse, used })
+    }
+    if all.len() == 0u64 { return all }
+    let running = g.says(["--list", "--running", "--quiet"]).replace("\r", "").split("\n")
+    for i in 0..all.len() {
+        if !running.contains(all[i].name) { continue }
+        // The size of a block, how many there are, and how many are free.
+        let said = g.says(["-d", all[i].name.clone(), "--cd", "/", "--exec", "stat", "-f", "-c", "%S %b %f", "/"]).split(" ")
+        if said.len() != 3u64 { continue }
+        all[i].used = try { std.num.parse_u64(said[0])? * std.num.parse_u64(said[1])?.saturating_sub(std.num.parse_u64(said[2])?) } catch { _ => all[i].used }
+    }
+    all
+}
+
+fn Vdisk.label(d: Vdisk) -> str { "${d.name} disk (WSL)" }
+
+/// What makes Windows compact the file, for a PowerShell of an administrator. The file must not be in use.
+fn Vdisk.compact(d: Vdisk) -> str {
+    let file = d.file.replace("/", "\\").replace("'", "''")
+    "wsl --shutdown; 'select vdisk file=\"$file\"', 'attach vdisk readonly', 'compact vdisk', 'detach vdisk' | diskpart"
+}
+
+/// A [[Vdisk]] in the tree that is shown: the number of its `file` there, that of the `disk` in [[State.vdisks]], and the bytes that Windows gets back when it is compacted.
+@derive(Copy)
+struct Slab { file: u64, disk: u64, unused: u64 }
+
+/// Less than this is not worth stopping WSL for. The distribution also keeps a little for itself that no file has.
+priv const SLACK: u64 = 2u64 * GB
+
+/// Looks up the disks in `t`.
+fn State.hold(mut s: State, t: fleam.Tree) {
+    s.held = []
+    if s.far != "" { return }
+    for i in 0..s.vdisks.len() {
+        let d = s.vdisks[i]
+        let .Some(.File { file }) = fleam.hit_by(t, d.file) else { continue }
+        let unused = if d.sparse || d.used == 0u64 { 0u64 } else { t.file_disk(file).saturating_sub(d.used) }
+        s.held.push(Slab { file, disk: i, unused: if unused < SLACK { 0u64 } else { unused } })
+    }
+}
+
+fn State.held_as(s: State, h: fleam.Hit) -> Option<Slab> {
+    let .File { file } = h else { return .None }
+    for d in s.held { if d.file == file { return .Some(d) } }
+    .None
+}
+
+/// Where opening `h` leads when it is the disk of a distribution: into that.
+fn State.door(s: State, h: fleam.Hit) -> Option<str> { .Some(fleam.placed(s.vdisks[s.held_as(h)?.disk].name, "/")) }
+
+/// Whether the disk of the place shown keeps what a deletion frees there from Windows.
+fn State.is_kept(s: State) -> bool { s.far != "" && s.vdisks.any(|d: Vdisk| -> bool { d.name == s.far && !d.sparse }) }
+
+/// How full the disk of the place shown is. A distribution counts as free what its disk could grow to, but the drive with the file has less.
+fn State.real(s: State, v: fleam.Volume) -> fleam.Volume {
+    if s.far == "" { return v }
+    for d in s.vdisks {
+        if d.name != s.far { continue }
+        let (room, file): (Option<u64>, u64) = (.None, 0u64)
+        for k in s.disks {
+            if k.at == fleam.placed(s.far, "/") { file = k.volume.used } else if d.file.starts_with("${k.at}/") { room = .Some(k.volume.avail) }
+        }
+        let .Some(room) = room else { break }
+        let avail = std.num.min(v.avail, room + if d.sparse { 0u64 } else { file.saturating_sub(v.used) })
+        return fleam.Volume { avail, total: v.used + avail, ..v }
+    }
+    v
 }
 
 /// Starts fleam in the distribution `far`, and puts it there first when it is not.

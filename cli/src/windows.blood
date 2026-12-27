@@ -313,6 +313,15 @@ priv fn stands(path: [u8]) -> bool needs { DiskSys } {
     if std.os.target() is .Windows { DiskSys.attributes(name.view_of()) != 0xFFFF_FFFFu32 } else { false }
 }
 
+/// Whether the file takes space only for the parts that hold something. 0x200 is `FILE_ATTRIBUTE_SPARSE_FILE`.
+fn is_sparse(path: str) -> bool needs { DiskSys } {
+    let name: Vec<u16> = []
+    wide(path, mut name)
+    if !(std.os.target() is .Windows) { return false }
+    let has = DiskSys.attributes(name.view_of())
+    has != 0xFFFF_FFFFu32 && (has & 0x200u32) != 0u32
+}
+
 /// `path` as the disk has it, with the capitals of its names and without links or drive letters that stand for a folder. `None` when it does not open.
 fn true_path(path: str) -> Option<str> needs { DiskSys } {
     let name: Vec<u16> = []

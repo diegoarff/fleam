@@ -50,6 +50,8 @@ enum Errand {
     Measure { path: str, all: bool }
     Judge { far: str, paths: Vec<str>, repositories: Vec<str>, visit: u64 }
     Compare { far: str, groups: Vec<Twins>, visit: u64 }
+    /// Asks how much the distributions of WSL use of their disks: see [[Gate.weigh]].
+    Weigh { known: Vec<Vdisk> }
 }
 
 linear enum News {
@@ -80,6 +82,7 @@ linear enum News {
     Chosen { path: Option<str> }
     /// The folder that the user typed, or why it is none.
     Visited { to: Result<str, str> }
+    Weighed { all: Vec<Vdisk> }
     /// What nothing on this system could do.
     Unable { why: str }
 }
@@ -449,6 +452,7 @@ fn run_errands(d: Desk, git: Option<fleam.Git>)
                 disks: if all { .Some(fleam.disks(path)) } else { .None },
                 path,
             }),
+            .Weigh { known } => d.tell(News.Weighed { all: d.gate.weigh(known) }),
             .Judge { far, paths, repositories, visit } => if far != "" { d.judge_far(far, paths, repositories, visit) } else {
                 let (out, count) = (std.sync.Channel.new<fleam.Worktree>(0u64), paths.len())
                 scope {
@@ -620,6 +624,6 @@ fn drop_news(move item: News) {
     match move item {
         .Tree { got, .. } => fleam.Answer.release(move got),
         .Found { .. } | .Copies { .. } | .Compared { .. } | .Checked { .. } | .Gone { .. } | .Back { .. } | .Settled | .Measured { .. } | .Allowed | .Asked { .. } | .Removing { .. }
-        | .Failed { .. } | .Chosen { .. } | .Visited { .. } | .Unable { .. } | .Judged { .. } | .Stale { .. } => {},
+        | .Failed { .. } | .Chosen { .. } | .Visited { .. } | .Unable { .. } | .Judged { .. } | .Stale { .. } | .Weighed { .. } => {},
     }
 }

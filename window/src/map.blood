@@ -36,6 +36,8 @@ pub struct Tile {
     part: f32 = 0.0
     from: f32 = 0.0
     calm: ui.Color = ui.Color.clear()
+    /// How much of it holds nothing, from 0 to 1: see [[Slab]].
+    empty: f32 = 0.0
     /// The number of its kind in [[fleam.Sort]].
     kind: u64 = 0u64
     /// Whether it shows what the file shows.
@@ -255,6 +257,7 @@ fn hit_of(what: What) -> Option<fleam.Hit> {
 fn State.meaning(s: State, t: fleam.Tree, tile: Tile) -> Option<str> {
     let known: Option<u64> = .None
     let at = tile.top
+    if hit_of(tile.what) is .Some(h) && s.held_as(h) is .Some(d) && d.unused > 0u64 { return .Some("${bytes(d.unused)} unused") }
     match tile.what {
         .Dir { dir } => {
             if is_games(t, dir) { return .None }
@@ -271,6 +274,7 @@ fn State.meaning(s: State, t: fleam.Tree, tile: Tile) -> Option<str> {
 
 /// The name of what is on `tile`, and the folder that it is in when the two share the tile, or [[fleam.NO_DIR]].
 fn State.named(s: State, t: fleam.Tree, tile: Tile) -> (str, u32) {
+    if hit_of(tile.what) is .Some(h) && s.held_as(h) is .Some(d) { return (s.vdisks[d.disk].label(), fleam.NO_DIR) }
     match tile.what {
         .Dir { dir } => (name_of(s, t, dir), if dir == tile.top || is_games(t, dir) || s.is_home(t, dir) { fleam.NO_DIR } else { t.parent(dir) }),
         .File { file } => (s.file_name(t, file), if tile.top == fleam.NO_DIR { tile.top } else { t.file_dir(file) }),
@@ -559,6 +563,9 @@ fn Sheet.dress(mut sh: Sheet, s: State, c: Look, t: fleam.Tree) {
         tile.bitten = goes && !taken && !tile.hushed
         tile.part = if tile.open { 0.0 } else if goes { 1.0 } else if tile.hushed { 0.0 } else if tile.what is .Dir { dir } { s.part(t, dir) } else { 0.0 }
         if new { tile.from = tile.part }
+        tile.empty = if !goes && !tile.hushed && hit_of(tile.what) is .Some(h) && s.held_as(h) is .Some(d) {
+            (d.unused.to_f64() / std.num.max(t.hit_disk(h), 1u64).to_f64()).to_f32()
+        } else { 0.0 }
         sh.tiles[i] = tile
         around.push((tile.depth, fill, goes))
     }
@@ -624,9 +631,29 @@ priv fn filled(r: ui.Rect, part: f32) -> f32 {
     std.num.max((r.h - words) * part, 3.0)
 }
 
+/// Where in `r` the part of the tile is that holds nothing. It stays below the words.
+priv fn Tile.hollow(tile: Tile, r: ui.Rect) -> ui.Rect {
+    let high = std.num.min(r.h * tile.empty, std.num.max(r.h - tile.words, 0.0))
+    ui.Rect.new(r.x, r.y + r.h - high, r.w, high)
+}
+
+/// Stripes in `r` that rise to the right.
+priv fn stripes(mut x: ui.canvas.Ctx, r: ui.Rect, ink: ui.Color) {
+    // One canvas holds 256 strokes.
+    let step = std.num.max(9.0, (r.w + r.h) / 200.0)
+    let k = step / 2.0
+    while k < r.w + r.h {
+        // From the left edge or the bottom to the top or the right edge.
+        let (from, to) = (std.num.max(k - r.h, 0.0), std.num.min(k, r.w))
+        x.line(ui.canvas.Pt { x: r.x + from, y: r.y + k - from }, ui.canvas.Pt { x: r.x + to, y: r.y + k - to }, ui.canvas.StrokeStyle { width: 2.0, ink })
+        k += step
+    }
+}
+
 /// Paints the sheet, `solid` from 0 to 1; its words by `strength`; `turned` is how far its colors have changed, and `p` how far its tiles have moved.
 fn Sheet.paint(sh: Sheet, c: Look, f: Fit, solid: f32, strength: f32, turned: f32, p: f32, mut v: ui.View<Msg>) {
     let bites: Vec<(ui.Rect, ui.Color, f32)> = []
+    let hollows: Vec<(ui.Rect, ui.Color)> = []
     for i in 0..sh.tiles.len() {
         let tile = sh.tiles[i]
         let r = f.of(sh.place(i, p))
@@ -648,8 +675,17 @@ fn Sheet.paint(sh: Sheet, c: Look, f: Fit, solid: f32, strength: f32, turned: f3
                 radius: std.num.min(radius, level / 2.0),
             })
         }
+        if tile.empty > 0.0 {
+            let hollow = tile.hollow(r)
+            if hollow.h >= 1.0 {
+                let _ = v.paint_rect(ui.PaintRect { at: hollow, fill: mix(fill, tile.behind, 0.72).with_alpha(solid), radius: std.num.min(radius, hollow.h / 2.0) })
+                hollows.push((hollow, (if c.print { mix(fill, c.ink, 0.3) } else { fill }).with_alpha(solid * 0.6)))
+            }
+        }
         if tile.bitten && bite_of(r) > 0.0 { bites.push((r, tile.behind, bite_of(r))) }
     }
+    // Nothing can be painted on a layer after what it holds.
+    for i in 0..hollows.len() { v.canvas("hollow$i", ui.Size { w: sh.w, h: sh.h }, |mut ctx, _| { stripes(mut ctx, hollows[i].0, hollows[i].1) }) }
     if c.print && sh.kinds { v.stack("screens", ui.Box.fill()) { mut v =>
         // A window draws 2048 pictures, and photos go first.
         let left = 1980u64 - sh.frames.len()
@@ -659,7 +695,7 @@ fn Sheet.paint(sh: Sheet, c: Look, f: Fit, solid: f32, strength: f32, turned: f3
             let r = f.of(sh.place(i, p))
             // Words stay clear of it.
             let top = std.num.min(tile.words, r.h)
-            r = ui.Rect.new(r.x, r.y + top, r.w, r.h - top - tile.level(r, turned))
+            r = ui.Rect.new(r.x, r.y + top, r.w, r.h - top - if tile.empty > 0.0 { tile.hollow(r).h } else { tile.level(r, turned) })
             if !tile.open && !tile.photo && r.w >= 5.0 && r.h >= 5.0 && sh.shows(r) {
                 left -= 1u64
                 c.screen(tile.kind, r, solid * if tile.hushed { 0.25 } else { 0.55 }, i, mut v)
@@ -697,7 +733,6 @@ fn Sheet.paint(sh: Sheet, c: Look, f: Fit, solid: f32, strength: f32, turned: f3
         from = end
     }
     if strength <= 0.02 { return }
-    // Nothing can be painted on a layer after what it holds.
     v.stack("names", ui.Box.fill()) { mut v => sh.name(c, f, strength, turned, p, mut v) }
 }
 
@@ -1024,7 +1059,7 @@ fn map(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, seen: f32, mut m: Scene
                     .Send(Msg.Mark1 { hit })
                 } else if clicks >= 2u32 {
                     // There is nowhere to go for a file of the folder shown.
-                    .Send(if dir != s.dir || hit is .Dir { .. } { Msg.Enter { dir } } else if photo_of(t, hit) is .Some(_) { Msg.View } else { Msg.Show })
+                    .Send(if s.door(hit) is .Some(path) { Msg.Place { path } } else if dir != s.dir || hit is .Dir { .. } { Msg.Enter { dir } } else if photo_of(t, hit) is .Some(_) { Msg.View } else { Msg.Show })
                 } else {
                     .Send(Msg.Pick { hit })
                 }

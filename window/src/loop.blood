@@ -127,7 +127,7 @@ fn run(mut s: State, args: Args, mut ledger: Ledger, desk: Desk) needs { std.tas
             r.invalidate_all()
         }
         desk.bell.rang.store(false, .Release)
-        while next(desk.news, s.still && (!(s.busy is .No) || s.trees.asked.len() + s.measuring > 0u64)) is .Some(item) {
+        while next(desk.news, s.still && (!(s.busy is .No) || s.weighing || s.trees.asked.len() + s.measuring > 0u64)) is .Some(item) {
             let (gauged, was) = (item is .Measured { .. } && !s.lists_disks(), (s.free, s.away, s.ntfs))
             got = hear(mut s, move got, if rough.tree is .Some(r) { .Some(r.tree()) } else { .None }, move item)
             if got is .Some(a) && s.known.sorted is .Some(_) && known != s.visit {
@@ -230,6 +230,7 @@ priv fn State.start(mut s: State, want: Want, mut got: Option<fleam.Answer>, mut
             if runs { desk.meter.stop.store(true, .Relaxed) }
         },
         .Measure => { s.measuring += 1u64; desk.send(.Measure { path: s.address(s.path), all: true }) },
+        .Weigh => if !s.weighing { s.weighing = true; desk.send(.Weigh { known: s.vdisks.clone() }) },
         .Copy { text } => { let _ = ui.engine.host_clipboard_write(window, text); () },
         .Visit { path } => desk.send(.Visit { path: path.clone(), far: s.far.clone(), home: s.own_home.clone() }),
         // The dialog of Windows belongs to the thread that has the window.

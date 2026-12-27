@@ -17,7 +17,7 @@ fleam deletes for good only what a tool can rebuild, and only after you confirm 
 - Put trashed files back with Ctrl+Z.
 - Protect folders that fleam must never delete, and [set](docs/manual.md#settings) how both programs behave.
 - Remove Windows programs through their own uninstaller, and games through Steam.
-- Look into WSL from the Windows app, and clean it up there.
+- Look into WSL from the Windows app, clean it up there, and see how much of its disk Windows could have back.
 
 ## Download
 
