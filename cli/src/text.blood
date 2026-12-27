@@ -266,7 +266,7 @@ pub fn Page.overview(mut p: Page, o: Overview) {
             p.put("\n")
         }
         p.ink(GREEN, "fleam clean ${p.path(o.path)}")
-        p.put(" would free ${size(o.clean_frees)} (safe kinds, projects idle ${IDLE_DAYS}+ days)\n")
+        p.put(" would free ${size(o.clean_frees)} (safe kinds, projects idle ${o.clean_idle_days}+ days)\n")
     }
     if o.worktrees > 0u64 {
         p.ink(GREEN, "fleam worktrees ${p.path(o.path)}")
@@ -383,6 +383,19 @@ pub fn Page.cleaned(mut p: Page, r: Cleaned) {
     }
     if r.done { p.ink(GREEN, "freed ${size(r.frees)}\n") } else if r.frees > 0u64 { p.put("would free ${size(r.frees)}; nothing was deleted\n") }
     if r.next is .Some(next) { p.put("$next\n") }
+}
+
+pub fn Page.settings(mut p: Page, l: SettingList) {
+    for r in l.settings {
+        p.left(r.name, 11u64)
+        let now = words_in(r.value)
+        for i in 0..now.len() {
+            if i > 0u64 { p.put("\n"); p.left("", 11u64) }
+            p.ink(if r.value == r.default { "" } else { BOLD }, p.path(now[i]))
+        }
+        if now.len() == 0u64 { p.put("none") }
+        p.ink(DIM, "  ${r.help} (${r.takes})\n")
+    }
 }
 
 pub fn Page.text(p: Page) -> str { std.text.from_utf8_lossy(p.out.view_of()) }

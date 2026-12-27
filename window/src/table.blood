@@ -1,10 +1,9 @@
 /// How the rows of the lists look, with and without columns, and the menu of the right button. Only the rows in sight are made.
 namespace fleamwindow
 
-/// What the right button asks about, where in the window, and whether in a `row` of the list. Without a `hit`, it is about the window, which has
-/// themes to choose from.
+/// What the right button asks about, where in the window, and whether in a `row` of the list.
 @derive(Copy, Eq)
-pub struct Context { hit: Option<fleam.Hit>, x: f32, y: f32, row: bool = false }
+pub struct Context { hit: fleam.Hit, x: f32, y: f32, row: bool = false }
 
 priv const HEADS: f32 = 27.0
 priv const BAR: f32 = 10.0
@@ -361,7 +360,7 @@ priv fn hears(s: State, ix: u64, move shine: Shine, box: f32, mut v: ui.View<Msg
             }
         },
         .Down { button: .Right, .. } => if about is .Some(hit) {
-            .Send(Msg.Ask { about: Context { hit: .Some(hit), x: ev.rect.x + ev.x, y: ev.rect.y + ev.y, row: true } })
+            .Send(Msg.Ask { about: Context { hit, x: ev.rect.x + ev.x, y: ev.rect.y + ev.y, row: true } })
         } else {
             .Pass
         },
@@ -670,6 +669,16 @@ fn choices(s: State, t: fleam.Tree, h: fleam.Hit) -> Vec<Choice> {
         rows.push(Choice { what: .Undo, label: "Restore ${std.path.file_name(s.known.thrown[i].was) ?? "item"}", cap: "", does: Msg.Restore { hit: h } })
     }
     if s.stage is .Left { return rows }
+    if h is .Dir { dir } && !s.in_trash(t, dir) {
+        let (path, keep) = (fleam.path_text(t, dir), s.settings.keep.clone())
+        let is = keep.contains(path)
+        // What is in a protected folder is protected with it.
+        if is || !keep.any(|k: str| -> bool { path.starts_with("$k/") }) {
+            let words = fleam.without(keep, path)
+            if !is { words.push(path) }
+            rows.push(Choice { what: .Lock, label: if is { "Stop protecting" } else { "Protect from deletion" }, cap: "", does: Msg.Set { name: "keep", words: .Some(words) } })
+        }
+    }
     if s.app_of(t, h) is .Some(i) {
         rows.push(Choice { what: .Cross, label: "Uninstall ${s.known.apps[i].name}…", cap: "", does: Msg.Dialog { dialog: .Uninstall { app: i } } })
         if s.is_app(i, h) { return rows }
@@ -708,30 +717,24 @@ fn choices(s: State, t: fleam.Tree, h: fleam.Hit) -> Vec<Choice> {
 
 /// What the menu `on` offers.
 fn State.offers(s: State, t: Option<fleam.Tree>, on: Context) -> Vec<Choice> {
-    if on.hit is .Some(h) { return if t is .Some(t) { choices(s, t, h) } else { [] } }
-    let out: Vec<Choice> = []
-    for k in COLORS { out.push(Choice { what: k.deed().1, label: k.deed().0, cap: if k == s.colors { "now" } else { "" }, does: Msg.Paint { colors: k } }) }
-    for z in ZOOMS { out.push(Choice { what: z.0, label: z.1.clone(), cap: z.2.clone(), does: Msg.Zoom { by: z.3 } }) }
-    out
+    if t is .Some(t) { choices(s, t, on.hit) } else { [] }
 }
 
-/// The menu of the right button, beside the pointer, or that of a button.
+/// The menu of the right button, beside the pointer.
 fn context(s: State, c: Look, t: fleam.Tree, on: Context, vp: ui.Size, mut v: ui.View<Msg>) {
     let rows = s.offers(.Some(t), on)
-    let why = match on.hit {
-        .Some(h) => if (s.app_of(t, h) is .Some(i) && s.is_app(i, h)) || s.in_trash(t, place(t, h)) {
-            Option<str>.None
-        } else if s.stays(t, h) is .Some(why) {
-            Option<str>.Some(why)
-        } else if s.goes(t, what_of(h)) || s.can_go(t, h) {
-            Option<str>.None
-        } else {
-            s.theirs(t, h)
-        },
-        .None => Option<str>.None,
+    let hit = on.hit
+    let why = if (s.app_of(t, hit) is .Some(i) && s.is_app(i, hit)) || s.in_trash(t, place(t, hit)) {
+        Option<str>.None
+    } else if s.stays(t, hit) is .Some(why) {
+        Option<str>.Some(why)
+    } else if s.goes(t, what_of(hit)) || s.can_go(t, hit) {
+        Option<str>.None
+    } else {
+        s.theirs(t, hit)
     }
-    let w: f32 = if on.hit is .Some(_) { 268.0 } else { 176.0 }
-    let h = 12.0 + 30.0 * rows.len().to_f32() + if on.hit is .Some(_) { 34.0 } else { 0.0 } + if why is .Some(_) { 64.0 } else { 0.0 }
+    let w: f32 = 268.0
+    let h = 46.0 + 30.0 * rows.len().to_f32() + if why is .Some(_) { 64.0 } else { 0.0 }
     // Beside the pointer, never under it, where a second click would choose something; and above it where there is no room below.
     let x = if on.x + 6.0 + w > vp.w - 4.0 { std.num.max(std.num.min(on.x - 6.0, vp.w - 4.0) - w, 4.0) } else { on.x + 6.0 }
     let y = if on.y + h > vp.h - 4.0 { std.num.max(std.num.min(on.y, vp.h - 4.0) - h, 4.0) } else { on.y }
@@ -756,7 +759,7 @@ fn context(s: State, c: Look, t: fleam.Tree, on: Context, vp: ui.Size, mut v: ui
         let away = v.scope_id().child("away")
         v.col("hold", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
             v.col("list", ui.Box { style: floating(c, 6.0, away, mut v), w: px(w) }) { mut v =>
-                if on.hit is .Some(hit) { v.row("what", ui.Box {
+                v.row("what", ui.Box {
                     w: px(w - 12.0),
                     h: px(34.0),
                     align: .Center,
@@ -766,7 +769,7 @@ fn context(s: State, c: Look, t: fleam.Tree, on: Context, vp: ui.Size, mut v: ui
                     let size = bytes(t.hit_disk(hit))
                     v.text("name", fit_name(full_name(s, t, hit), c.title, w - 44.0 - wide(size, c.text), 0u64), v.style(ink(c.title, c.ink)))
                     v.text("size", size, v.style(ink(c.text, c.dim)))
-                } }
+                }
                 for i in 0..rows.len() { choice(c, i, rows[i], i == s.choice, w - 12.0, mut v) }
                 if why is .Some(text) {
                     v.col("why", ui.Box { w: px(w - 12.0), pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>

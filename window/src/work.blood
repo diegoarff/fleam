@@ -17,10 +17,10 @@ struct Found {
 }
 
 /// A place to look at, how old what is known about it may be, and the number of the question.
-struct Site { path: str, home: str, how: fleam.Ask, visit: u64, look: u64 }
+struct Site { path: str, home: str, keep: Vec<str>, how: fleam.Ask, visit: u64, look: u64 }
 
 /// Something to change on the disk. The rows are of `got`, the tree that the user saw, with its number `no`.
-linear struct Change { got: fleam.Answer, no: u64, home: str, what: Act }
+linear struct Change { got: fleam.Answer, no: u64, home: str, settings: fleam.Settings, what: Act }
 
 enum Act {
     /// Deletes `picks` and moves `marks` to the trash. `seen` is when the user last saw what leaves.
@@ -29,7 +29,7 @@ enum Act {
 }
 
 /// Whether `picks` can go. The answer has the number of the question.
-linear struct Check { got: fleam.Answer, picks: Vec<fleam.Junk>, home: str, no: u64 }
+linear struct Check { got: fleam.Answer, picks: Vec<fleam.Junk>, home: str, settings: fleam.Settings, no: u64 }
 
 /// A tree to look for duplicates in, but not in the folders `taken`.
 linear struct Alike { got: fleam.Answer, no: u64, sorted: fleam.Sorted, taken: Vec<u32> }
@@ -198,7 +198,7 @@ priv fn Desk.show(d: Desk, site: Site, move got: fleam.Answer, mut last: Last) n
     // A saved tree is worth showing before everything about it is known; a live scan already shows its sketch.
     let quick = first && !(got.source is .Measured)
     if quick { d.tell(News.Tree { got: got.twin(d.store), no, found: .None, visit, look: site.look }) }
-    let found = find(d.store, got, site.home)
+    let found = find(d.store, got, site.home, site.keep)
     let (taken, sorted) = (dirs_of(found.junk), found.sorted.clone())
     for j in found.locked { taken.push(j.dir) }
     d.tell(if quick { News.Found { found, no } } else { News.Tree { got: got.twin(d.store), no, found: .Some(found), visit, look: site.look } })
@@ -221,7 +221,7 @@ fn check(d: Desk) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Lib
         let c = try { d.checks.recv()? } catch { std.sync.ChannelClosed { .. } => break }
         if d.checks.len() == 0u64 {
             let at = std.sys.Clock.wall().ns.to_u64()
-            let gone = fleam.reclaim(c.got, c.home, c.picks, fleam.IDLE_DAYS, [], .None, fleam.WORKERS, fleam.Sweep.new())
+            let gone = fleam.reclaim(c.got, c.home, c.picks, c.settings.idle_days, c.settings.keep, [], .None, fleam.WORKERS, fleam.Sweep.new())
             let holds: Vec<(u32, fleam.CleanRow)> = []
             for i in 0..c.picks.len() { if gone.rows[i].state != .Ready { holds.push((c.picks[i].dir, gone.rows[i].clone())) } }
             d.tell(News.Checked { holds, at, no: c.no })
@@ -240,12 +240,12 @@ fn change(d: Desk) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Pro
     let open: Option<Open> = .None
     loop {
         if d.changes.len() == 0u64 && std.mem.replace(mut open, .None) is .Some(o) { d.settle(move o); d.tell(News.Settled) }
-        let Change { got, no, home, what } = try { d.changes.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+        let Change { got, no, home, settings, what } = try { d.changes.recv()? } catch { std.sync.ChannelClosed { .. } => break }
         // What still waits when the window closes does not happen.
         if d.stop.load(.Relaxed) { fleam.Answer.release(move got); continue }
         let touched = match move what {
             .Go { picks, marks, seen } => {
-                let gone = fleam.reclaim(got, home, picks, fleam.IDLE_DAYS, marks, .Some(seen), fleam.WORKERS, d.sweep)
+                let gone = fleam.reclaim(got, home, picks, settings.idle_days, settings.keep, marks, .Some(seen), fleam.WORKERS, d.sweep)
                 let touched = gone.touched.clone()
                 d.tell(News.Gone { gone, free: room(got) })
                 touched
@@ -340,11 +340,11 @@ priv fn folder_at(path: str, home: str) -> Result<str, str> needs { std.sys.Fs, 
 }
 
 /// Finds out what there is to say about the tree of `got`. What does not need the answer of another part runs beside it.
-priv fn find(store: str, got: fleam.Answer, home: str) -> Found needs { std.sys.Fs, std.os.Libc, fleam.DiskSys, std.tasks.Tasks } {
+priv fn find(store: str, got: fleam.Answer, home: str, keep: Vec<str>) -> Found needs { std.sys.Fs, std.os.Libc, fleam.DiskSys, std.tasks.Tasks } {
     let t = got.tree()
     let sorted = fleam.sorted(t, home)
     scope {
-        let junk = fork { find_junk(t, home) }
+        let junk = fork { find_junk(t, home, keep) }
         let apps = fork { fleam.apps(t, home, sorted) }
         let most = fork { most_of(t, sorted) }
         let all = fork { shares(t, sorted, 0u32) }
@@ -367,11 +367,11 @@ priv fn find(store: str, got: fleam.Answer, home: str) -> Found needs { std.sys.
 }
 
 /// What tools can make again, without and with what is locked, and what the first holds together; and what is in the trash.
-priv fn find_junk(t: fleam.Tree, home: str) -> (Vec<fleam.Junk>, Vec<fleam.Junk>, fleam.Joint, Vec<fleam.Thrown>, u64)
+priv fn find_junk(t: fleam.Tree, home: str, keep: Vec<str>) -> (Vec<fleam.Junk>, Vec<fleam.Junk>, fleam.Joint, Vec<fleam.Thrown>, u64)
     needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, fleam.DiskSys }
 {
     let (junk, locked): (Vec<fleam.Junk>, Vec<fleam.Junk>) = ([], [])
-    for j in try { fleam.junk(t, 0u32, home, fleam.JUNK_MIN)? } catch { std.os.Errno { .. } => [] } {
+    for j in try { fleam.junk(t, 0u32, home, keep, fleam.JUNK_MIN)? } catch { std.os.Errno { .. } => [] } {
         if fleam.is_locked(t, j) { locked.push(j) } else { junk.push(j) }
     }
     let bins: Vec<u32> = []

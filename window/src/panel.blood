@@ -664,7 +664,7 @@ priv fn of_kind(s: State, i: u64, depth: u32) -> Row {
     let (name, note) = if k.rule == SAFE {
         ("Caches and old build files", "Safe to delete. Rebuilt automatically.")
     } else if k.rule == LATELY {
-        ("Active build files", "$folders, used in the last ${fleam.IDLE_DAYS} days")
+        ("Active build files", "$folders, used in the last ${s.settings.idle_days} days")
     } else {
         let kind = fleam.RULES[k.rule].kind
         (title(kind), match kind {
@@ -837,7 +837,7 @@ priv fn of_junk(s: State, t: fleam.Tree, dir: u32, depth: u32, kind: str, else_:
     r.amount = bytes(t.frees(dir))
     r.note = if kind == "" { sentence(else_) } else { kind.clone() }
     if j.idle_days(t.scanned()) is .Some(days) {
-        let used = if days < fleam.IDLE_DAYS { "changed ${ago(days)}" } else { "unchanged for ${ago(days).replace(" ago", "")}" }
+        let used = if days < s.settings.idle_days { "changed ${ago(days)}" } else { "unchanged for ${ago(days).replace(" ago", "")}" }
         let (project, inside) = project_of(t, j)
         r.title = "$project / ${std.path.file_name(inside) ?? inside}"
         r.tail = false
@@ -866,7 +866,7 @@ priv fn leaving(s: State, c: Look, t: fleam.Tree, h: fleam.Hit) -> Row {
         r.photo = photo_of(t, h)
         // The user may be at work in it.
         let at = changed_at(t, what_of(h))
-        let late = at != 0u32 && fleam.days_since(t, at) < fleam.IDLE_DAYS
+        let late = at != 0u32 && fleam.days_since(t, at) < s.settings.idle_days
         if l.junk is .None && at != 0u32 && (late || h is .Dir { .. }) {
             let age = ago(fleam.days_since(t, at))
             let up = short(s, fleam.path_text(t, around(t, h)))
@@ -906,7 +906,7 @@ fn outcome(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, tall: bool, mut v: 
         if s.load.bin > 0u64 { sum_line(c, "later", bytes(s.load.bin), "to ${bin_name()}, freed when emptied", w, mut v) }
         if tall {
             let late: Vec<fleam.Junk> = []
-            for j in s.load.picks { if is_late(t, j) { late.push(j) } }
+            for j in s.load.picks { if s.is_late(t, j) { late.push(j) } }
             let late = s.known.shared.freed(t, dirs_of(late))
             v.stack("how", ui.Box { w: px(w - 16.0), h: px(18.0) }) { mut v =>
                 // Beside the list, all about that thing has room.
@@ -973,7 +973,7 @@ fn explain(s: State, t: fleam.Tree, h: fleam.Hit) -> Told {
     for j in s.known.junk {
         if t.within(place(t, h), j.dir) {
             let rule = fleam.RULES[j.rule.to_u64()]
-            let badge = badge_of(t, j)
+            let badge = s.badge_of(t, j)
             // A part of it, and all of it when it goes with a folder around it, goes to the trash.
             let goes = s.goes(t, what_of(h))
             // What the key does while nothing is selected.
@@ -1040,8 +1040,8 @@ fn explain(s: State, t: fleam.Tree, h: fleam.Hit) -> Told {
 }
 
 /// How little anybody would miss `j`, in a few words.
-fn badge_of(t: fleam.Tree, j: fleam.Junk) -> (str, Tone) {
-    if is_late(t, j) {
+fn State.badge_of(s: State, t: fleam.Tree, j: fleam.Junk) -> (str, Tone) {
+    if s.is_late(t, j) {
         ("Used recently", .Care)
     } else if lost_with(j) is .Some(_) {
         ("Check first", .Care)

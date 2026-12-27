@@ -35,8 +35,9 @@ fn State.deeds(s: State) -> Vec<Deed> {
     out.push(Deed { sign: .Disk, name: "Open drive or folder", cap: "Ctrl O", does: .Menu })
     out.push(Deed { sign: .Refresh, name: "Rescan", cap: "F5", does: .Rescan })
     if std.os.target() is .Windows { out.push(Deed { sign: .Shield, name: "Scan as administrator", cap: "", does: .Admin }) }
-    for k in COLORS { out.push(Deed { sign: k.deed().1, name: k.deed().0, cap: if k == s.colors { "now" } else { "" }, does: .Paint { colors: k } }) }
+    for k in COLORS { out.push(Deed { sign: k.deed().1, name: k.deed().0, cap: if s.settings.theme == k.name() { "now" } else { "" }, does: .Set { name: "theme", words: .Some([k.name().clone()]) } }) }
     for z in ZOOMS { out.push(Deed { sign: z.0, name: z.1.clone(), cap: z.2.clone(), does: .Zoom { by: z.3 } }) }
+    out.push(Deed { sign: .Sliders, name: "Settings", cap: "Ctrl ,", does: .Dialog { dialog: .Settings } })
     out.push(Deed { sign: .Help, name: "Keyboard shortcuts", cap: "?", does: .Dialog { dialog: .Keys } })
     out
 }

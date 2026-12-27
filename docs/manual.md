@@ -21,6 +21,7 @@ $ fleam worktrees ~          # git worktrees, and what would be lost with each
 $ fleam grew ~               # files and directories that grew since an earlier scan
 $ fleam clean ~              # the plan: what would go, and what it frees
 $ fleam clean ~ --yes        # deletes what the last plan lists
+$ fleam settings             # the settings of both programs
 ```
 
 Add `--json` to any of them. `fleam --help` lists the commands, and `fleam clean --help` the options of one of them.
@@ -116,14 +117,43 @@ fleam refuses to delete the system, your home folder and folders that many progr
 | `E`, `C` | show in the file manager (Explorer on Windows), copy the path |
 | `O` | open a picture, a video or a PDF file |
 | F5 | scan again |
+| Ctrl+Plus, Ctrl+Minus, Ctrl+0 | make everything larger, smaller, or 100% again |
+| Ctrl+Comma | open the settings |
 | Escape | close what is open; with nothing open, stop a deletion; after that, go back a step |
 | `?` | list the keys |
 
 Tab reaches every button, and stops once at the map and once at the list. Inside those the arrows move, Enter opens and Space selects. In the search, the arrows go through what it found while the field keeps the other keys. After an arrow key, Space selects. Tab goes into the list, where the whole table applies. The right mouse button, or Shift+F10, opens a menu with the same actions.
 
-The window has three themes: light, dark, and Blood, which is near black and gray with red. In Blood, dots and lines tell the kinds of files apart, and a box of plain red is what you selected. The button beside the help button lists them, and Ctrl+K finds each by name.
+The window has three themes: light, dark, and Blood, which is near black and gray with red. In Blood, dots and lines tell the kinds of files apart, and a box of plain red is what you selected. Pick one in the settings, or with Ctrl+K and its name.
 
-The window opens with the theme, the layout and the sizes you left it with. `--theme light`, `--theme dark` or `--theme blood` picks the theme. `--below` puts the map below the list. `--show`, `--lens`, `--layers`, `--find` and `--pick` start it elsewhere.
+The window opens with the layout you left it with. `--theme` picks a theme for one time. `--below` puts the map below the list. `--show`, `--lens`, `--layers`, `--find` and `--pick` start it elsewhere.
+
+## Settings
+
+Both programs share their settings. In the window, press Ctrl+Comma or the button beside the help button. In a terminal, run `fleam settings`. A change counts at once, also in a window that is already open.
+
+```console
+$ fleam settings                       # all settings, and what each one takes
+$ fleam settings theme blood           # change one
+$ fleam settings keep ~/photos         # protect a folder
+$ fleam settings keep ~/photos --remove
+$ fleam settings theme --reset         # back to the default
+```
+
+| Name | Default | What it does |
+| --- | --- | --- |
+| `theme` | `dark` | `system`, `light`, `dark` or `blood`. `system` follows Windows, or the GNOME setting on Linux |
+| `text_size` | `100` | the size of everything in the window, from 80 to 160 percent |
+| `motion` | `full` | `reduced` shows changes without animation |
+| `previews` | `on` | `off` shows no pictures from photos, videos and PDFs |
+| `start` | `home`, on Windows `disk` | what the window opens: `home`, `disk`, `last` for the folder it showed last, or the path of a folder |
+| `review` | `risky` | when the Delete key opens the review: for `risky` items, or `always` |
+| `idle_days` | `14` | how many days a project must be unchanged before its build files are safe to delete |
+| `keep` | none | protected folders |
+
+fleam never deletes, moves or empties a protected folder, anything in it, or a folder around it. In the window, the menu of the right mouse button protects a folder too.
+
+The settings are in `~/.config/fleam/settings.json`, or in `fleam` in `XDG_CONFIG_HOME` when that is set, or in `%APPDATA%\fleam` on Windows. The file holds only what differs from the defaults. Set `FLEAM_CONFIG` to keep it in another folder. While fleam cannot read the file, neither program deletes anything.
 
 ## Speed
 
@@ -181,14 +211,15 @@ Saved scans live in `~/.cache/fleam`, or in `fleam` in `XDG_CACHE_HOME` when tha
 
 fleam finds rebuildable directories by the rules in [`cli/src/rules.blood`](../cli/src/rules.blood). Each rule names what brings the directory back. A matching name is not enough. `node_modules` needs a `package.json` beside it, and a git checkout around it or a lockfile beside it, so the packages of an installed program do not count. The caches of Python need such a project around them too. The caches of browsers, and of apps that are made with one, are known by two names in a row, such as `Cache/Cache_Data`. Nor does what was built in a git clone in a hidden folder or in `AppData`, because plugins of editors and other programs live there and run it. Linked worktrees in such places do count, because agents work in them. Except for the trash and what is left of an earlier deletion, fleam leaves out directories under 1 MiB.
 
-`fleam clean` takes only the kinds marked safe, and only from projects where no file changed for 14 days, what was built or installed there included. fleam looks at the whole git checkout for that, also when you ask about a part of it. Browsers, models, packages that projects and tools run from, the trash and other caches that may hold something you want go only when you name them with `--kind`.
+`fleam clean` takes only the kinds marked safe, and only from projects where no file changed for 14 days (the setting `idle_days`), what was built or installed there included. fleam looks at the whole git checkout for that, also when you ask about a part of it. Browsers, models, packages that projects and tools run from, the trash and other caches that may hold something you want go only when you name them with `--kind`.
 
 `fleam clean` saves the plan that it prints, and `--yes` deletes only what the last plan for that folder lists, however old the plan is. Each combination of `--kind` and `--idle` has a plan of its own. What is gone leaves the plan, and a plan with nothing to delete counts as none. If there is no plan for the options, `--yes` only makes one. `plan` in the JSON is the ID of the plan. With `--yes --plan ID`, fleam deletes nothing when another program has made a different plan since, and shows the new one. When the disk that the folder is on is so full that no plan can be saved, `--yes` deletes what a plan would list.
 
 Right before it deletes, fleam checks each directory again. It leaves a directory alone and prints the reason in these cases:
 
 - The directory is no longer the one that was scanned, or something inside it came or went since.
-- Its project is in use again: a file in it changed within the last 14 days, or within the days that `--idle` gives.
+- Its project is in use again: a file in it changed within the last 14 days, or within the days that `--idle` or the setting `idle_days` gives.
+- It is in a protected folder, or holds one.
 - A mount point sits inside it.
 - It holds a repository of git, Mercurial, Jujutsu or Subversion, or git tracks files in it, or fleam cannot read which files git tracks. The trash and caches in which a tool keeps checkouts itself, such as `~/.cargo/git`, are not checked. fleam reads this from git's own files and runs no git command in your projects.
 - Its git worktree is locked.

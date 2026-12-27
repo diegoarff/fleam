@@ -122,8 +122,6 @@ pub struct JunkList { origin: Origin, frees: u64, more: u64, junk: Vec<JunkRow> 
 @derive(std.Json)
 pub struct Grown { origin: Origin, since_seconds: u64, before: u64, now: u64, more: u64, grew: Vec<GrewRow> }
 
-/// How long a project must have been quiet before `clean` takes its build output and packages.
-pub const IDLE_DAYS: u64 = 14u64
 /// Rebuildable directories smaller than this are not worth a row.
 pub const JUNK_MIN: u64 = 1_048_576u64
 
@@ -279,7 +277,7 @@ pub fn by_kind(t: Tree, all: Vec<Junk>) -> Vec<KindRow> {
     out
 }
 
-pub fn overview(t: Tree, home: [u8], top: u32, move from: Origin, want: u64) -> Overview needs { std.os.Libc, std.sys.Fs, DiskSys } fails { std.os.Errno } {
+pub fn overview(t: Tree, home: [u8], own: Settings, top: u32, move from: Origin, want: u64) -> Overview needs { std.os.Libc, std.sys.Fs, DiskSys } fails { std.os.Errno } {
     let rows: Vec<DirRow> = []
     let s = sorted(t, home)
     let units: Vec<u32> = []
@@ -294,9 +292,9 @@ pub fn overview(t: Tree, home: [u8], top: u32, move from: Origin, want: u64) -> 
     let most = spots(t, top, units, want)
     for d in most { rows.push(dir_row(t, home, d)) }
     let all: Vec<Junk> = []
-    for j in junk(t, top, home, JUNK_MIN)? { if t.disk(j.dir) >= JUNK_MIN || j.is_safe() { all.push(j) } }
+    for j in junk(t, top, home, own.keep, JUNK_MIN)? { if t.disk(j.dir) >= JUNK_MIN || j.is_safe() { all.push(j) } }
     let take: Vec<u32> = []
-    for j in all { if chosen(j, [], IDLE_DAYS, t.scanned()) { take.push(j.dir) } }
+    for j in all { if chosen(j, [], own.idle_days, t.scanned()) { take.push(j.dir) } }
     let (files, named): (Vec<FileRow>, Map<u64, str>) = ([], models(t))
     for f in large_files(t, top, want / 2u64, 0u64, 0xFFFF_FFFFu32) { files.push(file_row(t, home, f, named)) }
     let trees = worktrees(t, top)
@@ -316,7 +314,7 @@ pub fn overview(t: Tree, home: [u8], top: u32, move from: Origin, want: u64) -> 
         unseen: unseen(t, top),
         junk: by_kind(t, all),
         clean_frees: freed(t, take, []),
-        clean_idle_days: IDLE_DAYS,
+        clean_idle_days: own.idle_days,
         worktrees: trees.len(),
         worktree_frees: freed(t, trees, []),
         files,
@@ -364,11 +362,11 @@ pub fn type_list(t: Tree, top: u32, move from: Origin, want: u64) -> Types {
 }
 
 /// The largest `want` folders under `top` that a tool can rebuild: only of `kinds` when given, and in projects quiet for `idle` days.
-pub fn junk_list(t: Tree, home: [u8], top: u32, move from: Origin, kinds: Vec<str>, idle: u64, want: u64) -> JunkList
+pub fn junk_list(t: Tree, home: [u8], keep: Vec<str>, top: u32, move from: Origin, kinds: Vec<str>, idle: u64, want: u64) -> JunkList
     needs { std.sys.Fs, std.os.Libc, DiskSys } fails { std.os.Errno }
 {
     let (rows, dirs): (Vec<JunkRow>, Vec<u32>) = ([], [])
-    for j in junk(t, top, home, JUNK_MIN)? {
+    for j in junk(t, top, home, keep, JUNK_MIN)? {
         let r = junk_row(t, j)
         let wanted = if kinds.len() == 0u64 { t.disk(j.dir) >= JUNK_MIN || r.safe } else { kinds.contains(r.kind) }
         if !wanted || (r.idle_days ?? idle) < idle { continue }
@@ -395,7 +393,7 @@ pub fn app_list(t: Tree, home: [u8], top: u32, move from: Origin, idle: u64, wan
 
 pub fn copy_list(t: Tree, home: [u8], top: u32, move from: Origin, want: u64) -> Copies needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, DiskSys } fails { std.os.Errno } {
     let taken: Vec<u32> = []
-    for j in junk(t, top, home, JUNK_MIN)? { taken.push(j.dir) }
+    for j in junk(t, top, home, [], JUNK_MIN)? { taken.push(j.dir) }
     let all = copies(t, sorted(t, home), top, taken, true, mut Map.new())
     let l = Copies { origin: from, min_file: COPY_MIN, wasted: 0u64, more: all.len().saturating_sub(want), groups: [] }
     let named = models(t)

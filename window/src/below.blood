@@ -94,7 +94,7 @@ fn State.reason(s: State, t: fleam.Tree, h: fleam.Hit) -> (str, Tone) {
         if s.dir != 0u32 && dir == s.dir { return ("On the map", .Plain) }
         if s.junk_of(dir) is .Some(j) {
             let kind = title(fleam.RULES[j.rule.to_u64()].kind)
-            return if is_safe(t, j) { ("$kind, safe", .Good) } else if is_late(t, j) { ("$kind, used recently", .Care) } else { (kind, .Plain) }
+            return if s.is_safe(t, j) { ("$kind, safe", .Good) } else if s.is_late(t, j) { ("$kind, used recently", .Care) } else { (kind, .Plain) }
         }
         if s.app_of(t, h) is .Some(i) && s.is_app(i, h) {
             let a = s.known.apps[i]
@@ -398,11 +398,11 @@ priv fn of_kind_card(s: State, c: Look, t: fleam.Tree, at: u64, w: f32, h: f32, 
     let k = s.load.kinds[at]
     let r = row_for(s, c, t, Line { item: .Kind { rule: k.rule }, depth: 0u32 })
     let j = k.rows[0]
-    let (badge, tone) = badge_of(t, j)
+    let (badge, tone) = s.badge_of(t, j)
     let says = if k.rule == SAFE {
-        "Caches, and build files of projects unchanged for ${fleam.IDLE_DAYS} days. Rebuilt automatically."
+        "Caches, and build files of projects unchanged for ${s.settings.idle_days} days. Rebuilt automatically."
     } else if k.rule == LATELY {
-        "Build files of projects changed in the last ${fleam.IDLE_DAYS} days. The next build recreates them and takes longer."
+        "Build files of projects changed in the last ${s.settings.idle_days} days. The next build recreates them and takes longer."
     } else if again(j) == 2u64 {
         "${purpose(fleam.RULES[k.rule].kind)}. They can't be rebuilt."
     } else {

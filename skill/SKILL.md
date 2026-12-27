@@ -11,7 +11,7 @@ description: Find what fills a disk and free it with the `fleam` command. Use wh
 
 1. **Look.** Run `fleam ~ --json`. When `disk` is far below `origin.volume.used`, the rest is outside `~`, so ask about `/` too. Done when you can say where the space is (`spots`, `files`) and what comes back (`clean_frees`, and `junk` by kind).
 2. **Drill** into anything large you cannot explain: `fleam ls DIR --json`. `fleam grew ~ --max-age 0 --json` names the files and directories that grew since an earlier scan. That scan can be from any day, and `since_seconds` says how long ago it was. The command exits 1 when no saved scan is more than ten minutes old. The first time it saves one, so ask again later.
-3. **Plan.** Run `fleam clean ~ --json`. Without `--yes` it deletes nothing. Rows with `"state": "ready"` would go. For every other `state`, `why` says why fleam leaves that row alone. `plan` is the ID of this plan. Each path with its own `--kind` and `--idle` keeps its own plan, so you can look at several before you delete. Projects changed in the last 14 days have no row; `fleam junk ~ --json` lists them with their `idle_days`.
+3. **Plan.** Run `fleam clean ~ --json`. Without `--yes` it deletes nothing. Rows with `"state": "ready"` would go. For every other `state`, `why` says why fleam leaves that row alone. `plan` is the ID of this plan. Each path with its own `--kind` and `--idle` keeps its own plan, so you can look at several before you delete. Projects changed in the last 14 days, or in as many as the setting `idle_days` says, have no row; `fleam junk ~ --json` lists them with their `idle_days`.
 4. **Delete** with the same command plus `--yes --plan ID`, once the user has agreed to that plan. fleam then takes only what that plan listed, and leaves alone whatever changed since. With `"done": false` in the answer nothing was deleted: another plan took the place of yours, or nothing in it was ready. Show the user the new one, and do what `next` says. `plan` is `null` when nothing is ready or the disk is too full to save a plan. In the second case `--yes` alone deletes what is ready. For only some of its rows, run `fleam clean ROW_PATH --yes --plan ID` for each, with the same `--kind` and `--idle` as the plan. A row that is `in-use` can go later, with a new plan. Report `frees` from this answer as what was deleted, and `origin.volume.avail` as what is free now. Do not subtract one `avail` from another, because other programs write in the meantime. Inside WSL, read "Windows and WSL" first.
 
 If the plan frees too little, offer these to the user by name and size. Each can hold something they want:
@@ -25,6 +25,12 @@ If the plan frees too little, offer these to the user by name and size. Each can
 - Large things with a `fix`. `spots` and `files` say in `about` what a well-known folder or file is, such as the AI model that a file belongs to, and in `fix` how to make it smaller. The user runs it, because most need a setting or a restart.
 
 When the user would rather choose, open the window: `fleam-window ~`, or `fleam-window.exe C:/`. It deletes nothing before the user confirms a list. `--find "videos >1gb >1y"` opens it on a search.
+
+## Settings
+
+`fleam settings --json` lists what the user has set for the command and the window, and what each setting takes. `fleam settings NAME VALUE` changes one, also in an open window, and `--reset` brings back its default. Change a setting only when the user asks for it.
+
+`keep` lists folders that fleam never deletes. `fleam settings keep DIR` adds one, and with `--remove` it takes one out. Never take one out, or delete what is in it another way, unless the user names that folder and says so.
 
 ## Read the numbers
 

@@ -190,8 +190,8 @@ pub fn at_path(t: Tree, path: [u8]) -> Option<u32> {
 }
 
 /// Every rebuildable directory under `top` with at least `min` allocated bytes, and the trash and what is left of a deletion whatever their size, largest first.
-/// None is inside another, and none is the root, whose folder the tree does not know.
-pub fn junk(t: Tree, top: u32, home: [u8], min: u64) -> Vec<Junk> needs { std.sys.Fs, std.os.Libc, DiskSys } fails { std.os.Errno } {
+/// Those that `keep` names, or that hold or are in one of its folders, are left out. None is inside another, and none is the root, whose folder the tree does not know.
+pub fn junk(t: Tree, top: u32, home: [u8], keep: Vec<str>, min: u64) -> Vec<Junk> needs { std.sys.Fs, std.os.Libc, DiskSys } fails { std.os.Errno } {
     let slash = if std.os.target() is .Windows { std.os.DirFd.from_raw(-1i32) } else { std.os.DirFd.open_path_bytes(b"/", true)? }
     defer std.os.DirFd.close_quiet(move slash)
     let buf = std.bytes.Bytes.new()
@@ -257,6 +257,11 @@ pub fn junk(t: Tree, top: u32, home: [u8], min: u64) -> Vec<Junk> needs { std.sy
         if hit is .Some(j) { out.push(j) }
         // A folder called `build` that nothing rebuilds is one like any other.
         d = if hit is .Some(_) || made(t.name(d)) { t.end(d) } else { d + 1u32 }
+    }
+    if keep.len() > 0u64 {
+        let rest: Vec<Junk> = []
+        for j in out { if !is_kept(keep, path_text(t, j.dir)) { rest.push(j) } }
+        out = rest
     }
     out.sort_unstable_by(|a: Junk, b: Junk| -> std.Ordering { t.frees(b.dir).cmp(t.frees(a.dir)).then(a.dir.cmp(b.dir)) })
     out

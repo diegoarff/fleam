@@ -597,7 +597,7 @@ fn layers(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, p: f32, mut m: Scene
             .Up { button: .Left } => .Send(Msg.Land { hit: if s.spin.moved || !s.spin.held { .None } else { hit } }),
             .Cancel => .Send(Msg.Land { hit: .None }),
             .Down { button: .Right, .. } => if hit is .Some(hit) {
-                .Send(Msg.Ask { about: Context { hit: .Some(hit), x: ev.rect.x + ev.x, y: ev.rect.y + ev.y } })
+                .Send(Msg.Ask { about: Context { hit, x: ev.rect.x + ev.x, y: ev.rect.y + ev.y } })
             } else {
                 .Pass
             },

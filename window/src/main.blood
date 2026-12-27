@@ -3,7 +3,7 @@ namespace fleamwindow
 
 @derive(cli.Command)
 struct Args {
-    @cli.Command(value_name: "THEME", help: "Theme: light, dark, or blood (default: last used)")
+    @cli.Command(value_name: "THEME", help: "Theme for this time: system, light, dark, or blood (default: the setting)")
     priv theme: Option<str>,
     @cli.Command(value_name: "TAB", help: "Initial tab: clean, review, tree, files, types, apps, growth, worktrees, or trash")
     priv show: Option<str>,
@@ -25,13 +25,13 @@ struct Args {
     priv headless_render: Option<str>,
     @cli.Command(value_name: "N", help: "Exit after N frames")
     priv frames: Option<u64>,
-    @cli.Command(positional: true, value_name: "PATH", help: "Directory to open (default: home folder, or its drive on Windows)")
+    @cli.Command(positional: true, value_name: "PATH", help: "Directory to open (default: the setting start)")
     priv path: Option<cli.RawOperand>,
 }
 
-/// How the window was left, for the next time. The panel is 0 wide, and the list above the map 0 high, when nobody changed it.
+/// How the window was left, for the next time, and the folder that it showed. The panel is 0 wide, and the list above the map 0 high, when nobody changed it.
 @derive(std.Json, Eq)
-priv struct Left { theme: str, wide: u64, table: bool, zoom: u64 = 1000u64, below: bool = false, high: u64 = 0u64 }
+priv struct Left { path: str = "", wide: u64 = 0u64, table: bool = false, below: bool = false, high: u64 = 0u64 }
 
 priv const TABS: [(str, Tab); 9] = [
     ("clean", .Clean), ("review", .Clean), ("tree", .Tree), ("files", .Files), ("types", .Types), ("apps", .Apps), ("growth", .Growth),
@@ -188,11 +188,21 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
                 s.awaits = .Some((name, path, 40u64))
             } else { s.stuck = .Some((name, path)); s.dialog = .Some(.Stuck) }
         },
-        .Chosen { path } => { s.choosing = false; if path is .Some(p) { s.on(if got is .Some(a) { .Some(a.tree()) } else { .None }, Msg.Place { path: p }) } },
-        .Unable { why } => { if s.choosing { s.wrong = why } else { s.say(why, true) }; s.choosing = false },
+        .Chosen { path } => { s.choosing = false; if path is .Some(path) { s.want.push(.Visit { path }) } },
+        .Unable { why } => {
+            // The panel with the settings has no field for a path.
+            if !s.choosing { s.say(why, true) } else if s.chosen_for == "" { s.wrong = why } else { s.say("No folder picker available. Run: fleam settings ${s.chosen_for} FOLDER", true) }
+            s.choosing = false
+        },
         .Visited { to } => match to {
-            .Ok(path) => s.on(if got is .Some(a) { .Some(a.tree()) } else { .None }, Msg.Place { path }),
-            .Err(why) => s.wrong = why,
+            .Ok(path) => if s.chosen_for == "keep" {
+                let all = fleam.without(s.settings.keep, path)
+                all.push(path)
+                s.want.push(.Set { name: s.chosen_for.clone(), words: .Some(all) })
+            } else if s.chosen_for != "" {
+                s.want.push(.Set { name: s.chosen_for.clone(), words: .Some([path]) })
+            } else { s.on(if got is .Some(a) { .Some(a.tree()) } else { .None }, Msg.Place { path }) },
+            .Err(why) => if s.chosen_for == "" { s.wrong = why } else { s.say(why, true) },
         },
         .Failed { why, .. } => {
             s.busy = .No
@@ -325,16 +335,6 @@ pub fn main() -> u8 {
             return 1u8
         }
         let home = fleam.home_dir()
-        let given = if args.path is .Some(p) {
-            p.path.to_str_lossy()
-        } else if std.os.target() is .Windows && home.len() > 2u64 {
-            "${home[..2u64]}/"
-        } else {
-            home.clone()
-        }
-        let path = try { fleam.resolved(if std.os.target() is .Windows { fleam.from_home(given, home) } else { given })? } catch {
-            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("fleam-window: no such directory: $given"); return 1u8 },
-        }
         let lens: Lens = match args.lens {
             "kind" => .Kind, "age" => .Age, "growth" => .Growth,
             _ => { std.sys.Stdio.eprintln("fleam-window: unknown lens '${args.lens}'; use kind, age, or growth"); return 2u8 },
@@ -343,10 +343,21 @@ pub fn main() -> u8 {
         let still = args.headless_render.is_some()
         let kept = std.path.join(store, "window.json")
         // A picture does not depend on the last time.
-        let left = Left { theme: "dark", wide: 0u64, table: false }
+        let left = Left {}
         if !still { left = try { std.json.decode<Left>(std.sys.Fs.read_text(kept)?)? } catch { _ => left } }
-        let theme = args.theme ?? left.theme.clone()
-        let .Some(colors) = colors_of(theme) else { std.sys.Stdio.eprintln("fleam-window: unknown theme '$theme'; use light, dark, or blood"); return 2u8 }
+        let ledger = Ledger { file: fleam.settings_file(), theme: args.theme.clone() }
+        // Whoever only gets a picture gets the same one everywhere. What is wrong with the file is said once the window is there.
+        let settings = fleam.Settings {}
+        if !still { settings = try { fleam.read_settings(ledger.file)? } catch { fleam.Unfit { .. } => settings } }
+        if args.theme is .Some(theme) {
+            if !fleam.SETTINGS[0].fits(theme) { std.sys.Stdio.eprintln("fleam-window: unknown theme '$theme'; use ${fleam.SETTINGS[0].takes()}"); return 2u8 }
+            settings.theme = theme.clone()
+        }
+        let given = if args.path is .Some(p) { p.path.to_str_lossy() } else { settings.starts_at(home, left.path) }
+        let path = try { fleam.resolved(if std.os.target() is .Windows { fleam.from_home(given, home) } else { given })? } catch {
+            // A folder that the settings name can be gone.
+            std.sys.IoError { .. } => if args.path is .None { home.clone() } else { std.sys.Stdio.eprintln("fleam-window: no such directory: $given"); return 1u8 },
+        }
         let tab: Option<Tab> = .None
         for i in TABS { if i.0 == (args.show ?? "clean") { tab = .Some(i.1) } }
         let .Some(tab) = tab else { std.sys.Stdio.eprintln("fleam-window: unknown tab '${args.show ?? ""}'; see 'fleam-window --help'"); return 2u8 }
@@ -355,14 +366,14 @@ pub fn main() -> u8 {
             folder: path.clone(),
             path,
             home,
-            colors,
+            colors: colors_for(settings.theme),
+            settings,
             tab,
             lens,
             layers: args.layers,
             wide,
             table: left.table,
             bench: Bench { on: args.below || left.below, high: if left.high == 0u64 { .None } else { .Some(left.high.to_f32()) } },
-            zoom: std.num.clamp(left.zoom, 800u64, 1600u64),
             still,
             want: [.Look { max_age: fleam.ANY_AGE }, .Measure],
         }
@@ -379,8 +390,8 @@ pub fn main() -> u8 {
             // Git, the bytes of large files and the dialogs of the system take long, and none of them holds up the rest.
             let runners = fork { std.tasks.parallel_for(RUNNERS) { _ => run_errands(desk, git) } }
             let makers = fork { std.tasks.parallel_for(MAKERS) { _ => make_photos(cache, desk.shots, desk.prints) } }
-            run(mut s, args, desk)
-            let now = Left { theme: s.colors.name().clone(), wide: (s.wide ?? 0.0).to_u64(), table: s.table, zoom: s.zoom, below: s.bench.on, high: (s.bench.high ?? 0.0).to_u64() }
+            run(mut s, args, mut ledger, desk)
+            let now = Left { path: s.folder.clone(), wide: (s.wide ?? 0.0).to_u64(), table: s.table, below: s.bench.on, high: (s.bench.high ?? 0.0).to_u64() }
             if !still && now != left { let _ = try { std.sys.Fs.write_atomic(kept, std.json.encode(now))? } catch { std.sys.IoError { .. } => {} } }
             if !still {
                 // The window is gone by now. A deletion ends between two files, and a scan with a whole tree saved; whoever else is still in a
