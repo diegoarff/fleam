@@ -815,6 +815,9 @@ priv fn State.move_to(mut s: State, place: str) {
     s.visit += 1u64
     s.top()
     s.rows.stays = []
+    s.rows.opened = Map.new()
+    s.copies = .None
+    s.proof = Proof {}
     // An answer about the place before must not count here.
     s.load = Load { asks: s.load.asks + 1u64 }
     s.trees = Trees {}
