@@ -819,7 +819,15 @@ priv fn tray(s: State, c: Look, t: fleam.Tree, at: Pulse, said: bool, w: f32, na
                 }
                 return
             },
-            .Left => { news(s, c, false, w - 100.0, narrow, mut v); push(mut v, c, "next", "Done", .Main, .None, "", .Hug, Msg.Back); return },
+            .Left => { 
+                let again = if narrow { "Retry" } else { "Review again" }
+                news(s, c, false, w - wide(again, c.title) - 140.0, narrow, mut v)
+                v.row("do", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                    push(mut v, c, "again", again, .Quiet, .None, "", .Hug, Msg.Retry)
+                    push(mut v, c, "next", "Done", .Main, .None, "", .Hug, Msg.Back)
+                }
+                return
+            },
             .Choose => {},
         }
         let total = bytes(s.load.frees + s.load.bin)
@@ -948,7 +956,7 @@ priv fn news(s: State, c: Look, said: bool, w: f32, narrow: bool, mut v: ui.View
     let undo = note.offers
     let stayed = s.stage is .Choose && s.left.len() > 0u64
     // What went to the trash is still on the disk. While something is selected, that comes first.
-    let empties = undo && !s.any() && s.load.cleared is .None && s.known.thrown_count > 0u64 && !(s.tab is .Trash)
+    let empties = undo && !(narrow && s.stage is .Left) && !s.any() && s.load.cleared is .None && s.known.thrown_count > 0u64 && !(s.tab is .Trash)
     v.row("news", ui.Box { w: .Hug, align: .Center, gap: 12.0 }) { mut v =>
         let won = if note.won > 0u64 && !said { "${bytes(note.won)} freed" } else { "" }
         let text = note.text.clone()
@@ -1280,6 +1288,8 @@ priv fn lost(s: State, c: Look, vp: ui.Size, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, Msg.Quit)
     v.key(ui.KeyIn.F { n: 5u8 }, ui.Mods {}, Msg.Rescan)
     v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods { cmd: true }, Msg.Rescan)
+    v.key(ui.KeyIn.Left, ui.Mods { opt: true }, Msg.Past)
+    v.key(ui.KeyIn.Right, ui.Mods { opt: true }, Msg.Future)
     let w = std.num.min(440.0, vp.w - 48.0)
     v.col("lost", ui.Box { w: px(vp.w), h: px(vp.h), align: .Center, justify: .Center }) { mut v =>
         v.col("words", ui.Box { w: px(w), gap: 10.0 }) { mut v =>
@@ -1287,10 +1297,12 @@ priv fn lost(s: State, c: Look, vp: ui.Size, mut v: ui.View<Msg>) {
             v.spacer("room", px(1.0), px(4.0))
             v.text("why", s.lost, v.style(ink(c.big, c.ink)))
             v.text("where", fit(s.path, c.text, w, true), v.style(ink(c.text, c.dim)))
-            if s.lost == "Scan stopped" {
-                v.row("again", ui.Box { w: .Hug }) { mut v => push(mut v, c, "rescan", "Scan again", .Main, .Some(.Refresh), "", .Hug, Msg.Rescan) }
+            v.row("then", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+                if s.before.len() > 0u64 { push(mut v, c, "past", "Back", .Quiet, .Some(.Left), "", .Hug, Msg.Past) }
+                if s.after.len() > 0u64 { push(mut v, c, "future", "Forward", .Quiet, .Some(.Right), "", .Hug, Msg.Future) }
+                if s.lost == "Scan stopped" { push(mut v, c, "rescan", "Scan again", .Main, .Some(.Refresh), "", .Hug, Msg.Rescan) }
             }
-            v.spacer("then", px(1.0), px(8.0))
+            v.spacer("below", px(1.0), px(8.0))
             place_rows(s, c, w, 0u64, true, mut v)
             other(s, c, w, mut v)
         }

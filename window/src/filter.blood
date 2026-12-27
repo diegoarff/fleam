@@ -134,7 +134,7 @@ fn State.sift(mut s: State, t: fleam.Tree) {
     s.filter.files = files
     s.filter.small = small
     s.filter.add_up(t)
-    if s.filter.by.len() > 1u64 && s.filter.legend is .Some(_) && s.filter.count[s.dir.to_u64()] == 0u32 {
+    if s.filter.legend is .Some(_) && s.filter.count[s.dir.to_u64()] == 0u32 {
         s.pick_out(t, .None)
         s.say("No items match the selected filter. Filter cleared.", false)
         s.sift(t)

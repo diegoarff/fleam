@@ -190,6 +190,9 @@ fn stands(item: Item) -> bool { !(item is .Head { .. } | .Note { .. } | .Why { .
 
 fn hit_at(item: Item) -> Option<fleam.Hit> { if item is .At { what } { hit_of(what) } else { .None } }
 
+/// The same, also for what could not be deleted and is still there.
+fn State.hit_in(s: State, t: fleam.Tree, item: Item) -> Option<fleam.Hit> { if item is .Left { at } { hit_by(t, s.left[at].path) } else { hit_at(item) } }
+
 fn State.row_of(s: State, h: fleam.Hit) -> Option<u64> {
     let item = Item.At { what: what_of(h) }
     for i in 0..s.rows.lines.len() { if s.rows.lines[i].item == item { return .Some(i) } }
@@ -287,7 +290,8 @@ fn State.relist(mut s: State, t: fleam.Tree) {
             .Types => s.list_types(t, types),
             .Apps => s.list_apps(t),
             .Growth => s.list_growth(t),
-            .Trash => for h in s.known.thrown { if t.within(place(t, h.hit), s.dir) { s.push(.At { what: what_of(h.hit) }, 0u32) } },
+            // There is one, wherever the user comes from.
+            .Trash => for h in s.known.thrown { s.push(.At { what: what_of(h.hit) }, 0u32) },
             .Worktrees => s.list_worktrees(t),
         }
     }
@@ -302,7 +306,7 @@ fn State.sum(s: State, t: fleam.Tree, list: List) -> Sum {
     match list {
         .Trash => {
             let dirs: Vec<u32> = []
-            for j in s.load.trash { if t.within(j.dir, s.dir) { dirs.push(j.dir) } }
+            for j in s.load.trash { if s.tab is .Trash || t.within(j.dir, s.dir) { dirs.push(j.dir) } }
             if dirs.len() > 0u64 { out = Sum { count: s.known.thrown_count, disk: s.known.shared.freed(t, dirs) } }
         },
         .Worktrees => {
@@ -573,7 +577,7 @@ fn State.regain(mut s: State, t: fleam.Tree, back: Option<str>, stood: bool) {
         row = s.stop(s.rows.spot.to_i64(), 1i64)
         if row is .None { row = s.stop(s.rows.lines.len().to_i64() - 1i64, -1i64) }
     }
-    if row is .Some(i) { s.stand_at(i) }
+    if row is .Some(i) { s.stand_at(i); s.pick = hit_at(s.rows.lines[i].item) }
 }
 
 /// Puts the keys at row `i`, and shows it.
@@ -584,7 +588,7 @@ priv fn State.stand(mut s: State, t: fleam.Tree, i: u64) {
     s.rows.focus = true
     s.rows.spot = i
     s.rows.cursor = .Some(s.rows.lines[i].item)
-    s.pick = hit_at(s.rows.lines[i].item)
+    s.pick = s.hit_in(t, s.rows.lines[i].item)
     if s.pick is .Some(h) && s.stage is .Choose { s.show_around(t, h) }
     s.see(s.rows.spot)
 }

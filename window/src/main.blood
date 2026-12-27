@@ -103,7 +103,7 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
             s.load.asked = false
             if s.awaits is .Some((name, path, _)) && fleam.at_path(next.tree(), path) is .None { s.say("$name uninstalled.", false); s.awaits = .None }
             if move got is .Some(old) {
-                if std.mem.replace(mut s.asked, false) && !first && !s.note.offers {
+                if std.mem.replace(mut s.asked, false) && !first {
                     let (was, now) = (old.tree().disk(0u32), next.tree().disk(0u32))
                     s.say(
                         if std.num.max(now, was) - std.num.min(now, was) < 1_000_000u64 {
@@ -124,6 +124,7 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
         .Found { found, .. } => if got is .Some(a) { if s.busy is .Looking { s.busy = .No }; s.found(a.tree(), move found) },
         .Copies { groups, no } => if got is .Some(a) { s.alike = no; s.copies = .Some(groups); s.settle(a.tree()); s.relist(a.tree()) },
         .Gone { gone, free } => {
+            let stopped = s.work.stopping
             let (did, back) = s.ended()
             s.free = free
             for r in gone.rows {
@@ -139,7 +140,7 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
                     if r.state == .Partly && fleam.at_path(a.tree(), r.path) is .Some(d) { gone.rows[i].frees = a.tree().frees(d).saturating_sub(r.frees) }
                 }
             }
-            s.came(gone, did, back)
+            s.came(gone, did, back, stopped)
             if got is .Some(a) { s.trace(a.tree()); s.count(a.tree()); s.relist(a.tree()); s.leave_emptied(a.tree()) }
         },
         .Back { moved, left, free } => { let _ = s.ended(); s.free = free; s.returned(moved, left) },
@@ -163,7 +164,8 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
             for h in holds { changed = changed || h.1.state == .Changed; s.load.holds.insert(h.0, "${h.1.why ?? ""}") }
             // What has changed since the scan is worth another scan, once.
             if changed && !s.load.fresh {
-                if s.busy is .No | .Looking { s.load.fresh = true; s.want.push(.Look { max_age: 0u64 }) }
+                s.load.fresh = true
+                if s.busy is .No | .Looking { s.want.push(.Look { max_age: 0u64 }) }
             } else {
                 s.load.checked = true
                 s.load.seen = at
@@ -225,7 +227,7 @@ priv fn State.ended(mut s: State) -> (Doing, bool) {
     let rest: Vec<Doing> = []
     for i in 1..s.work.queue.len() { rest.push(s.work.queue[i]) }
     s.work.queue = rest
-    if !s.works() { s.work.frees = 0u64; s.work.items = 0u64 }
+    if !s.works() { s.work.frees = 0u64; s.work.items = 0u64; s.work.stopping = false }
     let back = s.undoes == .Some(0u64)
     s.undoes = if s.undoes is .Some(i) && i > 0u64 { .Some(i - 1u64) } else { .None }
     (did, back)
@@ -243,8 +245,8 @@ priv fn State.is_at_rest(s: State) -> bool {
     s.stage is .Choose && !s.search.on && !s.menu && !s.any() && s.dialog is .None && s.context is .None && s.pick is .None
 }
 
-/// Says what became of a deletion, and puts what it moved `back` if so.
-priv fn State.came(mut s: State, gone: fleam.Gone, did: Doing, back: bool) {
+/// Says what became of a deletion, which the user may have `halted`, and puts what it moved `back` if so.
+priv fn State.came(mut s: State, gone: fleam.Gone, did: Doing, back: bool, halted: bool) {
     let kept: Vec<fleam.CleanRow> = []
     let missing: Vec<str> = []
     let (count, bin): (u64, u64) = (0u64, 0u64)
@@ -265,7 +267,8 @@ priv fn State.came(mut s: State, gone: fleam.Gone, did: Doing, back: bool) {
     let there = if count == 1u64 { s.brief(last) } else { many(count, "item") }
     let size = if gone.frees == 0u64 { "" } else { " (${bytes(bin)})" }
     let went = if count == 0u64 { "" } else { "Moved $there$size to ${bin_name()}." }
-    let stopped = s.work.stopping && kept.len() > 0u64
+    let stopped = halted && kept.len() > 0u64
+    s.left = []
     if kept.len() == 1u64 && !stopped && did is .Tossing { .. } { s.say("Skipped ${s.brief(kept[0].path)}: ${kept[0].why ?? ""}.", true) } else {
         let already = if missing.len() == 0u64 {
             ""
@@ -303,8 +306,9 @@ priv fn State.came(mut s: State, gone: fleam.Gone, did: Doing, back: bool) {
 /// Says what became of putting `moved` back; `left` had to stay.
 priv fn State.returned(mut s: State, moved: Vec<fleam.Moved>, left: Vec<fleam.Moved>) {
     let back = moved.len() - left.len()
-    if back > 0u64 { s.back = .Some(moved[0].was.clone()) }
+    for m in moved { if s.back is .None && !left.any(|l: fleam.Moved| -> bool { l.now == m.now }) { s.back = .Some(m.was.clone()) } }
     if s.stage is .Left { s.end_review() }
+    s.left = []
     s.note = Note {}
     let name = if moved.len() == 1u64 { s.brief(moved[0].was) } else { "" }
     s.say(
@@ -317,6 +321,8 @@ priv fn State.returned(mut s: State, moved: Vec<fleam.Moved>, left: Vec<fleam.Mo
         },
         left.len() > 0u64,
     )
+    // The user can make room for them and try again.
+    if left.len() > 0u64 { s.undo.push(left.clone()); s.word.offers = true; s.keep_word() }
 }
 
 pub fn main() -> u8 {

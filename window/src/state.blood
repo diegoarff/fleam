@@ -360,7 +360,7 @@ fn State.file_name(s: State, t: fleam.Tree, f: u64) -> str {
 
 /// Shows `dir`; the user can go back from there.
 fn State.enter(mut s: State, t: fleam.Tree, dir: u32) {
-    if dir != s.dir { s.remember(); s.past.push(s.dir); s.future = []; s.after = [] }
+    if dir != s.dir { s.remember(); s.past.push(s.dir); s.future = []; s.after = []; s.note.won = 0u64 }
     s.go(t, dir)
 }
 
@@ -471,6 +471,8 @@ priv fn nearest(old: fleam.Tree, new: fleam.Tree, d: u32) -> u32 {
 
 /// Moves everything that names a row of `was` to the same thing in `now`.
 fn State.moved(mut s: State, was: fleam.Tree, now: fleam.Tree) {
+    // The list is about another folder when the one shown is gone.
+    if follow_dir(was, now, s.dir) is .None && !(s.tab is .Tree) && !s.search.on { s.top() }
     s.dir = nearest(was, now, s.dir)
     s.search.from = nearest(was, now, s.search.from)
     if s.pick is .Some(h) { s.pick = follow(was, now, h) }
@@ -544,7 +546,7 @@ enum Msg {
     Step { hit: fleam.Hit }, Mark, Mark1 { hit: fleam.Hit }, Reach { hit: fleam.Hit }
     /// Shows all about the picked thing in a low panel, and closes what is said about it.
     Full, Drop
-    Flip { rule: u64 }, Clear, Goal { bytes: u64 }, Extra, All, KeepAll, Review, Back, Go, Stop, Stayed, Undo, Restore { hit: fleam.Hit }
+    Flip { rule: u64 }, Clear, Goal { bytes: u64 }, Extra, All, KeepAll, Review, Back, Go, Stop, Stayed, Retry, Undo, Restore { hit: fleam.Hit }
     /// Moves the picked thing to the trash, or adds it to what is selected and reviews that.
     Toss, Add
     Dialog { dialog: Dialog }, Yes
@@ -685,6 +687,7 @@ fn State.on(mut s: State, t: Option<fleam.Tree>, msg: Msg) {
             for i in 0..s.work.queue.len() { if s.work.queue[i].tosses() { last = .Some(i) } }
             if last is .Some(_) {
                 s.undoes = last
+                s.say("Will be restored once it has moved.", false)
             } else if s.load.cleared is .Some((chosen, marked, goal)) {
                 s.load.chosen = chosen.clone()
                 s.load.marked = marked.clone()
@@ -911,6 +914,8 @@ fn State.on_tree(mut s: State, t: fleam.Tree, msg: Msg) {
             if s.pick is .Some(_) {
                 s.on(.Some(t), .Drop)
                 s.rows.cursor = .None
+            } else if s.is_won() {
+                s.note = Note {}
             } else if s.filter.only {
                 s.filter.only = false
             } else if s.filter.legend is .Some(_) {
