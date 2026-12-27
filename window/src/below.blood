@@ -118,7 +118,8 @@ fn bench(s: State, c: Look, t: fleam.Tree, volume: fleam.Volume, at: Pulse, w: f
     if s.no != 0u64 { table(s, c, t, at.now, w, high, mut m, mut v) } else { aside(s, c, t, at, w, high, mut m, mut v) }
     edge(s, c, HEADER + BAR_ROW, w, GAP, mut v)
     v.col("names", ui.Box { w: px(w), h: px(NAMES) }) { mut v => legend_row(s, c, t, parts(s, c, t, volume, false), w, false, false, mut v) }
-    map(s, c, t, w, h - high - GAP - NAMES, mut m, mut v)
+    let tall = h - high - GAP - NAMES
+    map(s, c, t, w, tall, tall, mut m, mut v)
     m.roomy = roomy(w, most)
 }
 

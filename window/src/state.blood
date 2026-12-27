@@ -209,6 +209,8 @@ struct State {
     bench: Bench = Bench {}
     grip: Grip = .Off
     context: Option<Context> = .None
+    /// The first of the names above the map that is shown there, when they do not all fit.
+    names: u64 = 0u64
     /// The row of that menu, or of the places, that the keys are at; or the first row of the help that is in sight.
     choice: u64 = 0u64
     menu: bool = false
@@ -366,6 +368,7 @@ fn State.enter(mut s: State, t: fleam.Tree, dir: u32) {
 
 fn State.go(mut s: State, t: fleam.Tree, dir: u32) {
     let same = dir == s.dir
+    if !same { s.names = 0u64 }
     s.dir = dir
     // A deletion can bring the user to where the way back or forward would lead.
     drop_last(mut s.past, dir)
@@ -426,6 +429,7 @@ priv fn State.came_from(mut s: State, t: fleam.Tree, from: u32) {
 
 /// Goes to where `h` is, when the map shows another place.
 fn State.show_around(mut s: State, t: fleam.Tree, h: fleam.Hit) {
+    if h == (fleam.Hit.Dir { dir: s.dir }) { return }
     let d = place(t, h)
     if h is .Dir { .. } && d != 0u32 { d = t.parent(d) }
     if !t.within(d, s.dir) { s.enter(t, d) }
@@ -539,6 +543,18 @@ fn State.goals(s: State) -> Vec<str> {
     out
 }
 
+/// The folders around the one shown that the menu of a narrow window leads to, the nearest first.
+fn State.around(s: State, t: Option<fleam.Tree>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let .Some(t) = t else { return out }
+    let (d, goals) = (s.dir, s.goals())
+    while s.bench.narrow && d != 0u32 && out.len() < 4u64 {
+        d = t.parent(d)
+        if d != 0u32 && !goals.contains(fleam.path_text(t, d)) { out.push(d) }
+    }
+    out
+}
+
 @derive(Eq)
 enum Msg {
     Enter { dir: u32 }, Up, Past, Future, Wheel { into: Option<u32>, at: u64 }, Pick { hit: fleam.Hit }, Open, Over { over: Option<Over> }, Shine { on: Shine }, Rested
@@ -557,12 +573,14 @@ enum Msg {
     Search, Query { text: str }, Results, Shut
     /// Puts a part into the search, or takes it out; picks a kind or an age, or lets it go; shows only what fits, or everything again.
     Narrow { word: str }, Legend { by: Sift }, Only
+    /// Shows other names above the map, `by` further on.
+    Names { by: u64 }
     /// A click on a row of the list, and a step to another one.
     Press { row: u64 }, Move { by: i64, mark: bool }
     Sort { by: By }, Toggle { dir: u32 }, Spread { rule: u64 }, Fold, Unfold, Type { ext: Option<str> }
     Scroll { to: f32 }, Hold { by: Option<f32>, to: f32 }, Grip { grip: Grip }, Wide { wide: Option<f32> }, Columns
-    /// Puts the map below the list, or beside it again; and gives the list above it a height.
-    Below, High { high: Option<f32> }
+    /// Puts the map below the list, or beside it again; takes the keys from one to the other; and gives the list above it a height.
+    Below, Swap, High { high: Option<f32> }
     Menu, Typed { text: str }, Visit, Choose { to: str }, Again, Ask { about: Context }, Choice { by: i64 }, Do, Place { path: str }
     /// Makes everything in the window one step larger or smaller, or by 0 as large as at first.
     Zoom { by: i64 }
@@ -614,6 +632,8 @@ fn State.on(mut s: State, t: Option<fleam.Tree>, msg: Msg) {
         .Grip { grip } => s.grip = grip,
         .Wide { wide } => { s.wide = wide; s.table = false },
         .Columns => s.table = !s.table,
+        .Names { by } => s.names += by,
+        .Swap => s.search.typing = false,
         .Below => s.switch_place(),
         .High { high } => s.bench.high = high,
         .Ask { about } => {
@@ -627,11 +647,12 @@ fn State.on(mut s: State, t: Option<fleam.Tree>, msg: Msg) {
         .Drop => { s.pick = .None; s.full = false },
         .Choice { by } => {
             if s.dialog is .Some(_) { s.choice = std.num.max(s.choice.to_i64() + by, 0i64).to_u64(); return }
-            let n = if s.context is .Some(on) { s.offers(t, on).len().to_i64() } else { s.goals().len().to_i64() }
+            let n = if s.context is .Some(on) { s.offers(t, on).len().to_i64() } else { (s.around(t).len() + s.goals().len()).to_i64() }
             if n > 0i64 { s.choice = ((s.choice.to_i64() + by + n) % n).to_u64() }
         },
         .Lens { lens } => {
             s.lens = lens
+            s.names = 0u64
             if t is .Some(t) { s.pick_out(t, .None) }
         },
         // The keys go along to what changed.
@@ -653,7 +674,9 @@ fn State.on(mut s: State, t: Option<fleam.Tree>, msg: Msg) {
             s.chosen_for = ""
             s.want.push(.Visit { path: s.typed.clone() })
         } else {
-            let all = s.goals()
+            let all: Vec<str> = []
+            if t is .Some(t) { for d in s.around(.Some(t)) { all.push(fleam.path_text(t, d)) } }
+            for goal in s.goals() { all.push(goal.clone()) }
             if s.choice < all.len() { s.on(t, .Place { path: all[s.choice].clone() }) }
         },
         .Choose { to } => if !s.choosing { s.choosing = true; s.chosen_for = to.clone(); s.wrong = ""; s.want.push(.Choose) },
@@ -862,7 +885,7 @@ fn State.on_tree(mut s: State, t: fleam.Tree, msg: Msg) {
                 if !s.in_layers() { s.pick = .None }
             }
         },
-        .Land { hit } => { s.spin.held = false; if hit is .Some(hit) { s.on_tree(t, .Pick { hit }) } },
+        .Land { hit } => { s.spin.held = false; s.spin.hit = hit is .Some(_); if hit is .Some(hit) { s.on_tree(t, .Pick { hit }) } },
         .Pick { hit } => {
             s.rows.focus = false
             s.pick = .Some(hit)

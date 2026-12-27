@@ -106,12 +106,12 @@ fn page(s: State, c: Look, t: fleam.Tree, volume: fleam.Volume, at: Pulse, vp: u
         ribbon(s, c, t, volume, free, at, w, ribbon_h, narrow, bare || below, mut v)
         if bare { aside(s, c, t, at, w, body_h, mut m, mut v) } else if narrow {
             let map_h = std.f32.round(std.num.min(body_h * 0.32, w * 0.6))
-            // The list pushes most of the map up when it scrolls.
+            // The list pushes most of the map up when it scrolls, but not from under the pointer that picks something there.
             let most = map_h - 56.0
-            let to = std.num.min(s.rows.scroll, most)
+            let to = if !s.rows.focus && s.pick is .Some(_) { 0.0 } else { std.num.min(s.rows.scroll, most) }
             let up = std.f32.round(std.num.clamp(if s.still { to } else { v.spring("up", to, ui.motion.SWIFT) }, 0.0, most))
             v.stack("fold", ui.Box { w: px(w), h: px(map_h - up), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-                map(s, c, t, w, map_h, mut m, mut v)
+                map(s, c, t, w, map_h, map_h - up, mut m, mut v)
             }
             v.spacer("gap", px(1.0), px(GAP))
             aside(s, c, t, at, w, body_h - map_h + up - GAP, mut m, mut v)
@@ -119,7 +119,7 @@ fn page(s: State, c: Look, t: fleam.Tree, volume: fleam.Volume, at: Pulse, vp: u
             let table = s.table && s.tab is .Tree | .Files | .Types
             let side = std.num.clamp(if table { 700.0 } else { s.wide ?? std.num.clamp(std.f32.round(w * 0.32), 352.0, 460.0) }, 326.0, w - 340.0)
             v.row("body", ui.Box { w: px(w), h: px(body_h) }) { mut v =>
-                map(s, c, t, w - side - GAP, body_h, mut m, mut v)
+                map(s, c, t, w - side - GAP, body_h, body_h, mut m, mut v)
                 edge(s, c, GAP + w, GAP, body_h, mut v)
                 aside(s, c, t, at, side, body_h, mut m, mut v)
             }
@@ -219,6 +219,7 @@ priv fn keys(s: State, mut v: ui.View<Msg>) {
     if s.stage is .Choose {
         v.key(ui.KeyIn.F { n: 10u8 }, ui.Mods { shift: true }, Msg.Ask { about: over_row(s, v.vp(), s.about() ?? fleam.Hit.Dir { dir: s.dir }) })
     }
+    v.key(ui.KeyIn.F { n: 6u8 }, plain, Msg.Swap)
     if !typing { v.key(ui.KeyIn.Space, plain, Msg.Mark) }
     if typing {
         // The other keys write.
@@ -253,10 +254,10 @@ priv fn keys(s: State, mut v: ui.View<Msg>) {
 }
 
 /// The keys that the window knows, for the list of them; the first half beside the second.
-priv const KEYS: [(str, str); 25] = [
+priv const KEYS: [(str, str); 26] = [
     ("Space", "Select or unselect"), ("Shift Up, Down", "Select range"), ("Ctrl A", "Select all in search or filter"), ("R", "Review selection"), ("Ctrl Enter", "Confirm delete in review"), ("Delete", "Move to Trash or add to review"),
     ("Ctrl Z", "Undo"), ("Arrows", "Move selection"), ("Enter", "Open folder"), ("Backspace", "Go up a folder"),
-    ("Alt Left, Right", "Back and forward"), ("/ or Ctrl K", "Search or run command"), ("Ctrl O", "Open drive or folder"), ("1 2 3", "Switch tab"), ("L", "Color map by kind or age"), ("V", "Toggle flat or layered map"), ("M", "Move map below or beside list"),
+    ("Alt Left, Right", "Back and forward"), ("/ or Ctrl K", "Search or run command"), ("Ctrl O", "Open drive or folder"), ("1 2 3", "Switch tab"), ("L", "Color map by kind or age"), ("V", "Toggle flat or layered map"), ("M", "Move map below or beside list"), ("F6", "Switch between list and map"),
     ("S or Ctrl S", "Toggle matching items only"), ("Ctrl +, -, 0", "Zoom text in, out, or reset"), ("Ctrl ,", "Open settings"),
     ("E", "Show in files"), ("O", "Open image, video, or PDF"), ("C", "Copy path"), ("F5", "Rescan"), ("Escape", "Close, stop deleting, or go up"),
 ]
@@ -610,7 +611,7 @@ priv fn ribbon(s: State, c: Look, t: fleam.Tree, volume: fleam.Volume, free: str
 
 /// What the colors of the map stand for, and how it is drawn. With `two`, a narrow window has a line more for the names that need it.
 fn legend_row(s: State, c: Look, t: fleam.Tree, all: Vec<Part>, w: f32, narrow: bool, two: bool, mut v: ui.View<Msg>) {
-    let parts = on_map(s, c, t, all, narrow)
+    let parts = rotated(on_map(s, c, t, all, narrow), s.names)
     let layered = s.roomy && !narrow
     let only = only_room(s, c, narrow)
     let set = if s.no == 0u64 { 0.0 } else { signs_w(s.lenses().len()) + 10.0 + if layered { signs_w(2u64) + 8.0 } else { 0.0 } }
@@ -626,6 +627,16 @@ fn legend_row(s: State, c: Look, t: fleam.Tree, all: Vec<Part>, w: f32, narrow: 
     let rest = w - set - only - 24.0
     if two { v.row("names", ui.Box { w: px(w), h: px(20.0), align: .Center }) { mut v => legend(s, c, parts, 0u64, first, true, mut v) } }
     let to = named(c, parts, first, narrow, rest)
+    // The one that is picked does not hide.
+    for i in to..parts.len() {
+        if s.filter.legend is .None || parts[i].sift != s.filter.legend { continue }
+        let next = parts.slice(0u64, first)
+        next.push(parts[i].clone())
+        for k in first..parts.len() { if k != i { next.push(parts[k].clone()) } }
+        parts = next
+        to = named(c, parts, first, narrow, rest)
+        break
+    }
     v.row("legend", ui.Box { w: px(w), h: px(26.0), align: .Center, justify: if narrow { .SpaceBetween } else { .Start }, gap: 8.0 }) { mut v =>
         if narrow { legend(s, c, parts, first, to, true, mut v) }
         v.row("set", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
@@ -662,6 +673,13 @@ fn legend_row(s: State, c: Look, t: fleam.Tree, all: Vec<Part>, w: f32, narrow: 
         if leads && disk_of(s) is .Some(path) { told_button(mut v, c, "whole", look, c.dim, "", "", .Place { path }) }
         if s.no > 0u64 { only_button(s, c, false, mut v) }
     }
+}
+
+/// `all` from number `by` on, and then those before it.
+priv fn rotated(all: Vec<Part>, by: u64) -> Vec<Part> {
+    let out: Vec<Part> = []
+    for i in 0..all.len() { out.push(all[(i + by) % all.len()].clone()) }
+    out
 }
 
 /// Of `all`, the parts of the disk, those whose names stand above the map: where a filter needs the room, only those that are on it.
@@ -747,7 +765,7 @@ priv fn legend(s: State, c: Look, parts: Vec<Part>, from: u64, to: u64, narrow: 
             let long = wide(rest, c.small) + 14.0
             let style = v.style(ui.Style { bg: .Some(c.raised), hover_bg: .Some(mix(c.raised, c.ink, 0.1)), radius: c.corner(6.0), focus_for: v.scope_id().child("rest") })
             v.stack("rest", ui.Box { style, w: px(long), h: px(22.0) }) { mut v =>
-                part_click(parts[to], mut v)
+                v.on_click(Msg.Names { by: to })
                 v.describe(0u8, names)
                 let _ = v.paint_text(rest, ui.PaintText { at: ui.Rect.new(7.0, 2.0, long, 18.0), color: c.dim, font: c.small })
                 hint(mut v, c, names, "", if narrow { 0.5 } else { 1.0 }, long, .Below)
@@ -841,7 +859,7 @@ priv fn tray(s: State, c: Look, t: fleam.Tree, at: Pulse, said: bool, w: f32, na
         // Beside a message, a narrow window has room for the sum only on the button.
         let go = if some && narrow && (told || works) { "Review $total" } else { "Review" }
         // The button for the next step stays where it is when something is selected.
-        let next = std.num.max(if safe > 0u64 { wide(main, c.title) + 24.0 } else { 0.0 }, wide(go, c.title) + if narrow { 24.0 } else { 44.0 })
+        let next = std.num.max(if safe > 0u64 { wide(main, c.title) + 32.0 } else { 0.0 }, wide(go, c.title) + if narrow { 24.0 } else { 44.0 })
         // What offers a button stands with the other buttons.
         let beside = told && !narrow && (some || note.offers || s.left.len() > 0u64)
         v.row("sum", ui.Box { w: .Hug, align: .Center, gap: 12.0 }) { mut v =>
@@ -1184,6 +1202,7 @@ priv fn ask(c: Look, question: str, path: str, says: str, yes: str, how: Push, w
 /// The other places to look at: each disk, the home folder, and any other folder. In a narrow window also the folders on the way to the one shown.
 priv fn places(s: State, c: Look, tree: Option<fleam.Tree>, free: u64, vp: ui.Size, mut v: ui.View<Msg>) {
     let w = std.num.min(340.0, vp.w - 2.0 * GAP)
+    let up = s.around(tree)
     v.stack("menu", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: true }), w: px(vp.w), h: px(vp.h) }) { mut v =>
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Shut)
         v.rect("away", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: px(vp.w), h: px(vp.h) })
@@ -1191,11 +1210,17 @@ priv fn places(s: State, c: Look, tree: Option<fleam.Tree>, free: u64, vp: ui.Si
         let away = v.scope_id().child("away")
         v.col("hold", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: GAP, top: HEADER - 6.0 } }) { mut v =>
             v.col("list", ui.Box { style: floating(c, 6.0, away, mut v), w: px(w), gap: 2.0 }) { mut v =>
-                if vp.w < NARROW && s.dir != 0u32 && tree is .Some(t) {
-                    let d = t.parent(s.dir)
-                    while d != 0u32 {
-                        v.row_at("above", d.to_u64(), ui.Box {
-                            style: v.style(ui.Style { hover_bg: .Some(c.raised), radius: c.corner(6.0), pad: ui.Insets.xy(10.0, 0.0), focus_for: v.id_at("above", d.to_u64()) }),
+                if tree is .Some(t) {
+                    for i in 0..up.len() {
+                        let d = up[i]
+                        v.row_at("above", i, ui.Box {
+                            style: v.style(ui.Style {
+                                bg: if s.typed == "" && s.choice == i { .Some(c.raised) } else { .None },
+                                hover_bg: .Some(c.raised),
+                                radius: c.corner(6.0),
+                                pad: ui.Insets.xy(10.0, 0.0),
+                                focus_for: v.id_at("above", i),
+                            }),
                             w: px(w - 12.0),
                             h: px(32.0),
                             align: .Center,
@@ -1205,10 +1230,9 @@ priv fn places(s: State, c: Look, tree: Option<fleam.Tree>, free: u64, vp: ui.Si
                             icon(mut v, "up", .Folder, 14.0, c.dim)
                             v.text("name", fit(name_of(s, t, d), c.title, w - 60.0, true), v.style(ink(c.title, c.ink)))
                         }
-                        d = t.parent(d)
                     }
                 }
-                place_rows(s, c, w - 12.0, free, true, mut v)
+                place_rows(s, c, w - 12.0, free, .Some(up.len()), mut v)
                 other(s, c, w - 12.0, mut v)
             }
         }
@@ -1236,13 +1260,13 @@ priv fn other(s: State, c: Look, w: f32, mut v: ui.View<Msg>) {
     }
 }
 
-/// The disks and the home folder, to go to; with `keys` the arrows choose one. The disk of the place shown has `free` bytes left, when that is known.
-priv fn place_rows(s: State, c: Look, w: f32, free: u64, keys: bool, mut v: ui.View<Msg>) {
+/// The disks and the home folder, to go to; with `keys` the arrows choose one, after that many other rows. The disk of the place shown has `free` bytes left, when that is known.
+priv fn place_rows(s: State, c: Look, w: f32, free: u64, keys: Option<u64>, mut v: ui.View<Msg>) {
     let (goals, here) = (s.goals(), disk_of(s) ?? "")
     for i in 0..goals.len() {
         let path = goals[i]
-        if path == s.path && !keys { continue }
-        let on = keys && s.typed == "" && s.choice == i
+        if path == s.path && keys is .None { continue }
+        let on = keys is .Some(n) && s.typed == "" && s.choice == n + i
         let room: Option<fleam.Volume> = .None
         for d in s.disks { if d.0 == path { room = .Some(if free > 0u64 && here == path { fleam.Volume { avail: free, ..d.1 } } else { d.1 }) } }
         v.col_at("place", i, ui.Box {
@@ -1303,7 +1327,7 @@ priv fn lost(s: State, c: Look, vp: ui.Size, mut v: ui.View<Msg>) {
                 if s.lost == "Scan stopped" { push(mut v, c, "rescan", "Scan again", .Main, .Some(.Refresh), "", .Hug, Msg.Rescan) }
             }
             v.spacer("below", px(1.0), px(8.0))
-            place_rows(s, c, w, 0u64, true, mut v)
+            place_rows(s, c, w, 0u64, .Some(0u64), mut v)
             other(s, c, w, mut v)
         }
     }
@@ -1365,5 +1389,5 @@ priv fn measuring(s: State, c: Look, w: f32, at: Pulse, mut v: ui.View<Msg>) {
     }
     v.spacer("room", px(1.0), px(10.0))
     v.text("or", "Or open", v.style(ink(c.small, c.faint)))
-    place_rows(s, c, w, 0u64, false, mut v)
+    place_rows(s, c, w, 0u64, .None, mut v)
 }

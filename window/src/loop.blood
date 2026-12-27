@@ -326,6 +326,7 @@ priv fn State.answer(mut s: State, t: Option<fleam.Tree>, msg: Msg, mut cmds: ui
     // The ring goes along with what the keys move.
     if !s.typing() && s.rows.lines.len() > 0u64 && msg is .Move { .. } | .Fold | .Unfold { cmds.focus(s.list) }
     if msg is .Step { .. } | .Reach { .. } { cmds.focus(s.chart) }
+    if msg is .Swap { cmds.focus(if s.rows.focus && !s.typing() { s.chart } else { s.list }) }
     let menu = s.menu
     let (over, searched) = (s.covered(), s.search.on)
     let query = s.search.text.clone()

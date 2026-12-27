@@ -1457,6 +1457,16 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             return 0;
         }
 
+        // The thumb buttons go back and forward, as Alt with an arrow does.
+        case WM_XBUTTONDOWN:
+            (void)push_event_shell(s, (HostEvent){
+                .kind = EV_KEY,
+                .mods = UI_MOD_OPT,
+                .a = GET_XBUTTON_WPARAM(wp) == XBUTTON1 ? UI_KEY_LEFT : UI_KEY_RIGHT,
+                .t_ns = mono_ns(),
+            });
+            return TRUE;
+
         case WM_MOUSEWHEEL: {
             uint32_t mods = win_current_mods();
             uint64_t ts = mono_ns();

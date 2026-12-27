@@ -578,6 +578,9 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t, 
         push_point(s, s->ptr_down ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
     } else if (button == 0x111u) {
         push_point(s, state == WL_POINTER_BUTTON_STATE_PRESSED ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st) | BUTTON_RIGHT, s->ptr_x, s->ptr_y);
+    } else if (state == WL_POINTER_BUTTON_STATE_PRESSED && (button == 0x113u || button == 0x114u)) {
+        // The thumb buttons go back and forward, as Alt with an arrow does.
+        ui_linux_push(s, (HostEvent){ .kind = EV_KEY, .mods = MOD_ALT, .a = button == 0x113u ? 0xF702 : 0xF703, .t_ns = mono_ns() });
     }
 }
 // Wayland scrolls down by positive points; the Mac's deltas run the other way, a wheel notch at 24.
