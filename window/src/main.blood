@@ -83,8 +83,8 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
                 s.pick = .None
                 s.past = []
                 s.future = []
+                s.rows.opened = Map.new()
             }
-            if first { s.rows.opened = Map.new(); s.copies = .None; s.proof = Proof {} }
             s.free = next.volume.avail
             s.busy = if found is .None { .Looking } else { .No }
             if !s.works() && !s.work.open { s.work.paths = [] }
