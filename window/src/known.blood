@@ -145,15 +145,7 @@ fn State.locked_of(s: State, dir: u32) -> Option<fleam.Junk> {
 }
 
 /// The app that `h` is, or is part of.
-fn State.app_of(s: State, t: fleam.Tree, h: fleam.Hit) -> Option<u64> {
-    let best: Option<u64> = .None
-    for i in 0..s.known.apps.len() {
-        if t.within(place(t, h), s.known.apps[i].dir) && (best is .None || (best is .Some(b) && t.within(s.known.apps[i].dir, s.known.apps[b].dir))) {
-            best = .Some(i)
-        }
-    }
-    best
-}
+fn State.app_of(s: State, t: fleam.Tree, h: fleam.Hit) -> Option<u64> { fleam.app_of(t, s.known.apps, h) }
 
 /// Whether `h` is the whole folder of app `i`.
 fn State.is_app(s: State, i: u64, h: fleam.Hit) -> bool { h == (fleam.Hit.Dir { dir: s.known.apps[i].dir }) }
@@ -254,29 +246,7 @@ fn State.stays(s: State, t: fleam.Tree, h: fleam.Hit) -> Option<str> {
 }
 
 /// Why `h` is better left to its own program, which uninstalls it or makes it smaller; or `None`.
-fn State.theirs(s: State, t: fleam.Tree, h: fleam.Hit) -> Option<str> {
-    if s.app_of(t, h) is .Some(i) {
-        let a = s.known.apps[i]
-        return .Some(if s.is_app(i, h) { "uninstall this ${if a.game { "game" } else { "app" }} instead" } else { "part of ${a.name}; uninstall ${a.name} instead" })
-    }
-    if h is .Dir { dir } {
-        let held: Vec<u64> = []
-        for i in 0..s.known.apps.len() { if t.within(s.known.apps[i].dir, dir) && s.known.apps[i].dir != dir { held.push(i) } }
-        if held.len() == 1u64 { return .Some("contains ${s.known.apps[held[0]].name}; uninstall it instead") }
-        if held.len() > 1u64 {
-            let name = if held.any(|i: u64| -> bool { !s.known.apps[i].game }) { "apps" } else { "games" }
-            return .Some("contains ${held.len()} $name (including ${s.known.apps[held[0]].name}); uninstall them instead")
-        }
-    }
-    // What a tool keeps its own records of, or a folder around it that is.
-    let known = if h is .File { file } { fleam.known_file(t, s.home, file) } else { Option<u64>.None }
-    let d = place(t, h)
-    while known is .None && d != 0u32 { known = fleam.known_dir(t, s.home, d); d = t.parent(d) }
-    if known is .Some(i) && fleam.KNOWN[i].what != "" && fleam.KNOWN[i].fix != "" && fleam.KNOWN[i].sort is .Machines | .Games | .Apps | .Projects {
-        return .Some("${fleam.KNOWN[i].what}. ${sentence(fleam.KNOWN[i].fix)}")
-    }
-    .None
-}
+fn State.theirs(s: State, t: fleam.Tree, h: fleam.Hit) -> Option<str> { .Some(quoted(fleam.theirs(t, s.home, s.known.apps, h)?)) }
 
 /// Something that leaves and that [[State.risk]] warns of, or `None`: the disk of a virtual computer, or a file whose copies all leave.
 fn State.riskiest(s: State, t: fleam.Tree) -> Option<fleam.Hit> {

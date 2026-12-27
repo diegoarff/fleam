@@ -4,15 +4,15 @@ namespace fleam
 pub const VERSION: str = "0.2.0"
 
 @derive(cli.Command)
-priv struct Shared {
+struct Shared {
     @cli.Command(help: "Output JSON")
-    priv json: bool,
+    json: bool,
     @cli.Command(value_name: "SECONDS", default: "600", help: "Reuse saved scan up to this age if disk usage changed by < 1 GiB (0 rescans)")
-    priv max_age: u64,
+    max_age: u64,
     @cli.Command(help: "Full rescan, ignoring saved scan")
-    priv full: bool,
+    full: bool,
     @cli.Command(help: "Windows: scan the whole drive as administrator (includes system folders)")
-    priv admin: bool,
+    admin: bool,
 }
 
 /// A kind that [[RULES]] name.
@@ -54,6 +54,12 @@ priv enum Cmd {
         top: u64,
         @cli.Command(default: "0", value_name: "DAYS", help: "Only files unchanged for this many days")
         older: u64,
+        @cli.Command(value_name: "DAYS", help: "Only files changed within this many days")
+        newer: Option<u64>,
+        @cli.Command(value_name: "EXT", help: "Only files with this extension, such as mp4 (repeatable)")
+        ext: Vec<str>,
+        @cli.Command(help: "Leave out files in rebuildable directories and in the trash, which 'fleam junk' lists")
+        skip_junk: bool,
         @cli.Command(positional: true, value_name: "PATH", help: "Directory to search")
         path: Option<cli.RawOperand>,
     },
@@ -111,10 +117,23 @@ priv enum Cmd {
         idle: Option<u64>,
         @cli.Command(help: "Delete items in the last plan (creates a plan if none exists)")
         yes: bool,
-        @cli.Command(value_name: "ID", help: "Require this plan ID (requires --yes)")
+        @cli.Command(value_name: "ID", require: "yes", help: "Require this plan ID")
         plan: Option<str>,
+        @cli.Command(value_name: "PATH", require: "plan", help: "Delete only this row of the plan, or those in this directory (repeatable)")
+        only: Vec<str>,
         @cli.Command(positional: true, value_name: "PATH", help: "Directory to clean")
         path: Option<cli.RawOperand>,
+    },
+    @cli.Command(help: "List what is in the trash; move files and folders there, or put them back")
+    Trash {
+        @cli.Command(short: "n", default: "40", value_name: "N", help: "Number of rows")
+        top: u64,
+        @cli.Command(long: "move", conflicts: "restore", require: "paths", help: "Move the given files and folders to the trash")
+        toss: bool,
+        @cli.Command(require: "paths", help: "Put them back; PATH is where one was, or where it is in the trash")
+        restore: bool,
+        @cli.Command(positional: true, value_name: "PATH", help: "Files or folders; without --move or --restore, any path on the disk to list (default: home directory)")
+        paths: Vec<str>,
     },
     @cli.Command(help: "Show or change settings, which the window uses too")
     Settings {
@@ -134,14 +153,17 @@ priv fn Cmd.path(c: Cmd) -> Option<cli.RawOperand> {
     match c {
         .Show { path, .. } | .Ls { path, .. } | .Files { path, .. } | .Types { path, .. } | .Junk { path, .. } => path.clone(),
         .Apps { path, .. } | .Copies { path, .. } | .Worktrees { path } | .Grew { path, .. } | .Clean { path, .. } => path.clone(),
-        .Settings { .. } => .None,
+        .Trash { .. } | .Settings { .. } => .None,
     }
 }
 
 @derive(cli.Command)
 priv struct Cli { priv shared: Shared, priv cmd: Cmd }
 
-priv enum Fault {
+/// What a deletion or a look at the trash asks for: the disk as it is now.
+fn Shared.now() -> Shared { Shared { json: false, max_age: 0u64, full: false, admin: false } }
+
+enum Fault {
     Declined,
     NoTable,
     NotText { path: str },
@@ -152,11 +174,16 @@ priv enum Fault {
     NoBase,
 }
 
-/// The absolute path the operand names, without symlinks.
-priv fn target(path: Option<cli.RawOperand>, home: str) -> str needs { std.sys.Fs, DiskSys } fails { Fault } {
+/// What the operand says, or the current folder without one.
+priv fn operand(path: Option<cli.RawOperand>) -> str fails { Fault } {
+    let .Some(p) = path else { return "." }
     // As text, a name that is not text could be the name of another folder.
-    if path is .Some(p) && !p.path.is_valid_utf8() { fail Fault.NotText { path: p.path.to_str_lossy() } }
-    let given = if path is .Some(p) { p.path.to_str_lossy() } else { "." }
+    if !p.path.is_valid_utf8() { fail Fault.NotText { path: p.path.to_str_lossy() } }
+    p.path.to_str_lossy()
+}
+
+/// The absolute path of the folder `given`, without symlinks.
+priv fn target(move given: str, home: str) -> str needs { std.sys.Fs, DiskSys } fails { Fault } {
     try { resolved(if std.os.target() is .Windows { from_home(given, home) } else { given })? } catch {
         std.sys.IoError { kind, .. } => {
             match kind {
@@ -183,7 +210,7 @@ priv fn tell(meter: Meter, over: std.sync.Channel<bool>) needs { std.sys.Stdio }
 }
 
 /// Answers for `path` as the options ask.
-priv fn ask(path: str, home: str, store: str, shared: Shared) -> Answer
+fn ask(path: str, home: str, store: str, shared: Shared) -> Answer
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, DiskSys } fails { Fault }
 {
     let how = Ask { max_age: std.num.min(shared.max_age, ANY_AGE - 1u64), full: shared.full, workers: WORKERS }
@@ -271,13 +298,27 @@ fn run(c: Cli, home: str, store: str, color: bool) -> str
         return page.text()
     }
     let own = read_settings(settings_file())?
-    let path = target(c.cmd.path(), home)?
+    if c.cmd is .Trash { top, toss, restore, paths } {
+        if toss || restore {
+            let r = if toss { toss_all(paths, home, store, own.keep)? } else { put_back(paths, home, store) }
+            if c.shared.json { return std.json.encode(r) }
+            page.tossed(r)
+            return page.text()
+        }
+        let l = trash_list(target(if paths.len() > 0u64 { paths[0].clone() } else { home.clone() }, home)?, home, store, top)?
+        if c.shared.json { return std.json.encode(l) }
+        page.trash(l)
+        return page.text()
+    }
+    let path = target(operand(c.cmd.path())?, home)?
     if c.cmd is .Grew { .. } && is_young(store, path, std.sys.Clock.wall().ns.to_u64()) { fail Fault.NoBase }
     let got = ask(path, home, store, c.shared)?
     defer Answer.release(move got)
     let json = c.shared.json
-    if c.cmd is .Clean { kind, idle, yes, plan, .. } {
-        let r = cleaned(mut got, path, home, store, names(kind), idle ?? own.idle_days, own.keep, yes, plan)?
+    if c.cmd is .Clean { kind, idle, yes, plan, only, .. } {
+        let tops: Vec<str> = []
+        for o in only { tops.push(absolute(o, home)) }
+        let r = cleaned(mut got, path, home, store, names(kind), idle ?? own.idle_days, own.keep, yes, plan, tops)?
         if json { return std.json.encode(r) }
         page.cleaned(r)
         return page.text()
@@ -301,10 +342,16 @@ fn run(c: Cli, home: str, store: str, color: bool) -> str
             if json { return std.json.encode(l) }
             page.listing(l)
         },
-        .Files { top: n, older, .. } => {
-            let l = file_list(t, home, top, move from, older, n)
+        .Files { top: n, older, newer, ext, skip_junk, .. } => {
+            let which = Wanted { older, newer, exts: [], outside: if skip_junk { made_in(t, top, home)? } else { [] } }
+            for e in ext {
+                let own = ext_of("a.$e")
+                if own == "" { fail Unfit { why: "not a file extension: $e" } }
+                which.exts.push(own)
+            }
+            let l = file_list(t, home, top, move from, which, n)
             if json { return std.json.encode(l) }
-            page.files(l, older)
+            page.files(l)
         },
         .Types { top: n, .. } => {
             let l = type_list(t, top, move from, n)
@@ -338,7 +385,7 @@ fn run(c: Cli, home: str, store: str, color: bool) -> str
             if json { return std.json.encode(g) }
             page.grown(g)
         },
-        .Clean { .. } | .Settings { .. } => {},
+        .Clean { .. } | .Trash { .. } | .Settings { .. } => {},
     }
     page.text()
 }
@@ -351,25 +398,25 @@ priv fn names(kinds: Vec<Kind>) -> Vec<str> {
     out
 }
 
-/// Makes a plan for `path`, or with `yes` deletes what is ready both now and in the last plan, if that is the one with the ID `only`.
-priv fn cleaned(mut got: Answer, path: str, home: str, store: str, kinds: Vec<str>, idle: u64, keep: Vec<str>, yes: bool, only: Option<str>) -> Cleaned
+/// Makes a plan for `path`, or with `yes` deletes what is ready both now and in the last plan, if that is the one with the ID `id`. Of that
+/// plan only what is in `tops` goes, unless that is empty.
+priv fn cleaned(mut got: Answer, path: str, home: str, store: str, kinds: Vec<str>, idle: u64, keep: Vec<str>, yes: bool, id: Option<str>, tops: Vec<str>) -> Cleaned
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, DiskSys } fails { Fault, std.os.Errno }
 {
     let last: Option<(str, Planned)> = if yes { last_plan(store, path, kinds, idle, std.sys.Clock.wall().ns.to_u64()) } else { .None }
-    if last is .Some((_, plan)) && plan.id != (only ?? plan.id) { last = .None }
+    if last is .Some((_, plan)) && plan.id != (id ?? plan.id) { last = .None }
     let list = picks(got, home, kinds, idle, keep)?
     // A folder that changed since the last plan stays, for only what that showed may go.
     if last is .None && outdated(got, list) {
-        let fresh = Shared { json: false, max_age: 0u64, full: false, admin: false }
-        Answer.release(std.mem.replace(mut got, ask(path, home, store, fresh)?))
+        Answer.release(std.mem.replace(mut got, ask(path, home, store, Shared.now())?))
         list = picks(got, home, kinds, idle, keep)?
     }
     let t = got.tree()
     let from = origin(t, got.dir, got.source, std.sys.Clock.wall().ns.to_u64(), got.volume)
     let r = if last is .Some((file, plan)) {
-        follow(got, move list, path, home, store, idle, keep, file, plan, move from)?
+        follow(got, move list, if tops.len() > 0u64 { tops.clone() } else { [path.clone()] }, home, store, idle, keep, file, plan, move from)?
     } else {
-        propose(got, list, path, home, store, kinds, idle, keep, yes, only, move from)?
+        propose(got, list, path, home, store, kinds, idle, keep, yes, id, move from)?
     }
     if r.done {
         // The folder at `path` may be gone.
@@ -382,12 +429,12 @@ priv fn cleaned(mut got: Answer, path: str, home: str, store: str, kinds: Vec<st
     r
 }
 
-/// Deletes what the last `plan`, which is saved in `file`, had as ready, and takes what is gone out of that plan.
-priv fn follow(got: Answer, move list: Vec<Junk>, path: str, home: str, store: str, idle: u64, keep: Vec<str>, file: str, plan: Planned, move from: Origin) -> Cleaned
+/// Deletes what the last `plan`, which is saved in `file`, had as ready in `tops`, and takes what is gone out of that plan.
+priv fn follow(got: Answer, move list: Vec<Junk>, tops: Vec<str>, home: str, store: str, idle: u64, keep: Vec<str>, file: str, plan: Planned, move from: Origin) -> Cleaned
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, DiskSys } fails { std.os.Errno }
 {
     let t = got.tree()
-    let stay = hold_to(t, mut list, plan, path)
+    let stay = hold_to(t, mut list, plan, tops)
     let Gone { rows, frees, touched, .. } = reclaim(got, home, list, idle, keep, [], .Some(plan.scanned), WORKERS, Sweep.new())
     update(store, got, touched, WORKERS)
     let gone: Map<u64, bool> = Map.new()
@@ -403,7 +450,7 @@ priv fn follow(got: Answer, move list: Vec<Junk>, path: str, home: str, store: s
 }
 
 /// Makes a plan for `list`, which these options chose, and saves it for the next run with `yes`.
-priv fn propose(got: Answer, list: Vec<Junk>, path: str, home: str, store: str, kinds: Vec<str>, idle: u64, keep: Vec<str>, yes: bool, only: Option<str>, move from: Origin) -> Cleaned
+priv fn propose(got: Answer, list: Vec<Junk>, path: str, home: str, store: str, kinds: Vec<str>, idle: u64, keep: Vec<str>, yes: bool, id: Option<str>, move from: Origin) -> Cleaned
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, DiskSys } fails { std.os.Errno }
 {
     let t = got.tree()
@@ -413,7 +460,7 @@ priv fn propose(got: Answer, list: Vec<Junk>, path: str, home: str, store: str, 
     let plan = Planned { id: plan_id(rows, paths, seals), made: std.sys.Clock.wall().ns.to_u64(), scanned: t.scanned(), rows: rows.clone(), paths, seals }
     let (trouble, full) = keep_plan(store, path, kinds, idle, plan, t.dev())
     // On a full disk no plan can be saved, and this is what makes room.
-    if full && yes && only is .None {
+    if full && yes && id is .None {
         let Gone { rows, frees, touched, .. } = reclaim(got, home, list, idle, keep, [], .Some(plan.scanned), WORKERS, Sweep.new())
         update(store, got, touched, WORKERS)
         return Cleaned { origin: move from, done: true, plan: .None, idle_days: idle, frees, next: .None, rows }
@@ -424,15 +471,15 @@ priv fn propose(got: Answer, list: Vec<Junk>, path: str, home: str, store: str, 
         "Nothing ready to delete.$why$old"
     } else if trouble != "" {
         trouble.clone()
-    } else if only is .Some(id) && id != plan.id {
+    } else if id is .Some(id) && id != plan.id {
         "Plan $id is no longer current, so nothing was deleted. New plan saved; run with --yes --plan ${plan.id} to delete."
     } else if yes {
         "No previous plan existed. Plan saved; run the same command again to delete."
     } else {
         "Run with --yes to delete. Add --plan ${plan.id} to delete nothing if another plan replaces this one."
     }
-    let id: Option<str> = if trouble == "" && is_ready(plan) { .Some(plan.id.clone()) } else { .None }
-    Cleaned { origin: move from, done: false, plan: id, idle_days: idle, frees, next: .Some(next), rows }
+    let saved: Option<str> = if trouble == "" && is_ready(plan) { .Some(plan.id.clone()) } else { .None }
+    Cleaned { origin: move from, done: false, plan: saved, idle_days: idle, frees, next: .Some(next), rows }
 }
 
 /// What tools can make again in row `top` when these options choose nothing of it, and which options would.
@@ -445,58 +492,61 @@ priv fn others(t: Tree, top: u32, home: str, kinds: Vec<str>, idle: u64, keep: V
     "${if recent.len() > 0u64 { of_recent } else { "" }}${if unnamed.len() > 0u64 { of_unnamed } else { "" }}"
 }
 
+/// Why there is no answer, with a word for programs.
+@derive(std.Json)
+priv struct Failure { error: str, message: str }
+
+/// Prints a failure, as JSON where the answer would be, or else for people.
+priv fn complain(json: bool, f: Failure) needs { std.sys.Stdio } {
+    if !json { std.sys.Stdio.eprintln("fleam: ${f.message}"); return }
+    let _ = try { std.sys.Stdio.write_out("${std.json.encode(f)}\n")? } catch { std.sys.IoError { .. } => {} }
+}
+
+priv fn Fault.failure(f: Fault, c: Cli) -> Failure {
+    let (error, message) = match f {
+        .Declined => ("declined", "administrator permission declined; run without --admin for a normal scan"),
+        .NoTable => ("no-admin-scan", if std.os.target() is .Windows {
+            "couldn't read the NTFS file table or save the scan (--admin requires a local NTFS drive and space for the cache)"
+        } else {
+            "--admin is Windows-only; use sudo on Linux"
+        }),
+        .NotText { path } => ("not-text", "invalid UTF-8 path; pass its parent directory instead: $path"),
+        .NotFound { path } => if path.contains(NO_TEXT) { ("not-text", "invalid UTF-8 path; pass its parent directory instead: $path") } else {
+            ("not-found", "no such directory: $path${if c.cmd is .Show { .. } { " (see 'fleam --help' for commands)" } else { "" }}")
+        },
+        .NotDirectory { path } => ("not-a-directory", "not a directory; pass its parent directory instead: $path"),
+        .Closed { path } => ("denied", "permission denied: $path"),
+        .NoBase => ("no-baseline", "no baseline scan yet; try again after 10 minutes"),
+        .System { code } => ("system", std.os.Errno { code }.message()),
+    }
+    Failure { error: error.clone(), message: message.clone() }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, DiskSys, std.tasks.Tasks = std.tasks.PoolTasks } {
-        if admin_role(std.os.args_bytes()) is .Some(code) { return code }
-        let c = try { cli.parse_versioned_bytes<Cli>("fleam", VERSION, std.os.args_bytes())? } catch {
+        let args = std.os.args_bytes()
+        if admin_role(args) is .Some(code) { return code }
+        let c = try { cli.parse_versioned_bytes<Cli>("fleam", VERSION, args)? } catch {
             cli.Usage { kind, message, usage, .. } => {
+                let json = args.any(|a: std.bytes.Bytes| -> bool { a.view_of().eq(b"--json") })
                 // With another word in the place of the command, only the one after it is reported.
                 if kind is .Error { err: .UnexpectedArgument { token, .. } } && usage.contains("<COMMAND>") {
-                    std.sys.Stdio.eprintln("fleam: unknown command or unexpected argument '$token'; see 'fleam --help'")
+                    complain(json, Failure { error: "usage", message: "unknown command or unexpected argument '$token'; see 'fleam --help'" })
                     return 2u8
                 }
-                if kind is .Error { .. } { std.sys.Stdio.eprintln(message.trim_end()); return 2u8 }
+                if kind is .Error { .. } { if json { complain(true, Failure { error: "usage", message: message.trim_end().clone() }) } else { std.sys.Stdio.eprintln(message.trim_end()) }; return 2u8 }
                 let _ = try { std.sys.Stdio.write_out("${message.trim_end()}\n")? } catch { std.sys.IoError { .. } => {} }
                 return 0u8
             },
         }
-        if c.cmd is .Clean { yes, plan, .. } && plan is .Some(_) && !yes {
-            std.sys.Stdio.eprintln("fleam: --plan requires --yes")
-            return 2u8
-        }
+        let json = c.shared.json
         let color = std.sys.Stdio.is_tty(1i32) && std.sys.Env.var("NO_COLOR").is_none() && std.sys.Env.var("TERM") != .Some("dumb")
             // Only Windows Terminal is sure to understand color codes.
             && (!(std.os.target() is .Windows) || std.sys.Env.var("WT_SESSION").is_some())
         let text = try { run(c, home_dir(), store_dir(), color)? } catch {
-            Fault.Declined => {
-                std.sys.Stdio.eprintln("fleam: administrator permission declined; run without --admin for a normal scan")
-                return 1u8
-            },
-            Fault.NoTable => {
-                std.sys.Stdio.eprintln(if std.os.target() is .Windows {
-                    "fleam: couldn't read the NTFS file table or save the scan (--admin requires a local NTFS drive and space for the cache)"
-                } else {
-                    "fleam: --admin is Windows-only; use sudo on Linux"
-                })
-                return 1u8
-            },
-            Fault.NotText { path } => { std.sys.Stdio.eprintln("fleam: invalid UTF-8 path; pass its parent directory instead: $path"); return 1u8 },
-            Fault.NotFound { path } => {
-                std.sys.Stdio.eprintln("fleam: ${
-                    if path.contains(NO_TEXT) { "invalid UTF-8 path; pass its parent directory instead: $path" } else {
-                        "no such directory: $path${if c.cmd is .Show { .. } { " (see 'fleam --help' for commands)" } else { "" }}"
-                    }
-                }")
-                return 1u8
-            },
-            Fault.NotDirectory { path } => { std.sys.Stdio.eprintln("fleam: not a directory; pass its parent directory instead: $path"); return 1u8 },
-            Fault.Closed { path } => { std.sys.Stdio.eprintln("fleam: permission denied: $path"); return 1u8 },
-            Unfit { why } => { std.sys.Stdio.eprintln("fleam: $why"); return 1u8 },
-            Fault.NoBase => { std.sys.Stdio.eprintln("fleam: no baseline scan yet; try again after 10 minutes"); return 1u8 },
-            Fault.System { code } | std.os.Errno { code } => {
-                std.sys.Stdio.eprintln("fleam: ${std.os.Errno { code }.message()}")
-                return 1u8
-            },
+            Unfit { why } => { complain(json, Failure { error: "not-valid", message: why }); return 1u8 },
+            std.os.Errno { code } => { complain(json, Fault.System { code }.failure(c)); return 1u8 },
+            e => { complain(json, e.failure(c)); return 1u8 },
         }
         try { std.sys.Stdio.write_out(if text.ends_with("\n") { text } else { "$text\n" })?; 0u8 } catch {
             std.sys.IoError { kind, .. } => { if !(kind is .BrokenPipe) { std.sys.Stdio.eprintln("fleam: write failed") }; 1u8 },

@@ -46,6 +46,14 @@ pub fn count(n: u64) -> str {
 
 pub fn entries(n: u64) -> str { if n == 1u64 { "1 entry" } else { "${count(n)} entries" } }
 
+/// `text` with a capital.
+pub fn capital(text: str) -> str {
+    let b: [u8] = text
+    if b.len == 0u64 || b[0u64] < 'a' || b[0u64] > 'z' { return text.clone() }
+    let one: [u8] = [b[0u64] - 32u8]
+    "${std.text.from_utf8_lossy(one)}${std.text.from_utf8_lossy(b[1u64..])}"
+}
+
 fn many(n: u64, one: str) -> str { if n == 1u64 { "1 $one" } else { "${count(n)} ${one}s" } }
 
 /// How many bytes of `b` from `i` on are one character that does not show, or that would reorder the ones around it; 0 for any other.
@@ -174,13 +182,12 @@ priv fn Page.file_rows(mut p: Page, rows: Vec<FileRow>) {
     }
 }
 
-/// `older` is the least days without a change that somebody asked for.
-pub fn Page.files(mut p: Page, l: Files, older: u64) {
+pub fn Page.files(mut p: Page, l: Files) {
     p.origin(l.origin)
     p.put("\n")
     p.file_rows(l.files)
     if l.files.len() + l.more == 0u64 {
-        p.put("No files >= ${size(BIG)}${if older > 0u64 { " unchanged for ${many(older, "day")}" } else { "" }}.\n")
+        p.put("No matching files >= ${size(BIG)}.\n")
     }
     p.more(l.more, l.files.len(), "smaller file")
 }
@@ -262,6 +269,7 @@ pub fn Page.overview(mut p: Page, o: Overview) {
             p.put("  ")
             p.left(k.kind, 18u64)
             p.ink(DIM, "${many(k.dirs, "dir")}, restored by ${k.back}")
+            if k.clean_frees < k.frees { p.ink(DIM, "; ${size(k.clean_frees)} in idle projects") }
             if !k.safe { p.ink(YELLOW, "; requires --kind ${k.kind}") }
             p.put("\n")
         }
@@ -271,6 +279,10 @@ pub fn Page.overview(mut p: Page, o: Overview) {
     if o.worktrees > 0u64 {
         p.ink(GREEN, "fleam worktrees ${p.path(o.path)}")
         p.put(" (${many(o.worktrees, "git worktree")}, ${size(o.worktree_frees)})\n")
+    }
+    if o.apps > 0u64 {
+        p.ink(GREEN, "fleam apps ${p.path(o.path)}")
+        p.put(" (${many(o.apps, if std.os.target() is .Windows { "app" } else { "game" })}, ${size(o.apps_disk)})\n")
     }
     if o.files.len() > 0u64 { p.head("Largest files"); p.file_rows(o.files) }
 }
@@ -383,6 +395,29 @@ pub fn Page.cleaned(mut p: Page, r: Cleaned) {
     }
     if r.done { p.ink(GREEN, "freed ${size(r.frees)}\n") } else if r.frees > 0u64 { p.put("would free ${size(r.frees)}; nothing was deleted\n") }
     if r.next is .Some(next) { p.put("$next\n") }
+}
+
+const EMPTY: str = "Takes space until the trash is emptied (fleam clean --kind trash).\n"
+
+pub fn Page.trash(mut p: Page, l: Trash) {
+    p.ink(BOLD, "${size(l.disk)} in the trash\n")
+    for r in l.rows {
+        p.right(size(r.disk ?? 0u64), 8u64)
+        p.put("  ${p.path(r.path)}\n")
+    }
+    p.more(l.more, l.rows.len(), "smaller item")
+    if l.rows.len() + l.more > 0u64 { p.ink(DIM, EMPTY) }
+}
+
+pub fn Page.tossed(mut p: Page, l: Tossed) {
+    for r in l.rows {
+        p.put("${p.path(r.path)}  ")
+        if r.why is .Some(why) { p.ink(YELLOW, shown(why)) } else {
+            p.ink(GREEN, match r.state { .Restored => "put back", .Deleted => "deleted, for the Recycle Bin has no room for it", _ => "in the trash" })
+        }
+        p.put("\n")
+    }
+    if l.rows.any(|r: TrashRow| -> bool { r.state == .Moved }) { p.ink(DIM, EMPTY) }
 }
 
 pub fn Page.settings(mut p: Page, l: SettingList) {

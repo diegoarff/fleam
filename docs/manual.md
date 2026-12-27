@@ -13,6 +13,7 @@ Neither program needs a runtime or an installer. Both work without administrator
 $ fleam ~                    # what fills it, what can go, the largest files
 $ fleam ls ~/projects        # one directory, largest first
 $ fleam files ~ --older 90   # large files nobody changed for 90 days
+$ fleam files ~ --ext mp4    # large files of one type
 $ fleam types ~              # large files by type, the type with the most bytes first
 $ fleam junk ~               # directories of 1 MiB and more that something can rebuild
 $ fleam apps C:/ --idle 180  # programs and games nobody opened for 180 days
@@ -21,10 +22,15 @@ $ fleam worktrees ~          # git worktrees, and what would be lost with each
 $ fleam grew ~               # files and directories that grew since an earlier scan
 $ fleam clean ~              # the plan: what would go, and what it frees
 $ fleam clean ~ --yes        # deletes what the last plan lists
+$ fleam trash                # what is in the trash, or in the Recycle Bin
+$ fleam trash --move FILE    # moves files and folders there
+$ fleam trash --restore FILE # puts them back
 $ fleam settings             # the settings of both programs
 ```
 
 Add `--json` to any of them. `fleam --help` lists the commands, and `fleam clean --help` the options of one of them.
+
+The exit code is 0 when fleam answered, 1 when it could not and 2 for a wrong option. With `--json`, a failure is an answer of its own on standard output, such as `{"error":"not-found","message":"no such directory: /old"}`. `error` is `not-found`, `not-a-directory`, `not-text` for a path that is not UTF-8, `denied`, `declined` or `no-admin-scan` for a scan as administrator that did not happen, `no-baseline` when `fleam grew` has no earlier scan, `not-valid` for a value that does not fit, `system` or `usage`.
 
 fleam knows some large folders and files by name, such as `pagefile.sys`, WSL disks and Steam games. It says what each one is and, where there is a safe way, how to make it smaller.
 
@@ -215,7 +221,7 @@ fleam finds rebuildable directories by the rules in [`cli/src/rules.blood`](../c
 
 `fleam clean` takes only the kinds marked safe, and only from projects where no file changed for 14 days (the setting `idle_days`), what was built or installed there included. fleam looks at the whole git checkout for that, also when you ask about a part of it. Browsers, models, packages that projects and tools run from, the trash and other caches that may hold something you want go only when you name them with `--kind`.
 
-`fleam clean` saves the plan that it prints, and `--yes` deletes only what the last plan for that folder lists, however old the plan is. Each combination of `--kind` and `--idle` has a plan of its own. What is gone leaves the plan, and a plan with nothing to delete counts as none. If there is no plan for the options, `--yes` only makes one. `plan` in the JSON is the ID of the plan. With `--yes --plan ID`, fleam deletes nothing when another program has made a different plan since, and shows the new one. When the disk that the folder is on is so full that no plan can be saved, `--yes` deletes what a plan would list.
+`fleam clean` saves the plan that it prints, and `--yes` deletes only what the last plan for that folder lists, however old the plan is. Each combination of `--kind` and `--idle` has a plan of its own. What is gone leaves the plan, and a plan with nothing to delete counts as none. If there is no plan for the options, `--yes` only makes one. `plan` in the JSON is the ID of the plan. With `--yes --plan ID`, fleam deletes nothing when another program has made a different plan since, and shows the new one. Add `--only PATH`, once or several times, to delete only those rows of the plan. The others stay in it. When the disk that the folder is on is so full that no plan can be saved, `--yes` deletes what a plan would list.
 
 Right before it deletes, fleam checks each directory again. It leaves a directory alone and prints the reason in these cases:
 
@@ -253,6 +259,16 @@ fleam measures folders whose path is longer than 4,096 bytes but cannot clean in
 fleam cannot see the programs of other users, and most containers run as another user. Of those it knows only which folders they were given, and a folder with many projects in it does not count as each of them. fleam cannot see what Docker Desktop has open either, because its containers run in a system of their own.
 
 On Windows there is no list of open files to read without administrator rights, so the plan cannot name what is in use. Windows refuses the rename while a program has something inside open, and the directory stays whole. fleam then asks Windows which program that is. It names the program when a file of 256 KiB or more is what is open.
+
+## The trash
+
+`fleam trash` lists the largest things in the trash of the disk that your home folder is on, with the path that each one had. Give it a path on another disk to list the trash there. The trash takes space until you empty it, in the window or with `fleam clean --kind trash`.
+
+`fleam trash --move` takes any number of files and folders. It needs no plan, because `fleam trash --restore` puts them back. fleam refuses what it would refuse in the window: the system, protected folders, folders that many programs share, installed programs and games, and what a tool keeps its own records of, such as the compilers of rustup. `why` then says what to do instead. It also refuses files under 256 KiB, which its scans do not name.
+
+`--restore` takes the path where a thing was or the one that it has in the trash. When several things had the same path, fleam restores none of them and names each, so that you can pick one. It never replaces what is at the old path now.
+
+Every path gets a row in the JSON, with the same `state` words as [`fleam clean`](#what-clean-deletes) and two more: `moved` is in the trash and `restored` is back. When Windows deleted something because the Recycle Bin has no room for it, the row says `deleted`.
 
 ## Git worktrees
 

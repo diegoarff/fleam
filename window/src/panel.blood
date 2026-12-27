@@ -1248,13 +1248,7 @@ fn purpose(kind: str) -> str {
 }
 
 /// `text` with a capital, and with quotes around commands.
-fn sentence(text: str) -> str {
-    let b: [u8] = text
-    if b.len == 0u64 { return "" }
-    let first = if b[0u64] >= 'a' && b[0u64] <= 'z' { b[0u64] - 32u8 } else { b[0u64] }
-    let one: [u8] = [first]
-    quoted("${std.text.from_utf8_lossy(one)}${std.text.from_utf8_lossy(b[1u64..])}")
-}
+fn sentence(text: str) -> str { quoted(fleam.capital(text)) }
 
 /// `text` with quotes around commands instead of backquotes.
 fn quoted(text: str) -> str { text.replace("`", "\"") }

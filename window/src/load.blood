@@ -503,7 +503,7 @@ fn State.on_load(mut s: State, t: fleam.Tree, msg: Msg) {
             let left = s.left.clone()
             s.end_review()
             s.count(t)
-            for r in left { if hit_by(t, r.path) is .Some(h) { s.reach(t, h) } }
+            for r in left { if fleam.hit_by(t, r.path) is .Some(h) { s.reach(t, h) } }
             s.on_tree(t, .Review)
         },
         .Stayed => if s.left.len() > 0u64 { s.stage = .Left; s.pick = .None; s.top(); s.relist(t) },

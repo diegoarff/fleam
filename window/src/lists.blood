@@ -193,7 +193,7 @@ fn stands(item: Item) -> bool { !(item is .Head { .. } | .Note { .. } | .Why { .
 fn hit_at(item: Item) -> Option<fleam.Hit> { if item is .At { what } { hit_of(what) } else { .None } }
 
 /// The same, also for what could not be deleted and is still there.
-fn State.hit_in(s: State, t: fleam.Tree, item: Item) -> Option<fleam.Hit> { if item is .Left { at } { hit_by(t, s.left[at].path) } else { hit_at(item) } }
+fn State.hit_in(s: State, t: fleam.Tree, item: Item) -> Option<fleam.Hit> { if item is .Left { at } { fleam.hit_by(t, s.left[at].path) } else { hit_at(item) } }
 
 fn State.row_of(s: State, h: fleam.Hit) -> Option<u64> {
     let item = Item.At { what: what_of(h) }
@@ -587,7 +587,7 @@ fn State.at_tabs(s: State) -> bool { s.tabs.contains(s.ring) }
 fn State.regain(mut s: State, t: fleam.Tree, back: Option<str>, stood: bool) {
     if !s.rows.focus || s.stage != Stage.Choose { return }
     let row: Option<u64> = .None
-    if back is .Some(path) && hit_by(t, path) is .Some(h) { row = s.row_of(h) }
+    if back is .Some(path) && fleam.hit_by(t, path) is .Some(h) { row = s.row_of(h) }
     if row is .None && stood && s.rows.cursor is .None {
         row = s.stop(s.rows.spot.to_i64(), 1i64)
         if row is .None { row = s.stop(s.rows.lines.len().to_i64() - 1i64, -1i64) }

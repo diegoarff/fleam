@@ -1,0 +1,125 @@
+/// What `fleam trash` answers: what is in the trash, and what became of the things that it moved there or put back.
+namespace fleam
+
+/// `path` is where the thing was before, and `trash` where it is now if that is in the trash. `state` is `moved` for all that is there.
+/// `disk` is nothing when fleam did not measure it.
+@derive(std.Json)
+pub struct TrashRow { path: str, trash: Option<str>, disk: Option<u64>, state: Outcome, why: Option<str> }
+
+/// `disk` is what all of the trash takes. `more` counts what has no row, with everything under [[BIG]].
+@derive(std.Json)
+pub struct Trash { disk: u64, more: u64, rows: Vec<TrashRow> }
+
+/// What `fleam trash --move` and `--restore` did, one row for each path.
+@derive(std.Json)
+pub struct Tossed { rows: Vec<TrashRow> }
+
+priv fn left(path: str, state: Outcome, why: str) -> TrashRow { TrashRow { path: path.clone(), trash: .None, disk: .None, state, why: .Some(why.clone()) } }
+
+/// The largest `want` things in the trash of the disk that `path` is on.
+fn trash_list(path: str, home: str, store: str, want: u64) -> Trash needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, DiskSys } fails { Fault } {
+    let out = Trash { disk: 0u64, more: 0u64, rows: [] }
+    for at in trashes(home, path) {
+        if !(try { std.sys.Fs.exists(at)? } catch { std.sys.IoError { .. } => false }) { continue }
+        let there = try { resolved(at)? } catch { std.sys.IoError { .. } => continue }
+        let got = ask(there, home, store, Shared.now())?
+        defer Answer.release(move got)
+        let t = got.tree()
+        let (things, count) = thrown(t, [got.dir])
+        out.disk += t.disk(got.dir)
+        out.more += count.saturating_sub(things.len())
+        for h in things { out.rows.push(TrashRow { path: h.was.clone(), trash: .Some(hit_path(t, h.hit)), disk: .Some(t.hit_disk(h.hit)), state: .Moved, why: .None }) }
+    }
+    out.rows.sort_by(|a: TrashRow, b: TrashRow| -> std.Ordering { (b.disk ?? 0u64).cmp(a.disk ?? 0u64) })
+    out.more += out.rows.len().saturating_sub(want)
+    out.rows.truncate(want)
+    out
+}
+
+/// The absolute path of `given`, which can be gone, or be a symlink itself.
+fn absolute(given: str, home: str) -> str needs { std.sys.Fs, DiskSys } {
+    let path = from_home(given, home)
+    if std.os.target() is .Windows {
+        path = path.replace("\\", "/")
+        // The name as the disk has it, unless it leads elsewhere.
+        let there = try { resolved(path)? } catch { std.sys.IoError { .. } => "" }
+        if there != "" && std.text.eq_ignore_ascii_case(leaf_text(there), leaf_text(path)) { return there }
+    }
+    let (up, name) = (std.path.parent(path) ?? "", leaf_text(path))
+    let around = if name == "" { path.clone() } else if up == "" { "." } else { up }
+    std.path.join(try { resolved(around)? } catch { std.sys.IoError { .. } => std.path.normalize(around) }, name)
+}
+
+priv fn leaf_text(path: str) -> str { std.path.file_name(path) ?? "" }
+
+/// The folder to scan before something at `path` moves: as much as tells which program it belongs to.
+priv fn around(path: str, home: str) -> str {
+    if std.os.target() is .Windows { "${path[..2u64]}/" } else if under(path, home) { home.clone() } else { std.path.parent(path) ?? "/" }
+}
+
+/// Moves the things at `given` to the trash, except what belongs to a program or to the system.
+fn toss_all(given: Vec<str>, home: str, store: str, keep: Vec<str>) -> Tossed
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, DiskSys } fails { Fault }
+{
+    let (out, wait): (Tossed, Vec<str>) = (Tossed { rows: [] }, [])
+    for g in given {
+        let path = absolute(g, home)
+        if wait.contains(path) { continue }
+        if !(try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => true }) { out.rows.push(left(path, .Gone, "no such file or folder")); continue }
+        if trashes(home, path).any(|at: str| -> bool { under(path, at) }) { out.rows.push(left(path, .Kept, "already in the trash")); continue }
+        wait.push(path)
+    }
+    while wait.len() > 0u64 {
+        let first = wait[0].clone()
+        let got = ask(around(first, home), home, store, Shared.now())?
+        defer Answer.release(move got)
+        let t = got.tree()
+        let owned = apps(t, home, sorted(t, home))
+        let (rest, marks): (Vec<str>, Vec<Hit>) = ([], [])
+        for path in wait {
+            // One scan does for all that is in it.
+            if path != first && !under(path, path_text(t, 0u32)) { rest.push(path.clone()); continue }
+            let .Some(h) = hit_by(t, path) else { out.rows.push(left(path, .Kept, "a link, a mount point, or smaller than ${size(BIG)}")); continue }
+            if theirs(t, home, owned, h) is .Some(why) { out.rows.push(left(path, .Kept, why)); continue }
+            marks.push(h)
+        }
+        let Gone { rows, moved, touched, .. } = reclaim(got, home, [], 0u64, keep, marks, .Some(t.scanned()), WORKERS, Sweep.new())
+        update(store, got, touched, WORKERS)
+        for i in 0..rows.len() {
+            let at: Option<str> = .None
+            for m in moved { if m.was == rows[i].path { at = .Some(m.now.clone()) } }
+            out.rows.push(TrashRow { path: rows[i].path.clone(), trash: at, disk: .Some(t.hit_disk(marks[i])), state: rows[i].state, why: rows[i].why.clone() })
+        }
+        wait = rest
+    }
+    out
+}
+
+/// Puts back the things that `given` names by the path that they had, or by the one that they have in the trash.
+fn put_back(given: Vec<str>, home: str, store: str) -> Tossed needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, DiskSys } {
+    let out = Tossed { rows: [] }
+    let (read, there, take): (Vec<str>, Vec<Moved>, Vec<Moved>) = ([], [], [])
+    for g in given {
+        let path = absolute(g, home)
+        for at in trashes(home, path) { if !read.contains(at) { for n in notes_in(at) { there.push(n.0.clone()) }; read.push(at.clone()) } }
+        let own: Vec<Moved> = []
+        for m in there { if (m.was == path || m.now == path) && (try { std.sys.Fs.exists(m.now)? } catch { std.sys.IoError { .. } => false }) { own.push(m.clone()) } }
+        if own.len() == 0u64 { out.rows.push(left(path, .Gone, "not in the trash")); continue }
+        if own.len() > 1u64 {
+            let at: Vec<str> = []
+            for m in own { at.push(m.now.clone()) }
+            out.rows.push(left(path, .Kept, "${own.len()} things in the trash had this path; name one of them: ${std.text.join(at, ", ")}"))
+        } else if !take.contains(own[0]) { take.push(own[0].clone()) }
+    }
+    let (stuck, touched) = restore(take)
+    let paths: Vec<std.bytes.Bytes> = []
+    for path in touched { let own = std.bytes.Bytes.new(); own.push_str(path); paths.push(own) }
+    relist(store, paths, WORKERS)
+    for m in take {
+        out.rows.push(if stuck.contains(m) {
+            let taken = try { std.sys.Fs.exists(m.was)? } catch { std.sys.IoError { .. } => false }
+            TrashRow { path: m.was.clone(), trash: .Some(m.now.clone()), disk: .None, state: if taken { .Kept } else { .Denied }, why: .Some(if taken { "something else has this path now" } else { "couldn't move it back" }) }
+        } else { TrashRow { path: m.was.clone(), trash: .None, disk: .None, state: .Restored, why: .None } })
+    }
+    out
+}
