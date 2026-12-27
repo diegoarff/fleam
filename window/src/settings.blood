@@ -1,0 +1,155 @@
+/// The settings: the panel with them, and what the window does when one changes, here or in the file.
+namespace fleamwindow
+
+/// The file with the settings, and what it was like when it was read last.
+struct Ledger {
+    file: str
+    /// The theme for this time, whatever the file says.
+    theme: Option<str> = .None
+    was: Option<std.sys.Stat> = .None, looked: u64 = 0u64
+}
+
+/// Takes in what somebody else wrote into the file. It looks once a second at most, or `now`. Answers whether anything changed.
+fn Ledger.follow(mut l: Ledger, mut s: State, at: u64, now: bool) -> bool needs { std.sys.Fs, std.sys.Process, fleam.DiskSys } {
+    if s.still || (!now && at < l.looked + fleam.NS) { return false }
+    l.looked = at
+    let is: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(l.file)?) } catch { std.sys.IoError { .. } => .None }
+    let same = match (is, l.was) { (.Some(a), .Some(b)) => a.modified == b.modified && a.len == b.len, (.None, .None) => true, _ => false }
+    let (rev, colors) = (s.rev, s.colors)
+    if !same {
+        l.was = is
+        s.rev += 1u64
+        try {
+            let to = fleam.read_settings(l.file)?
+            s.unread = ""
+            if l.theme is .Some(theme) { to.theme = theme.clone() }
+            s.adopt(move to)
+        } catch {
+            // The last good ones stay.
+            fleam.Unfit { why } => { s.unread = why.clone(); s.say("$why.", true) },
+        }
+    }
+    // Elsewhere, asking what the desktop is set to means to start a program.
+    if std.os.target() is .Windows && s.settings.theme == "system" { s.colors = colors_for("system") }
+    s.rev != rev || s.colors != colors
+}
+
+/// Does what `to` says from now on.
+priv fn State.adopt(mut s: State, move to: fleam.Settings) needs { std.sys.Process, fleam.DiskSys } {
+    let was = std.mem.replace(mut s.settings, move to)
+    if s.settings == was { return }
+    s.rev += 1u64
+    if s.settings.theme != was.theme { s.colors = colors_for(s.settings.theme) }
+    // What counts as safe is found anew, and with it what is selected.
+    if s.settings.idle_days == was.idle_days && s.settings.keep == was.keep { return }
+    s.load.checked = false
+    if s.no > 0u64 { s.want.push(.Look { max_age: fleam.ANY_AGE }) }
+}
+
+/// Changes the setting `name` in the file and here, or goes back to its default without `words`.
+fn Ledger.change(mut l: Ledger, mut s: State, name: str, words: Option<Vec<str>>) needs { std.sys.Fs, std.sys.Process, std.os.Libc, fleam.DiskSys } {
+    if name == "theme" { l.theme = .None }
+    try {
+        let to = fleam.save_setting(l.file, fleam.Setting.named(name)?, words)?
+        if l.theme is .Some(theme) { to.theme = theme.clone() }
+        s.adopt(move to)
+    } catch { fleam.Unfit { why } => s.say("$why.", true) }
+}
+
+/// The colors for the setting `theme`.
+fn colors_for(theme: str) -> Colors needs { std.sys.Process, fleam.DiskSys } { colors_of(theme) ?? if is_light() { Colors.Light } else { Colors.Dark } }
+
+/// Whether the desktop is set to light colors.
+priv fn is_light() -> bool needs { std.sys.Process, fleam.DiskSys } {
+    if std.os.target() is .Windows { return fleam.setting(fleam.USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "AppsUseLightTheme") == "1" }
+    let cmd = std.sys.command("gsettings")
+    for a in ["get", "org.gnome.desktop.interface", "color-scheme"] { std.sys.arg(mut cmd, a) }
+    try { std.sys.Process.run_status(cmd)?.stdout.contains("light") } catch { std.sys.IoError { .. } => false }
+}
+
+/// What the setting `name`, which is a number, is one step further up, or down for a negative `by`; or `None` at the last one.
+fn State.stepped(s: State, name: str, by: i64) -> Option<str> {
+    let .Number { stops, .. } = (try { fleam.Setting.named(name)? } catch { fleam.Unfit { .. } => return .None }).form else { return .None }
+    let now = s.settings.words(name)[0].clone()
+    let all = stops.split(" ")
+    let next: Option<str> = .None
+    for i in 0..all.len() {
+        let stop = all[if by > 0i64 { i } else { all.len() - 1u64 - i }]
+        let beyond = if stop.len() == now.len() { stop > now } else { stop.len() > now.len() }
+        if next is .None && stop != now && beyond == (by > 0i64) { next = .Some(stop.clone()) }
+    }
+    next
+}
+
+/// All settings, each with what it can be. Every click counts at once.
+fn settings(s: State, c: Look, vp: ui.Size, mut v: ui.View<Msg>) {
+    let w = std.num.min(660.0, vp.w - 2.0 * GAP)
+    over(c, w, vp, mut v) { mut v =>
+        let inner = w - 44.0
+        v.row("top", ui.Box { w: px(inner), align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.text("title", "Settings", v.style(ink(c.head, c.ink)))
+            icon_button(mut v, c, "close", .Cross, "Close", "Esc", false, Msg.Shut)
+        }
+        let wrong = if s.unread != "" { "${s.unread}." } else if s.word.bad { s.word.text.clone() } else { "" }
+        if wrong != "" { v.text_box("wrong", wrong, px(inner), .Hug, v.style(ink(c.small, c.blood))) }
+        v.scroll("all", ui.Box { w: px(inner), h: .Hug, max_h: vp.h - 2.0 * (TRAY + GAP) - 130.0 }) { mut v =>
+            for i in 0..fleam.SETTINGS.len {
+                if i > 0u64 { v.rect("line$i", ui.Box { style: v.style(ui.Style { bg: .Some(c.line) }), w: px(inner), h: px(1.0), snap: true }) }
+                one(s, c, fleam.SETTINGS[i], i, inner, mut v)
+            }
+        }
+        v.text_box("hint", "Also in the command: fleam settings", px(inner), .Hug, v.style(ink(c.small, c.faint)))
+    }
+}
+
+/// One setting: what it is about, and beside it, or below in a narrow window, what it can be.
+priv fn one(s: State, c: Look, what: fleam.Setting, i: u64, w: f32, mut v: ui.View<Msg>) {
+    let wide_enough = w > 520.0 && !(what.form is .Folders)
+    let words_w = if wide_enough { 270.0 } else { w }
+    let pad = ui.Insets.xy(0.0, 11.0)
+    if wide_enough {
+        v.row_at("setting", i, ui.Box { w: px(w), align: .Center, justify: .SpaceBetween, pad }) { mut v => says_what(c, what, words_w, mut v); choices_of(s, c, what, w - words_w - 16.0, mut v) }
+    } else {
+        v.col_at("setting", i, ui.Box { w: px(w), gap: 8.0, pad }) { mut v => says_what(c, what, words_w, mut v); choices_of(s, c, what, w, mut v) }
+    }
+}
+
+priv fn says_what(c: Look, what: fleam.Setting, w: f32, mut v: ui.View<Msg>) {
+    v.col("about", ui.Box { w: px(w), gap: 2.0 }) { mut v =>
+        v.text("title", what.title, v.style(ink(c.title, c.ink)))
+        v.text_box("help", what.help, px(w), .Hug, v.style(ink(c.small, c.dim)))
+    }
+}
+
+priv fn choices_of(s: State, c: Look, what: fleam.Setting, w: f32, mut v: ui.View<Msg>) {
+    let now = s.settings.words(what.name)
+    let name = what.name.clone()
+    match what.form {
+        .Word { of, path } => v.row("words", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+            for word in of.split(" ") { chip(mut v, c, sentence(word), c.dim, now[0] == word, false, .Set { name: name.clone(), words: .Some([word.clone()]) }) }
+            if path {
+                let own = !what.fits(now[0])
+                chip(mut v, c, if own { fit(short(s, now[0]), c.small, 120.0, true) } else { "Folder…" }, c.dim, own, false, .Choose { to: name.clone() })
+            }
+        },
+        .Number { unit, .. } => v.row("number", ui.Box { w: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+            for by in [-1i64, 1i64] {
+                let to = s.stepped(name, by)
+                if by > 0i64 { v.row("now", ui.Box { w: px(76.0), justify: .Center }) { mut v => v.text("value", "${now[0]}$unit", v.style(ink(c.title, c.ink))) } }
+                icon_button(mut v, c, if by > 0i64 { "more" } else { "less" }, if by > 0i64 { .Plus } else { .Dash }, if by > 0i64 { "More" } else { "Less" }, "", to is .None, .Set { name: name.clone(), words: .Some([to ?? ""]) })
+            }
+        },
+        .Folders => v.col("folders", ui.Box { w: px(w), gap: 4.0 }) { mut v =>
+            for i in 0..now.len() {
+                v.row_at("folder", i, ui.Box { w: px(w), h: px(30.0), align: .Center, justify: .SpaceBetween }) { mut v =>
+                    v.row("which", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                        icon(mut v, "sign", .Folder, 14.0, c.dim)
+                        v.text("path", fit(short(s, now[i]), c.text, w - 60.0, true), v.style(ink(c.text, c.ink)))
+                    }
+                    icon_button(mut v, c, "out", .Cross, "Stop protecting", "", false, .Set { name: name.clone(), words: .Some(fleam.without(now, now[i])) })
+                }
+            }
+            v.row("add", ui.Box { w: .Hug }) { mut v => push(mut v, c, "folder", "Add folder…", .Quiet, .Some(.Plus), "", .Hug, .Choose { to: name.clone() }) }
+        },
+    }
+}

@@ -1,0 +1,218 @@
+/// What the user can set about both programs: one table that the command, the window and the file share.
+namespace fleam
+
+@derive(Eq)
+pub struct Settings {
+    /// The colors of the window, by the names in [[SETTINGS]].
+    theme: str = "dark"
+    /// How large everything in the window is, in percent.
+    text_size: u64 = 100u64
+    /// Whether the window moves between two views in steps, or shows the next one at once.
+    motion: str = "full"
+    /// Whether it shows what is in photos, videos and PDFs.
+    previews: str = "on"
+    /// The place that the window opens without being told one: a word of [[SETTINGS]], or a path.
+    start: str = usual_start()
+    /// How many days a project must have been quiet before its build files go.
+    idle_days: u64 = 14u64
+    /// When the Delete key opens the review first: only for what is hard to get back, or always.
+    review: str = "risky"
+    /// Folders that neither program deletes, moves or empties, with all that is in them.
+    keep: Vec<str> = []
+}
+
+/// On Windows the home folder says little about a full disk.
+priv fn usual_start() -> str { if std.os.target() is .Windows { "disk" } else { "home" } }
+
+/// What a setting takes.
+pub enum Form {
+    /// One of these words; with `path`, also the path of a folder.
+    Word { of: str, path: bool }
+    /// A number up to `most`. The window offers those in `stops`.
+    Number { stops: str, least: u64, most: u64, unit: str }
+    /// Any number of folders.
+    Folders
+}
+
+pub struct Setting { name: str, title: str, help: str, form: Form }
+
+pub const SETTINGS: [Setting; 8] = [
+    Setting { name: "theme", title: "Theme", help: "Colors of the window", form: .Word { of: "system light dark blood", path: false } },
+    Setting { name: "text_size", title: "Text size", help: "Size of everything in the window", form: .Number { stops: "80 90 100 110 125 140 160", least: 80, most: 160, unit: "%" } },
+    Setting { name: "motion", title: "Motion", help: "Reduced shows changes without animation", form: .Word { of: "full reduced", path: false } },
+    Setting { name: "previews", title: "File previews", help: "Show what is in photos, videos and PDFs", form: .Word { of: "on off", path: false } },
+    Setting { name: "start", title: "Open at start", help: "Home folder, whole disk, last folder shown, or one you choose", form: .Word { of: "home disk last", path: true } },
+    Setting { name: "review", title: "Review before Delete", help: "Delete opens the review for risky items only, or always", form: .Word { of: "risky always", path: false } },
+    Setting { name: "idle_days", title: "Recent projects", help: "Build files stay for this long after a project changed", form: .Number { stops: "0 3 7 14 30 60 90 180", least: 0, most: 3650, unit: " days" } },
+    Setting { name: "keep", title: "Protected folders", help: "fleam never deletes or moves these folders or anything in them", form: .Folders },
+]
+
+/// Why something cannot be set or read.
+pub struct Unfit { why: str }
+
+/// The setting called `name`. Options are spelled with dashes, so those count too.
+pub fn Setting.named(name: str) -> Setting fails { Unfit } {
+    let names: Vec<str> = []
+    for s in SETTINGS { if s.name == name.replace("-", "_") { return s.clone() }; names.push(s.name.clone()) }
+    fail Unfit { why: "no setting '$name'; there are ${std.text.join(names, ", ")}" }
+}
+
+/// What the setting `name` is now, as the command writes it.
+pub fn Settings.words(s: Settings, name: str) -> Vec<str> {
+    match name {
+        "theme" => [s.theme.clone()],
+        "text_size" => ["${s.text_size}"],
+        "motion" => [s.motion.clone()],
+        "previews" => [s.previews.clone()],
+        "start" => [s.start.clone()],
+        "review" => [s.review.clone()],
+        "idle_days" => ["${s.idle_days}"],
+        _ => s.keep.clone(),
+    }
+}
+
+/// The folder that the window opens. It was left at `last`.
+pub fn Settings.starts_at(s: Settings, home: str, last: str) -> str {
+    match s.start {
+        "home" => home.clone(),
+        "disk" => if std.os.target() is .Windows && home.len() > 2u64 { "${home[..2u64]}/" } else { "/" },
+        "last" => if last == "" { home.clone() } else { last.clone() },
+        _ => s.start.clone(),
+    }
+}
+
+/// Sets `what` to `words`. A path among them is one that [[resolved]] answered.
+pub fn Settings.put(mut s: Settings, what: Setting, words: Vec<str>) fails { Unfit } {
+    if !(what.form is .Folders) && words.len() != 1u64 { fail Unfit { why: "${what.name} takes one value" } }
+    for w in words { if !what.fits(w) && !(what.takes_paths() && is_path(w)) { fail Unfit { why: "${what.name} takes ${what.takes()}, not '$w'" } } }
+    match what.name {
+        "theme" => s.theme = words[0].clone(),
+        "text_size" => s.text_size = count_of(words[0]) ?? s.text_size,
+        "motion" => s.motion = words[0].clone(),
+        "previews" => s.previews = words[0].clone(),
+        "start" => s.start = words[0].clone(),
+        "review" => s.review = words[0].clone(),
+        "idle_days" => s.idle_days = count_of(words[0]) ?? s.idle_days,
+        _ => s.keep = words.clone(),
+    }
+}
+
+priv fn count_of(text: str) -> Option<u64> { try { .Some(std.num.parse_u64(text)?) } catch { _ => .None } }
+
+/// Whether `word` is a value of its own here, and not a path.
+pub fn Setting.fits(s: Setting, word: str) -> bool {
+    match s.form {
+        .Word { of, .. } => of.split(" ").contains(word),
+        .Number { least, most, .. } => if count_of(word) is .Some(n) { n >= least && n <= most } else { false },
+        .Folders => false,
+    }
+}
+
+pub fn Setting.takes_paths(s: Setting) -> bool { match s.form { .Word { path, .. } => path, .Number { .. } => false, .Folders => true } }
+
+/// Whether `text` is a whole path as [[resolved]] answers it.
+priv fn is_path(text: str) -> bool { text.starts_with("/") || (std.os.target() is .Windows && text.contains(":")) }
+
+/// What the setting takes, for people.
+pub fn Setting.takes(s: Setting) -> str {
+    match s.form {
+        .Word { of, path } => "${of.replace(" ", ", ")}${if path { " or a folder" } else { "" }}",
+        .Number { least, most, .. } => "$least to $most",
+        .Folders => "folders",
+    }
+}
+
+/// `all` without `word`.
+pub fn without(all: Vec<str>, word: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in all { if w != word { out.push(w.clone()) } }
+    out
+}
+
+/// Why something in [[Settings.keep]] stays.
+const PROTECTED: str = "protected in Settings"
+
+/// Whether the folder or file at `path` is in one of the folders `keep`, or holds one.
+pub fn is_kept(keep: Vec<str>, path: str) -> bool { keep.any(|k: str| -> bool { under(path, k) || under(k, path) }) }
+
+/// The file with the settings. It is not beside the saved scans, for those can go at any time.
+pub fn settings_file() -> str needs { std.sys.Env } {
+    let set = std.sys.Env.var("FLEAM_CONFIG") ?? ""
+    if set != "" { return std.path.join(set, "settings.json") }
+    let dir = std.sys.Env.var(if std.os.target() is .Windows { "APPDATA" } else { "XDG_CONFIG_HOME" }) ?? ""
+    std.path.join(if dir != "" { dir } else { std.path.join(std.sys.Env.var("HOME") ?? "/tmp", ".config") }, "fleam/settings.json")
+}
+
+/// What `file` says, by name: only what somebody has set is in there.
+priv fn written(file: str) -> Map<str, std.json.Value> needs { std.sys.Fs } fails { Unfit } {
+    let text = try { std.sys.Fs.read_text(file)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return Map.new(),
+        _ => fail Unfit { why: "couldn't read $file" },
+    }
+    try { std.json.decode<Map<str, std.json.Value>>(text)? } catch { std.json.Bad { at, .. } => fail Unfit { why: "$file is not a valid JSON object (byte $at); correct or delete it" } }
+}
+
+/// What `value` holds, as the command would be given it.
+fn words_in(value: std.json.Value) -> Vec<str> {
+    match value {
+        .Str { value } => [value.clone()],
+        .Number { value } => [value.text.clone()],
+        .List { items } => { let out: Vec<str> = []; for i in 0..items.len() { for w in words_in(items[i]) { out.push(w.clone()) } }; out },
+        _ => [""],
+    }
+}
+
+/// The settings in `file`, and the defaults for what is not in there. What a newer fleam put there is no concern of this one.
+pub fn read_settings(file: str) -> Settings needs { std.sys.Fs } fails { Unfit } {
+    let (s, all) = (Settings {}, written(file)?)
+    for what in SETTINGS {
+        let .Some(value) = all.get_view(what.name) else { continue }
+        try { s.put(what, words_in(value))? } catch { Unfit { why } => fail Unfit { why: "$file: $why" } }
+    }
+    s
+}
+
+/// Sets `what` in `file` to `words`, or to its default with none, and leaves the rest of the file alone. Answers all settings.
+pub fn save_setting(file: str, what: Setting, words: Option<Vec<str>>) -> Settings needs { std.sys.Fs, std.os.Libc } fails { Unfit } {
+    let (s, usual, all) = (read_settings(file)?, Settings {}, written(file)?)
+    let to = words ?? usual.words(what.name)
+    s.put(what, to)?
+    if to == usual.words(what.name) { let _ = all.shift_remove(what.name) } else { all.insert(what.name.clone(), s.value(what)) }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? "/")?
+        // What a crash of the system could lose is one change, and nobody waits for the disk.
+        std.os.replace_file(file, "${std.json.format_pretty(std.json.encode(all))?}\n", .RenameOnly)?
+    } catch { _ => fail Unfit { why: "couldn't write $file" } }
+    s
+}
+
+/// What `what` is now, as JSON.
+pub fn Settings.value(s: Settings, what: Setting) -> std.json.Value {
+    let words = s.words(what.name)
+    match what.form {
+        .Word { .. } => .Str { value: words[0].clone() },
+        .Number { .. } => .Number { value: std.json.Number { text: words[0].clone() } },
+        .Folders => {
+            let items: Vec<std.json.Value> = []
+            for w in words { items.push(.Str { value: w.clone() }) }
+            .List { items: items.items }
+        },
+    }
+}
+
+/// One setting for scripts and agents. `takes` says in words what it can be.
+@derive(std.Json)
+pub struct SettingRow { name: str, value: std.json.Value, default: std.json.Value, takes: str, help: str }
+
+@derive(std.Json)
+pub struct SettingList { file: str, settings: Vec<SettingRow> }
+
+/// The setting called `only`, or all of them.
+pub fn setting_list(file: str, s: Settings, only: Option<str>) -> SettingList {
+    let (rows, usual): (Vec<SettingRow>, Settings) = ([], Settings {})
+    for what in SETTINGS {
+        if what.name != (only ?? what.name) { continue }
+        rows.push(SettingRow { name: what.name.clone(), value: s.value(what), default: usual.value(what), takes: what.takes(), help: what.help.clone() })
+    }
+    SettingList { file: file.clone(), settings: rows }
+}

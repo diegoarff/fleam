@@ -14,7 +14,7 @@ enum Tab { Clean, Tree, Files, Types, Apps, Growth, Worktrees, Trash }
 
 /// A question that has to be answered first, or the list of keys.
 @derive(Copy, Eq)
-enum Dialog { Empty, Uninstall { app: u64 }, Stuck, Hidden, Elsewhere, Keys }
+enum Dialog { Empty, Uninstall { app: u64 }, Stuck, Hidden, Elsewhere, Keys, Settings }
 
 /// How far the look at the place shown is.
 @derive(Copy, Eq)
@@ -145,6 +145,9 @@ struct State {
     before: Vec<str> = []
     after: Vec<str> = []
     wheeled: u64 = 0u64
+    settings: fleam.Settings = fleam.Settings {}
+    /// Why the file with them cannot be read, or empty. Until it can, nothing is deleted.
+    unread: str = ""
     colors: Colors = .Dark
     lens: Lens = .Kind
     /// Whether the map stands in layers, whether it has the room for that, and how the user turned them.
@@ -212,8 +215,9 @@ struct State {
     /// The path being typed in that menu, and what is wrong with it.
     typed: str = ""
     wrong: str = ""
-    /// Whether a dialog of the system is open, in which the user chooses a folder.
+    /// Whether a dialog of the system is open, in which the user chooses a folder; and the setting that this is for, or empty for a place to go to.
     choosing: bool = false
+    chosen_for: str = ""
     /// The fields for that path and for the search, the list, the map, and the tabs above the list; and which control has the focus ring.
     field: ui.Id = ui.NO_KEY
     find: ui.Id = ui.NO_KEY
@@ -221,8 +225,6 @@ struct State {
     chart: ui.Id = ui.NO_KEY
     tabs: Vec<ui.Id> = []
     ring: ui.Id = ui.NO_KEY
-    /// How large everything in the window is, in thousandths.
-    zoom: u64 = 1000u64
     /// Whether this is a picture, which no pointer or key can touch.
     still: bool = false
 }
@@ -248,6 +250,8 @@ enum Want {
     View { path: str },
     Copy { text: str },
     Choose,
+    /// Changes a setting, or goes back to its default without `words`.
+    Set { name: str, words: Option<Vec<str>> },
     Judge { paths: Vec<str>, repositories: Vec<str> },
     Compare { groups: Vec<Twins> },
 }
@@ -455,7 +459,7 @@ fn State.moved(mut s: State, was: fleam.Tree, now: fleam.Tree) {
     s.load.marked = marks(was, now, s.load.marked)
     if s.load.cleared is .Some((chosen, marked, goal)) { s.load.cleared = .Some((kept(was, now, chosen), marks(was, now, marked), goal)) }
     if s.load.before is .Some((chosen, marked)) { s.load.before = .Some((kept(was, now, chosen), marks(was, now, marked))) }
-    if s.context is .Some(on) && on.hit is .Some(h) { s.context = if follow(was, now, h) is .Some(to) { .Some(Context { hit: .Some(to), ..on }) } else { .None } }
+    if s.context is .Some(on) { s.context = if follow(was, now, on.hit) is .Some(hit) { .Some(Context { hit, ..on }) } else { .None } }
     s.load.chosen = kept(was, now, s.load.chosen)
     s.rows.opened = kept(was, now, s.rows.opened)
     s.past = still_there(was, now, s.past)
@@ -530,10 +534,10 @@ enum Msg {
     Scroll { to: f32 }, Hold { by: Option<f32>, to: f32 }, Grip { grip: Grip }, Wide { wide: Option<f32> }, Columns
     /// Puts the map below the list, or beside it again; and gives the list above it a height.
     Below, High { high: Option<f32> }
-    Menu, Typed { text: str }, Visit, Choose, Again, Ask { about: Context }, Choice { by: i64 }, Do, Place { path: str }
-    /// Makes everything in the window larger or smaller by so many thousandths, or by 0 as large as at first.
+    Menu, Typed { text: str }, Visit, Choose { to: str }, Again, Ask { about: Context }, Choice { by: i64 }, Do, Place { path: str }
+    /// Makes everything in the window one step larger or smaller, or by 0 as large as at first.
     Zoom { by: i64 }
-    Rescan, Admin, Show, View, Copy, Text { text: str }, Paint { colors: Colors }, Hush { no: u64 }, Tick, Quit
+    Rescan, Admin, Show, View, Copy, Text { text: str }, Set { name: str, words: Option<Vec<str>> }, Hush { no: u64 }, Tick, Quit
 }
 
 fn State.on(mut s: State, t: Option<fleam.Tree>, msg: Msg) {
@@ -584,11 +588,9 @@ fn State.on(mut s: State, t: Option<fleam.Tree>, msg: Msg) {
         .Below => s.switch_place(),
         .High { high } => s.bench.high = high,
         .Ask { about } => {
-            if about.hit is .Some(hit) {
-                if t is .Some(t) && s.stage is .Choose { s.on_tree(t, .Pick { hit }) } else { s.pick = .Some(hit) }
-                // The keys stay in the list that it was asked in.
-                s.rows.focus = about.row
-            }
+            if t is .Some(t) && s.stage is .Choose { s.on_tree(t, .Pick { hit: about.hit }) } else { s.pick = .Some(about.hit) }
+            // The keys stay in the list that it was asked in.
+            s.rows.focus = about.row
             s.context = .Some(about)
             s.choice = 0u64
         },
@@ -606,23 +608,26 @@ fn State.on(mut s: State, t: Option<fleam.Tree>, msg: Msg) {
         // The keys go along to what changed.
         .Layers { on } => if s.roomy { s.layers = on; s.rows.focus = s.rows.focus && !s.layers } else { s.say("Layers need a larger window.", false) },
         .Spin { spin } => { s.spin = spin; s.over = .None },
-        .Paint { colors } => s.colors = colors,
+        .Set { name, words } => s.want.push(.Set { name: name.clone(), words: words.clone() }),
         .Zoom { by } => {
-            s.zoom = if by == 0i64 { 1000u64 } else { std.num.clamp(s.zoom.to_i64() + by, 800i64, 1600i64).to_u64() }
-            s.say("Zoom: ${s.zoom / 10u64}%${if s.zoom == 1000u64 { "" } else { " (Ctrl+0 to reset)" }}", false)
+            let to = if by == 0i64 { "100" } else { s.stepped("text_size", by) ?? "${s.settings.text_size}" }
+            s.say("Text size: $to%${if to == "100" { "" } else { " (Ctrl+0 to reset)" }}", false)
+            s.want.push(.Set { name: "text_size", words: .Some([to]) })
         },
         .Over { over } => s.over = over,
         .Shut if s.menu => s.menu = false,
+        .Shut if s.dialog is .Some(_) => s.dialog = .None,
         .Shut | .Stop if s.no == 0u64 => if !(s.busy is .No) { s.want.push(.Stop) },
         .Menu => { s.menu = !s.menu; s.typed = ""; s.wrong = ""; s.choice = 0u64; if s.menu { s.want.push(.Measure) } },
         .Typed { text } => { s.typed = text.clone(); s.wrong = "" },
         .Visit => if s.typed != "" {
+            s.chosen_for = ""
             s.want.push(.Visit { path: s.typed.clone() })
         } else {
             let all = s.goals()
             if s.choice < all.len() { s.on(t, .Place { path: all[s.choice].clone() }) }
         },
-        .Choose => if !s.choosing { s.choosing = true; s.wrong = ""; s.want.push(.Choose) },
+        .Choose { to } => if !s.choosing { s.choosing = true; s.chosen_for = to.clone(); s.wrong = ""; s.want.push(.Choose) },
         .Rescan => if s.busy is .No { if s.no == 0u64 { s.move_to(s.path.clone()) } else { s.asked = true; s.want.push(.Look { max_age: 0u64 }) } },
         .Again => if s.busy is .No && s.awaits is .Some((name, path, left)) {
             s.awaits = if left == 0u64 { .None } else { .Some((name.clone(), path.clone(), left - 1u64)) }
@@ -700,7 +705,7 @@ fn State.on(mut s: State, t: Option<fleam.Tree>, msg: Msg) {
 }
 
 /// The two steps of [[Msg.Zoom]] by their signs, names and keys.
-const ZOOMS: [(Icon, str, str, i64); 2] = [(Icon.Plus, "Larger text", "Ctrl +", 100i64), (Icon.Dash, "Smaller text", "Ctrl -", -100i64)]
+const ZOOMS: [(Icon, str, str, i64); 2] = [(Icon.Plus, "Larger text", "Ctrl +", 1i64), (Icon.Dash, "Smaller text", "Ctrl -", -1i64)]
 
 /// What the map is colored by after the next change of it.
 /// The ways to color the map. What grew is known only since an earlier scan.
@@ -872,7 +877,6 @@ fn State.on_tree(mut s: State, t: fleam.Tree, msg: Msg) {
         },
         .Results => { s.search.typing = false; s.on_list(t, .Move { by: 0i64, mark: false }) },
         .Shut => {
-            if s.dialog is .Some(_) { s.dialog = .None; return }
             if s.stage != Stage.Choose { s.on_tree(t, .Back); return }
             if s.search.on { s.search = Search { from: s.search.from }; s.pick = .None; s.top(); s.go(t, s.search.from); let _ = s.resume(t); return }
             if s.can_stop() || s.work.stopping { s.on_tree(t, .Stop); return }

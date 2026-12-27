@@ -87,10 +87,10 @@ fn Kind.is_safe(k: Kind) -> bool { k.rule == SAFE || (k.rule != LATELY && fleam.
 fn Kind.is_back(k: Kind) -> bool { !k.is_safe() && again(k.rows[0]) < 2u64 }
 
 /// Whether `j` is in a project that changed lately.
-fn is_late(t: fleam.Tree, j: fleam.Junk) -> bool { (j.idle_days(t.scanned()) ?? fleam.IDLE_DAYS) < fleam.IDLE_DAYS }
+fn State.is_late(s: State, t: fleam.Tree, j: fleam.Junk) -> bool { (j.idle_days(t.scanned()) ?? s.settings.idle_days) < s.settings.idle_days }
 
 /// Whether nobody misses `j`.
-fn is_safe(t: fleam.Tree, j: fleam.Junk) -> bool { fleam.RULES[j.rule.to_u64()].safe && !is_late(t, j) }
+fn State.is_safe(s: State, t: fleam.Tree, j: fleam.Junk) -> bool { fleam.RULES[j.rule.to_u64()].safe && !s.is_late(t, j) }
 
 /// How `j` comes back: 0 by itself, 1 as a download, 2 not at all.
 fn again(j: fleam.Junk) -> u64 {
@@ -155,8 +155,8 @@ fn State.count(mut s: State, t: fleam.Tree) {
         // A marked folder takes along what is in it.
         if on && !is_in(t, s.load.going, j.dir) { s.load.picks.push(j) }
         if !t.within(j.dir, s.dir) && !t.within(s.dir, j.dir) { continue }
-        if is_safe(t, j) { safe.rows.push(j); if on { safe.chosen += 1u64 } }
-        let rule = if is_late(t, j) { LATELY } else { kind_no(j.rule.to_u64()) }
+        if s.is_safe(t, j) { safe.rows.push(j); if on { safe.chosen += 1u64 } }
+        let rule = if s.is_late(t, j) { LATELY } else { kind_no(j.rule.to_u64()) }
         let at = kinds.len()
         for i in 0..kinds.len() { if kinds[i].rule == rule { at = i } }
         if at == kinds.len() { kinds.push(Kind { rule, rows: [], frees: 0u64, chosen: 0u64 }) }
@@ -291,20 +291,20 @@ fn State.flip(mut s: State, t: fleam.Tree, rule: u64) {
 }
 
 /// How little anybody would miss `j`: 0 for what nobody does, and `None` for what does not come back by itself.
-priv fn ease(t: fleam.Tree, j: fleam.Junk) -> Option<u64> {
-    if is_trash(j) || again(j) > 0u64 { .None } else if is_safe(t, j) { .Some(0u64) } else if is_late(t, j) { .Some(2u64) } else { .Some(1u64) }
+priv fn State.ease(s: State, t: fleam.Tree, j: fleam.Junk) -> Option<u64> {
+    if is_trash(j) || again(j) > 0u64 { .None } else if s.is_safe(t, j) { .Some(0u64) } else if s.is_late(t, j) { .Some(2u64) } else { .Some(1u64) }
 }
 
 /// What comes back by itself in the folder shown, the easiest first. What lies in a folder that goes to the trash goes there with it.
 fn State.easy(s: State, t: fleam.Tree) -> Vec<fleam.Junk> {
     let rows: Vec<fleam.Junk> = []
     for j in s.known.junk {
-        if ease(t, j) is .Some(_) && !s.is_leaving(t, .Dir { dir: j.dir }) && t.within(j.dir, s.dir) && (j.dir == 0u32 || !is_in(t, s.load.going, t.parent(j.dir))) { rows.push(j) }
+        if s.ease(t, j) is .Some(_) && !s.is_leaving(t, .Dir { dir: j.dir }) && t.within(j.dir, s.dir) && (j.dir == 0u32 || !is_in(t, s.load.going, t.parent(j.dir))) { rows.push(j) }
     }
     rows.sort_by(
         |a: fleam.Junk,
         b: fleam.Junk| -> std.Ordering {
-            let o = (ease(t, a) ?? 0u64).cmp(ease(t, b) ?? 0u64)
+            let o = (s.ease(t, a) ?? 0u64).cmp(s.ease(t, b) ?? 0u64)
             if o is .Equal { t.frees(b.dir).cmp(t.frees(a.dir)) } else { o }
         },
     )
@@ -323,7 +323,7 @@ fn State.enough(s: State, t: fleam.Tree, goal: u64) -> (Vec<fleam.Junk>, u64, u6
     // Folders that share files free more together than one by one, so the last ones may not be needed.
     while rows.len() > 1u64 && s.known.shared.freed(t, dirs_of(rows.slice(0u64, rows.len() - 1u64))) >= goal { let _ = rows.try_pop() }
     let (late, caches) = (0u64, 0u64)
-    for j in rows { if is_late(t, j) { late += t.frees(j.dir) } else if !is_safe(t, j) { caches += t.frees(j.dir) } }
+    for j in rows { if s.is_late(t, j) { late += t.frees(j.dir) } else if !s.is_safe(t, j) { caches += t.frees(j.dir) } }
     (rows, late, caches)
 }
 
@@ -361,7 +361,7 @@ fn State.arrange(mut s: State, t: fleam.Tree) {
         let l = s.items[i]
         s.items[i].group = if l.junk is .Some(j) {
             if s.loses(t, l.hit) is .Some(_) || lost_with(j) is .Some(_) { .Risky } else {
-                match again(j) { 1u64 => .Download, 2u64 => .Never, _ => if is_late(t, j) { .Lately } else if !is_safe(t, j) { .Mostly } else if j.project > 0u32 { .Built } else { .Again } }
+                match again(j) { 1u64 => .Download, 2u64 => .Never, _ => if s.is_late(t, j) { .Lately } else if !s.is_safe(t, j) { .Mostly } else if j.project > 0u32 { .Built } else { .Again } }
             }
         } else if s.risk(t, l.hit) is .Some(_) { .Risky } else { .Binned }
     }
@@ -584,7 +584,7 @@ priv fn State.send_away(mut s: State, t: fleam.Tree, adds: bool) {
     if s.stays(t, h) is .Some(why) { s.say("${sentence(why)}.${if adds { " Press R to review selection." } else { "" }}", true); return }
     if !s.goes(t, what_of(h)) && !s.can_go(t, h) { s.tick(t, h); return }
     // What may hurt is worth a second look.
-    if adds || s.risk(t, h) is .Some(_) || s.is_asked(t, h) {
+    if adds || s.settings.review == "always" || s.risk(t, h) is .Some(_) || s.is_asked(t, h) {
         s.load.before = .Some(s.load.choice())
         if !s.goes(t, what_of(h)) { s.tick(t, h) }
         s.on_tree(t, .Review)

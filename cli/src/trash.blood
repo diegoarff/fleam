@@ -15,7 +15,8 @@ const SHARED_BY_MANY: [str; 14] = [
 ]
 
 /// Why row or file `h` has to stay, or `None`.
-pub fn stays(t: Tree, home: [u8], s: Sorted, h: Hit) -> Option<str> {
+pub fn stays(t: Tree, home: [u8], keep: Vec<str>, s: Sorted, h: Hit) -> Option<str> {
+    if keep.len() > 0u64 && is_kept(keep, hit_path(t, h)) { return .Some(PROTECTED) }
     let (dir, known) = match h { .Dir { dir } => (dir, known_dir(t, home, dir)), .File { file } => (t.file_dir(file), known_file(t, home, file)) }
     if known is .Some(i) && KNOWN[i].sort is .System || s.sort(dir) is .System { return .Some("system folder or file") }
     if h is .Dir { dir } {
@@ -58,7 +59,7 @@ const GONE: str = "already gone"
 pub struct Moved { was: str, now: str }
 
 /// Moves `picks` to the trash. Each gets a row that says so, or why not, and the folders that lost or got something are added to `touched`.
-fn discard(t: Tree, home: str, picks: Vec<Hit>, mut rows: Vec<CleanRow>, mut touched: Vec<u32>, sweep: Sweep) -> Vec<Moved>
+fn discard(t: Tree, home: str, keep: Vec<str>, picks: Vec<Hit>, mut rows: Vec<CleanRow>, mut touched: Vec<u32>, sweep: Sweep) -> Vec<Moved>
     needs { std.sys.Fs, std.sys.Clock, std.os.Libc, DiskSys }
 {
     let moved: Vec<Moved> = []
@@ -70,7 +71,7 @@ fn discard(t: Tree, home: str, picks: Vec<Hit>, mut rows: Vec<CleanRow>, mut tou
         let row = CleanRow {
             path: path.clone(), kind: "", safe: false, back: "", frees: match h { .Dir { dir } => t.frees(dir), .File { file } => t.file_disk(file) }, idle_days: .None, state: .Moved, why: .None,
         }
-        if sweep.stop.load(.Relaxed) { row.stays(halted()) } else if stays(t, home, s, h) is .Some(why) { row.stays(Stay { state: .Kept, why }) } else if !is_text(t, h) {
+        if sweep.stop.load(.Relaxed) { row.stays(halted()) } else if stays(t, home, keep, s, h) is .Some(why) { row.stays(Stay { state: .Kept, why }) } else if !is_text(t, h) {
             // `path` may be that of something else.
             row.stays(Stay { state: .Denied, why: unnamed() })
         } else if !(try { std.sys.Fs.exists(path)? } catch { _ => true }) {

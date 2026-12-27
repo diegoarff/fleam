@@ -9,7 +9,7 @@ const GAP: f32 = 12.0
 const BAR_ROW: f32 = 26.0
 
 /// Asks about `hit` with a menu above the buttons of its card or below them, at the right edge of the window.
-fn over_card(s: State, vp: ui.Size, hit: fleam.Hit) -> Context { Context { hit: .Some(hit), x: vp.w - 6.0, y: s.rows.pane.foot, row: s.rows.focus } }
+fn over_card(s: State, vp: ui.Size, hit: fleam.Hit) -> Context { Context { hit, x: vp.w - 6.0, y: s.rows.pane.foot, row: s.rows.focus } }
 
 /// Asks about `hit` with a menu below its row, when the keys are there.
 priv fn over_row(s: State, vp: ui.Size, hit: fleam.Hit) -> Context {
@@ -84,7 +84,8 @@ pub fn draw(s: State, got: Option<fleam.Answer>, rough: Option<fleam.Answer>, at
         m.field = v.scope_id().child("menu").child("hold").child("list").child("other").child("path")
         m.find = v.scope_id().child("page").child("header").child("tools").child("search").child("find")
         if s.menu { places(s, c, if got is .Some(a) { .Some(a.tree()) } else { .None }, volume.avail, vp, mut v) }
-        if s.dialog is .Some(on) && got is .Some(a) { dialog(s, c, a.tree(), volume, on, vp, mut v) }
+        v.key(ui.KeyIn.Char { ch: ',' }, ui.Mods { cmd: true }, Msg.Dialog { dialog: .Settings })
+        if s.dialog is .Some(.Settings) { settings(s, c, vp, mut v) } else if s.dialog is .Some(on) && got is .Some(a) { dialog(s, c, a.tree(), volume, on, vp, mut v) }
     }
 }
 
@@ -187,7 +188,7 @@ priv fn keys(s: State, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: 'q' }, ctrl, Msg.Quit)
     v.key(ui.KeyIn.Char { ch: 'o' }, ctrl, Msg.Menu)
     // On some keyboards, the plus sign needs Shift.
-    let zooms: [(u32, i64); 4] = [('+', 100i64), ('=', 100i64), ('-', -100i64), ('_', -100i64)]
+    let zooms: [(u32, i64); 4] = [('+', 1i64), ('=', 1i64), ('-', -1i64), ('_', -1i64)]
     for shift in [false, true] {
         for k in zooms { v.key(ui.KeyIn.Char { ch: k.0 }, ui.Mods { cmd: true, shift }, Msg.Zoom { by: k.1 }) }
     }
@@ -252,11 +253,11 @@ priv fn keys(s: State, mut v: ui.View<Msg>) {
 }
 
 /// The keys that the window knows, for the list of them; the first half beside the second.
-priv const KEYS: [(str, str); 24] = [
+priv const KEYS: [(str, str); 25] = [
     ("Space", "Select or unselect"), ("Shift Up, Down", "Select range"), ("Ctrl A", "Select all in search or filter"), ("R", "Review selection"), ("Ctrl Enter", "Confirm delete in review"), ("Delete", "Move to Trash or add to review"),
     ("Ctrl Z", "Undo"), ("Arrows", "Move selection"), ("Enter", "Open folder"), ("Backspace", "Go up a folder"),
     ("Alt Left, Right", "Back and forward"), ("/ or Ctrl K", "Search or run command"), ("Ctrl O", "Open drive or folder"), ("1 2 3", "Switch tab"), ("L", "Color map by kind or age"), ("V", "Toggle flat or layered map"), ("M", "Move map below or beside list"),
-    ("S or Ctrl S", "Toggle matching items only"), ("Ctrl +, -, 0", "Zoom text in, out, or reset"),
+    ("S or Ctrl S", "Toggle matching items only"), ("Ctrl +, -, 0", "Zoom text in, out, or reset"), ("Ctrl ,", "Open settings"),
     ("E", "Show in files"), ("O", "Open image, video, or PDF"), ("C", "Copy path"), ("F5", "Rescan"), ("Escape", "Close, stop deleting, or go up"),
 ]
 
@@ -374,7 +375,7 @@ priv fn header(s: State, c: Look, t: fleam.Tree, now: u64, w: f32, narrow: bool,
             } else if !rough {
                 icon_button(mut v, c, "scan", .Refresh, "Rescan", "F5", false, Msg.Rescan)
             }
-            if rough { recolor(c, mut v); return }
+            if rough { settings_button(c, mut v); return }
             v.spacer("gap", px(4.0), px(1.0))
             if find_w > 0.0 { search_box(s, c, find_w, mut v) } else { icon_button(mut v, c, "open", .Search, "Search", "Ctrl K", false, Msg.Search) }
             if s.stage is .Choose {
@@ -384,7 +385,7 @@ priv fn header(s: State, c: Look, t: fleam.Tree, now: u64, w: f32, narrow: bool,
             }
             v.spacer("gap2", px(4.0), px(1.0))
             if !narrow { icon_button(mut v, c, "place", s.other_place().0, s.other_place().1, "M", false, Msg.Below) }
-            recolor(c, mut v)
+            settings_button(c, mut v)
             icon_button(mut v, c, "help", .Help, "Help", "?", false, Msg.Dialog { dialog: .Keys })
         }
     }
@@ -401,10 +402,7 @@ priv fn elsewhere(s: State, c: Look, mut v: ui.View<Msg>) {
     }
 }
 
-/// The button that lists the themes.
-priv fn recolor(c: Look, mut v: ui.View<Msg>) {
-    icon_button(mut v, c, "colors", .Half, "Theme and text size", "", false, Msg.Ask { about: Context { hit: .None, x: v.vp().w - 6.0, y: HEADER - 4.0 } })
-}
+priv fn settings_button(c: Look, mut v: ui.View<Msg>) { icon_button(mut v, c, "settings", .Sliders, "Settings", "Ctrl ,", false, Msg.Dialog { dialog: .Settings }) }
 
 priv fn search_box(s: State, c: Look, w: f32, mut v: ui.View<Msg>) {
     let on = s.search.on
@@ -980,10 +978,8 @@ priv fn news(s: State, c: Look, said: bool, w: f32, narrow: bool, mut v: ui.View
 /// Counts what belongs to other users too.
 const COUNT: str = "sudo fleam /"
 
-/// A question or a list over the window, in its middle.
-priv fn dialog(s: State, c: Look, t: fleam.Tree, volume: fleam.Volume, on: Dialog, vp: ui.Size, mut v: ui.View<Msg>) {
-    let w = std.num.min(if !(on is .Keys) { 440.0 } else if c.print { 780.0 } else { 680.0 }, vp.w - 2.0 * GAP)
-    let inner = w - 44.0
+/// Something `w` wide over the window, in its middle.
+fn over(c: Look, w: f32, vp: ui.Size, mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
     v.stack("dialog", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: true }), w: px(vp.w), h: px(vp.h) }) { mut v =>
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Shut)
         v.rect(
@@ -993,92 +989,100 @@ priv fn dialog(s: State, c: Look, t: fleam.Tree, volume: fleam.Volume, on: Dialo
         v.on_click(Msg.Shut)
         let away = v.scope_id().child("away")
         v.col("middle", ui.Box { w: px(vp.w), h: px(vp.h), align: .Center, justify: .Center }) { mut v =>
-            v.col("box", ui.Box { style: floating(c, 22.0, away, mut v), w: px(w), gap: 10.0 }) { mut v =>
-                match on {
-                    .Keys => help(s, c, inner, vp.h - 2.0 * (TRAY + GAP) - 44.0, mut v),
-                    .Empty => {
-                        let sum = s.known.shared.freed(t, dirs_of(s.load.trash))
-                        let names = ""
-                        let named = std.num.min(s.known.thrown.len(), 3u64)
-                        let most = if named == 1u64 { inner - 40.0 } else { 150.0 }
-                        for i in 0..named {
-                            let was = s.known.thrown[i].was
-                            let between = if i == 0u64 { "" } else if i + 1u64 == named && s.known.thrown_count == named { " and " } else { ", " }
-                            names = "$names$between${fit_name(shown(std.path.file_name(was) ?? was), c.text, most, 0u64)}"
-                        }
-                        if s.known.thrown_count > named && named > 0u64 { names = "$names and ${many(s.known.thrown_count - named, "more item")}" }
-                        let why = ""
-                        for d in s.load.holds.keys() { why = " Can't empty now: ${s.load.holds.get(d) ?? ""}." }
-                        let says = "${if names == "" { "" } else { "Includes $names. " }}This can't be undone.$why"
-                        let ready = s.load.checked && why == ""
-                        ask(
-                            c, "Empty ${bin_name()}?", "", says,
-                            if ready || why != "" { "Empty (${bytes(sum)})" } else { "Checking" },
-                            if ready { .Danger } else { .Off }, inner, mut v,
-                        )
-                    },
-                    .Hidden => {
-                        let hidden = bytes(volume.used.saturating_sub(t.disk(0u32)))
-                        if std.os.target() is .Windows {
-                            ask(
-                                c, "Scan the remaining $hidden?", "",
-                                "$hidden couldn't be scanned (likely restore points, system folders, or other users' files). Administrator rights let fleam read the drive's NTFS file table to include it. Windows will prompt for permission.",
-                                "Scan as administrator", .Main, inner, mut v,
-                            )
-                        } else {
-                            ask(
-                                c,
-                                "$hidden not scanned",
-                                "",
-                                "$hidden couldn't be scanned (likely other users' files or filesystem overhead). Run \"$COUNT\" in a terminal to count other users' files.",
-                                "Copy command",
-                                .Main,
-                                inner,
-                                mut v,
-                            )
-                        }
-                    },
-                    .Elsewhere => ask(
-                        c, "${bytes(volume.used.saturating_sub(t.disk(0u32)))} elsewhere on this disk", "",
-                        "Only ${if s.path == s.home { "your home folder" } else { short(s, s.path) }} was scanned. The rest is outside it.",
-                        "Show whole disk", .Main, inner, mut v,
-                    ),
-                    .Uninstall { app } => {
-                        let a = s.known.apps[app]
-                        let how = if a.by == "Steam" {
-                            "Opens Steam to confirm."
-                        } else if a.by != "" {
-                            "Opens ${a.by} library so you can uninstall it there."
-                        } else {
-                            "Opens the app's uninstaller."
-                        }
-                        let saves = if a.game { " Saved games and settings in this folder may be deleted." } else { "" }
-                        let yes = if s.opening {
-                            if a.by == "" { "Opening uninstaller…" } else { "Opening ${a.by}…" }
-                        } else if a.by == "" {
-                            "Uninstall"
-                        } else if a.by == "Steam" {
-                            "Uninstall with Steam"
-                        } else {
-                            "Open ${a.by}"
-                        }
-                        ask(
-                            c, "Uninstall ${a.name}?", short(s, fleam.path_text(t, a.dir)),
-                            "${bytes(a.disk)} (${many(items(t, a.dir), "item")}). $how$saves This can't be undone.",
-                            yes, if s.opening { .Off } else { .Danger }, inner, mut v,
-                        )
-                    },
-                    .Stuck => {
-                        let .Some((app, path)) = s.stuck else { return }
-                        let there = fleam.at_path(t, path)
-                        ask(
-                            c, "$app uninstaller didn't open", short(s, path),
-                            "It may already be uninstalled. You can move its folder to ${bin_name()} instead, though it may remain in the installed apps list.",
-                            if there is .Some(dir) { "Move ${bytes(t.disk(dir))} to ${bin_name()}" } else { "" }, .Danger, inner, mut v,
-                        )
-                    },
+            v.col("box", ui.Box { style: floating(c, 22.0, away, mut v), w: px(w), gap: 10.0 }) { mut v => body(mut v) }
+        }
+    }
+}
+
+/// A question or a list over the window.
+priv fn dialog(s: State, c: Look, t: fleam.Tree, volume: fleam.Volume, on: Dialog, vp: ui.Size, mut v: ui.View<Msg>) {
+    let w = std.num.min(if !(on is .Keys) { 440.0 } else if c.print { 780.0 } else { 680.0 }, vp.w - 2.0 * GAP)
+    let inner = w - 44.0
+    over(c, w, vp, mut v) { mut v =>
+        match on {
+            .Settings => {},
+            .Keys => help(s, c, inner, vp.h - 2.0 * (TRAY + GAP) - 44.0, mut v),
+            .Empty => {
+                let sum = s.known.shared.freed(t, dirs_of(s.load.trash))
+                let names = ""
+                let named = std.num.min(s.known.thrown.len(), 3u64)
+                let most = if named == 1u64 { inner - 40.0 } else { 150.0 }
+                for i in 0..named {
+                    let was = s.known.thrown[i].was
+                    let between = if i == 0u64 { "" } else if i + 1u64 == named && s.known.thrown_count == named { " and " } else { ", " }
+                    names = "$names$between${fit_name(shown(std.path.file_name(was) ?? was), c.text, most, 0u64)}"
                 }
-            }
+                if s.known.thrown_count > named && named > 0u64 { names = "$names and ${many(s.known.thrown_count - named, "more item")}" }
+                let why = ""
+                for d in s.load.holds.keys() { why = " Can't empty now: ${s.load.holds.get(d) ?? ""}." }
+                let says = "${if names == "" { "" } else { "Includes $names. " }}This can't be undone.$why"
+                let ready = s.load.checked && why == ""
+                ask(
+                    c, "Empty ${bin_name()}?", "", says,
+                    if ready || why != "" { "Empty (${bytes(sum)})" } else { "Checking" },
+                    if ready { .Danger } else { .Off }, inner, mut v,
+                )
+            },
+            .Hidden => {
+                let hidden = bytes(volume.used.saturating_sub(t.disk(0u32)))
+                if std.os.target() is .Windows {
+                    ask(
+                        c, "Scan the remaining $hidden?", "",
+                        "$hidden couldn't be scanned (likely restore points, system folders, or other users' files). Administrator rights let fleam read the drive's NTFS file table to include it. Windows will prompt for permission.",
+                        "Scan as administrator", .Main, inner, mut v,
+                    )
+                } else {
+                    ask(
+                        c,
+                        "$hidden not scanned",
+                        "",
+                        "$hidden couldn't be scanned (likely other users' files or filesystem overhead). Run \"$COUNT\" in a terminal to count other users' files.",
+                        "Copy command",
+                        .Main,
+                        inner,
+                        mut v,
+                    )
+                }
+            },
+            .Elsewhere => ask(
+                c, "${bytes(volume.used.saturating_sub(t.disk(0u32)))} elsewhere on this disk", "",
+                "Only ${if s.path == s.home { "your home folder" } else { short(s, s.path) }} was scanned. The rest is outside it.",
+                "Show whole disk", .Main, inner, mut v,
+            ),
+            .Uninstall { app } => {
+                let a = s.known.apps[app]
+                let how = if a.by == "Steam" {
+                    "Opens Steam to confirm."
+                } else if a.by != "" {
+                    "Opens ${a.by} library so you can uninstall it there."
+                } else {
+                    "Opens the app's uninstaller."
+                }
+                let saves = if a.game { " Saved games and settings in this folder may be deleted." } else { "" }
+                let yes = if s.opening {
+                    if a.by == "" { "Opening uninstaller…" } else { "Opening ${a.by}…" }
+                } else if a.by == "" {
+                    "Uninstall"
+                } else if a.by == "Steam" {
+                    "Uninstall with Steam"
+                } else {
+                    "Open ${a.by}"
+                }
+                ask(
+                    c, "Uninstall ${a.name}?", short(s, fleam.path_text(t, a.dir)),
+                    "${bytes(a.disk)} (${many(items(t, a.dir), "item")}). $how$saves This can't be undone.",
+                    yes, if s.opening { .Off } else { .Danger }, inner, mut v,
+                )
+            },
+            .Stuck => {
+                let .Some((app, path)) = s.stuck else { return }
+                let there = fleam.at_path(t, path)
+                ask(
+                    c, "$app uninstaller didn't open", short(s, path),
+                    "It may already be uninstalled. You can move its folder to ${bin_name()} instead, though it may remain in the installed apps list.",
+                    if there is .Some(dir) { "Move ${bytes(t.disk(dir))} to ${bin_name()}" } else { "" }, .Danger, inner, mut v,
+                )
+            },
         }
     }
 }
@@ -1209,7 +1213,7 @@ priv fn other(s: State, c: Look, w: f32, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Up, ui.Mods {}, Msg.Choice { by: -1i64 })
     v.key(ui.KeyIn.Down, ui.Mods {}, Msg.Choice { by: 1i64 })
     v.col("other", ui.Box { w: px(w), gap: 6.0, pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
-        push(mut v, c, "choose", "Choose folder…", .Quiet, .Some(.Folder), "", px(w - 20.0), Msg.Choose)
+        push(mut v, c, "choose", "Choose folder…", .Quiet, .Some(.Folder), "", px(w - 20.0), Msg.Choose { to: "" })
         let style = v.style(ui.Style {
             font: c.text,
             color: .Some(if s.typed == "" { c.faint } else { c.ink }),

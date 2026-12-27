@@ -181,10 +181,11 @@ priv fn activity(t: Tree, picks: Vec<Junk>, news: Option<Changes>, meter: Meter,
 }
 
 /// Why `j` must not be deleted now, or `None`. Whether a program uses it is for [[user_of]] to say, and what is in it for [[trouble]].
-priv fn blocked(t: Tree, j: Junk, mounted: Vec<Mount>, home: [u8], starts: Vec<Starter>) -> Option<Stay> needs { std.sys.Fs, std.os.Libc, DiskSys } {
+priv fn blocked(t: Tree, j: Junk, mounted: Vec<Mount>, home: [u8], keep: Vec<str>, starts: Vec<Starter>) -> Option<Stay> needs { std.sys.Fs, std.os.Libc, DiskSys } {
     // Every system has a root, so none means that they could not be read.
     if std.os.target() is .Linux && mounted.len() == 0u64 { return .Some(Stay { state: .Denied, why: "couldn't read system mounts" }) }
     let text = path_text(t, j.dir)
+    if is_kept(keep, text) { return .Some(Stay { state: .Kept, why: PROTECTED }) }
     for m in mounted { if under(m.at, text) { return .Some(Stay { state: .Kept, why: "contains mount point ${m.at}" }) } }
     // Nothing runs from the caches of Python.
     if !(RULES[j.rule.to_u64()].place is .Anywhere) {
@@ -327,7 +328,7 @@ priv fn pass_on(sweep: Sweep, meter: Meter, done: std.sync.Channel<bool>) {
 }
 
 /// The rows of a plan to delete `picks`. A project that was idle for `idle` days by the scan has to be so still.
-priv fn check(t: Tree, picks: Vec<Junk>, home: str, idle: u64, sweep: Sweep, workers: u64) -> Vec<CleanRow>
+priv fn check(t: Tree, picks: Vec<Junk>, home: str, keep: Vec<str>, idle: u64, sweep: Sweep, workers: u64) -> Vec<CleanRow>
     needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, std.tasks.Tasks, DiskSys }
 {
     let (mounted, starts) = (mounts("self"), starters(home))
@@ -350,7 +351,7 @@ priv fn check(t: Tree, picks: Vec<Junk>, home: str, idle: u64, sweep: Sweep, wor
         loop {
             let i = next.fetch_add(1u64, .Relaxed)
             if i >= picks.len() || sweep.stop.load(.Relaxed) { break }
-            if blocked(t, picks[i], mounted, home, starts) is .Some(s) { own.push((i, s)) }
+            if blocked(t, picks[i], mounted, home, keep, starts) is .Some(s) { own.push((i, s)) }
         }
         own
     }
@@ -400,12 +401,12 @@ pub struct Gone { rows: Vec<CleanRow>, moved: Vec<Moved>, frees: u64, touched: V
 
 /// Deletes `picks` for good, as far as [[check]] lets it, and moves `marks` to the trash. `go` is when the user saw what goes. Without it, this only
 /// checks whether `picks` can go. `sweep` says how far it is, and stops it.
-pub fn reclaim(got: Answer, home: str, picks: Vec<Junk>, idle: u64, marks: Vec<Hit>, go: Option<u64>, workers: u64, sweep: Sweep) -> Gone
+pub fn reclaim(got: Answer, home: str, picks: Vec<Junk>, idle: u64, keep: Vec<str>, marks: Vec<Hit>, go: Option<u64>, workers: u64, sweep: Sweep) -> Gone
     needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, std.tasks.Tasks, DiskSys }
 {
     let t = got.tree()
     // A plan from a scan of this moment has nothing to look at again.
-    let rows = check(t, picks, home, if go is .Some(_) || !(got.source is .Measured) { idle } else { 0u64 }, sweep, workers)
+    let rows = check(t, picks, home, keep, if go is .Some(_) || !(got.source is .Measured) { idle } else { 0u64 }, sweep, workers)
     let ready: Vec<u32> = []
     for i in 0..picks.len() { if rows[i].state == .Ready { ready.push(picks[i].dir) } }
     let .Some(since) = go else { return Gone { rows, moved: [], frees: freed(t, ready, []), touched: [] } }
@@ -437,7 +438,7 @@ pub fn reclaim(got: Answer, home: str, picks: Vec<Junk>, idle: u64, marks: Vec<H
         if rows[i].state == .Changed && is_gone(t, d) { rows[i].stays(Stay { state: .Gone, why: GONE }) }
         if rows[i].state == .Deleted || rows[i].state == .Partly || rows[i].state == .Gone { touched.push(t.parent(d)) }
     }
-    let moved = discard(t, home, marks, mut rows, mut touched, sweep)
+    let moved = discard(t, home, keep, marks, mut rows, mut touched, sweep)
     Gone { rows, moved, frees, touched }
 }
 

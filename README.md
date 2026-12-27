@@ -15,6 +15,7 @@ fleam deletes for good only what a tool can rebuild, and only after you confirm 
 - Review old files, duplicates, games and Windows programs you no longer open, downloaded AI models, git worktrees, and what is new this week.
 - Search by name, kind, size, and age, such as `videos >1gb >1y`.
 - Put trashed files back with Ctrl+Z.
+- Protect folders that fleam must never delete, and [set](docs/manual.md#settings) how both programs behave.
 - Remove Windows programs through their own uninstaller, and games through Steam.
 
 ## Download

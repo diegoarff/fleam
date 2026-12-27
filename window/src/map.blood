@@ -1026,7 +1026,7 @@ fn map(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, mut m: Scene, mut v: ui
             .Down { button: .Right, .. } => if s.no > 0u64 && at is .Some(tile) {
                 .Send(Msg.Ask {
                     about: Context {
-                        hit: .Some(hit_of(sh.tiles[tile].what) ?? fleam.Hit.Dir { dir: dir_of(t, sh.tiles[tile].what) }),
+                        hit: hit_of(sh.tiles[tile].what) ?? .Dir { dir: dir_of(t, sh.tiles[tile].what) },
                         x: ev.rect.x + ev.x,
                         y: ev.rect.y + ev.y,
                     }

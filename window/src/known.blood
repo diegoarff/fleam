@@ -250,7 +250,7 @@ fn State.shows(s: State, t: fleam.Tree, g: Vec<u64>) -> bool {
 fn State.stays(s: State, t: fleam.Tree, h: fleam.Hit) -> Option<str> {
     let .Some(all) = s.known.sorted else { return .Some("still scanning") }
     if s.in_trash(t, place(t, h)) { return .Some("already in ${bin_name()}") }
-    fleam.stays(t, s.home, all, h)
+    fleam.stays(t, s.home, s.settings.keep, all, h)
 }
 
 /// Why `h` is better left to its own program, which uninstalls it or makes it smaller; or `None`.

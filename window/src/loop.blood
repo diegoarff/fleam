@@ -97,7 +97,7 @@ priv fn Guard.stops(mut g: Guard, s: State, msg: Msg, now: u64) -> bool {
 }
 
 /// Shows the window until it is closed. A picture has no one to wait for a later frame, so it waits for the worker.
-fn run(mut s: State, args: Args, desk: Desk) needs { std.tasks.Tasks, ui.WindowHost, ui.desktop.Host, std.sys.Clock, std.sys.Fs, std.os.Libc, fleam.DiskSys, Typeface } {
+fn run(mut s: State, args: Args, mut ledger: Ledger, desk: Desk) needs { std.tasks.Tasks, ui.WindowHost, ui.desktop.Host, std.sys.Clock, std.sys.Fs, std.sys.Process, std.os.Libc, fleam.DiskSys, Typeface } {
     let got: Option<fleam.Answer> = .None
     let rough = Rough.new(1u64)
     let (gauge, guard, scene) = (Gauge {}, Guard { open: (.None, .None) }, Scene {})
@@ -111,8 +111,10 @@ fn run(mut s: State, args: Args, desk: Desk) needs { std.tasks.Tasks, ui.WindowH
     defer r.close()
     for i in 0..FACES.len { r.font(FACES[i].0, typeface(desk.store, i), 0u8) }
     loop {
+        // What is about to be done goes by the settings as they are now.
+        if ledger.follow(mut s, std.sys.Clock.wall().ns.to_u64(), s.want.len() > 0u64) { r.invalidate_all() }
         for want in std.mem.replace(mut s.want, []) {
-            s.start(want, mut got, mut rough, desk, r.window_handle(ui.app.MAIN))
+            if want is .Set { name, words } { ledger.change(mut s, name, words) } else { s.start(want, mut got, mut rough, desk, r.window_handle(ui.app.MAIN)) }
             r.invalidate_all()
         }
         while next(desk.news, s.still && (!(s.busy is .No) || s.trees.asked.len() + s.measuring > 0u64)) is .Some(item) {
@@ -147,7 +149,7 @@ fn run(mut s: State, args: Args, desk: Desk) needs { std.tasks.Tasks, ui.WindowH
             mut s,
             { s, mut sh =>
                 let theme: ui.tokens.Theme = if s.colors is .Light { .Light } else { .Dark }
-                sh.window_with(ui.app.MAIN, "fleam", ui.app.WindowSpec { theme, ..ui.app.WindowSpec.standard(args.width.to_f32(), args.height.to_f32()) })
+                sh.window_with(ui.app.MAIN, "fleam", ui.app.WindowSpec { theme, motion: if s.settings.motion == "full" { .Full } else { .Reduced }, ..ui.app.WindowSpec.standard(args.width.to_f32(), args.height.to_f32()) })
                 clocks(s, waits || ripe < 1.0, mut sh)
             },
             { _w, s, mut v => draw(s, got, rough.tree, gauge.at, mut scene, mut v) },
@@ -164,15 +166,16 @@ fn run(mut s: State, args: Args, desk: Desk) needs { std.tasks.Tasks, ui.WindowH
         // Pixels in a point: of the display, or of the picture that is drawn without one.
         let (fine, new): (f32, bool) = (1.0, false)
         let _ = r.with_window(ui.app.MAIN) { mut w =>
-            let (zoom, was) = (s.zoom.to_f32() / 1000.0, w.ui_scale())
+            let (zoom, was) = (s.settings.text_size.to_f32() / 100.0, w.ui_scale())
             // The window itself stays as large as it is.
-            if !s.still && zoom != was && w.set_ui_scale(s.zoom) {
+            if !s.still && zoom != was && w.set_ui_scale(s.settings.text_size * 10u64) {
                 w.set_logical_size((scene.wide * was / zoom).round().to_u32(), (scene.high * was / zoom).round().to_u32())
             }
             fine = if w.window_display() is .Some(d) && d.scale > 0.0 { d.scale * zoom } else { std.num.max(w.pixel_size().w.to_f32() / scene.wide, 1.0) }
             new = s.colors is .Blood && scene.screens.make(fine, mut w)
         }
         scene.album.fit(fine)
+        scene.album.off = s.settings.previews == "off"
         if new { fresh = true; r.invalidate_all() }
         if s.drawn(if got is .Some(a) { .Some(a.tree()) } else if rough.tree is .Some(a) { .Some(a.tree()) } else { .None }, scene, r.ringed(ui.app.MAIN)) { r.invalidate_all() }
         let shape = if s.grip is .Off { ui.PointerCursor.Default } else if s.is_below() { ui.PointerCursor.ResizeNS } else { ui.PointerCursor.ResizeEW }
@@ -195,7 +198,10 @@ priv fn begin(mut s: State, args: Args, t: fleam.Tree) {
 
 /// Does what `want` says, or gives it to a worker. `window` is the handle of the window.
 priv fn State.start(mut s: State, want: Want, mut got: Option<fleam.Answer>, mut rough: Rough, desk: Desk, window: u64) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs } {
+    if s.unread != "" && want is .Go | .Empty | .Toss { .. } { s.say("Nothing deleted: ${s.unread}.", true); return }
     match want {
+        // The loop does this one.
+        .Set { .. } => {},
         .Leave => {
             if std.mem.replace(mut got, .None) is .Some(a) { fleam.Answer.release(move a) }
             rough.restart(desk.meter.run.load(.Relaxed) + 1u64)
@@ -206,7 +212,7 @@ priv fn State.start(mut s: State, want: Want, mut got: Option<fleam.Answer>, mut
             s.busy = if max_age == fleam.ANY_AGE { .Updating } else { .Scanning }
             s.work.crossed = s.work.open
             s.looks += 1u64
-            let _ = desk.sites.send(Site { path: s.path.clone(), home: s.home.clone(), how: fleam.Ask { max_age, full: false, workers: fleam.WORKERS }, visit: s.visit, look: s.looks })
+            let _ = desk.sites.send(Site { path: s.path.clone(), home: s.home.clone(), keep: s.settings.keep.clone(), how: fleam.Ask { max_age, full: false, workers: fleam.WORKERS }, visit: s.visit, look: s.looks })
             // The one that runs ends for this one.
             if runs { desk.meter.stop.store(true, .Relaxed) }
         },
@@ -228,7 +234,7 @@ priv fn State.start(mut s: State, want: Want, mut got: Option<fleam.Answer>, mut
             s.load.asks += 1u64
             s.load.asked = true
             let picks = if s.dialog is .Some(.Empty) { s.load.trash.clone() } else { s.load.picks.clone() }
-            let c = Check { got: a.twin(desk.store), picks, home: s.home.clone(), no: s.load.asks }
+            let c = Check { got: a.twin(desk.store), picks, home: s.home.clone(), settings: s.settings.clone(), no: s.load.asks }
             if desk.checks.send(move c) is .Err(.Closed { item } | .Full { item }) { Check.release(move item) }
         },
         .Go => if got is .Some(a) {
@@ -271,7 +277,7 @@ priv fn State.change(mut s: State, got: fleam.Answer, desk: Desk, doing: Doing, 
         // What is in the trash goes, and the trash itself stays.
         for h in marks { s.work.items += 1u64; s.work.paths.push(fleam.hit_path(t, h)) }
     }
-    let c = Change { got: got.twin(desk.store), no: s.no, home: s.home.clone(), what: move what }
+    let c = Change { got: got.twin(desk.store), no: s.no, home: s.home.clone(), settings: s.settings.clone(), what: move what }
     if desk.changes.send(move c) is .Err(.Closed { item } | .Full { item }) { Change.release(move item) }
     s.trace(t)
     s.count(t)

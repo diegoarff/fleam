@@ -107,14 +107,25 @@ priv enum Cmd {
     Clean {
         @cli.Command(value_name: "KIND", help: "Only this kind, including non-default kinds (repeatable)")
         kind: Vec<Kind>,
-        @cli.Command(default: "14", value_name: "DAYS", help: "Skip projects modified within this many days")
-        idle: u64,
+        @cli.Command(value_name: "DAYS", help: "Skip projects modified within this many days (default: the setting idle_days)")
+        idle: Option<u64>,
         @cli.Command(help: "Delete items in the last plan (creates a plan if none exists)")
         yes: bool,
         @cli.Command(value_name: "ID", help: "Require this plan ID (requires --yes)")
         plan: Option<str>,
         @cli.Command(positional: true, value_name: "PATH", help: "Directory to clean")
         path: Option<cli.RawOperand>,
+    },
+    @cli.Command(help: "Show or change settings, which the window uses too")
+    Settings {
+        @cli.Command(help: "Take the given folders out of the list")
+        remove: bool,
+        @cli.Command(help: "Go back to the default")
+        reset: bool,
+        @cli.Command(positional: true, value_name: "NAME", help: "Setting to show or change (default: list all)")
+        name: Option<str>,
+        @cli.Command(positional: true, value_name: "VALUE", help: "New value; for a list of folders, those to add")
+        values: Vec<str>,
     },
 }
 
@@ -123,6 +134,7 @@ priv fn Cmd.path(c: Cmd) -> Option<cli.RawOperand> {
     match c {
         .Show { path, .. } | .Ls { path, .. } | .Files { path, .. } | .Types { path, .. } | .Junk { path, .. } => path.clone(),
         .Apps { path, .. } | .Copies { path, .. } | .Worktrees { path } | .Grew { path, .. } | .Clean { path, .. } => path.clone(),
+        .Settings { .. } => .None,
     }
 }
 
@@ -205,11 +217,38 @@ priv fn ask(path: str, home: str, store: str, shared: Shared) -> Answer
     }
 }
 
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.kind is .Dir } catch { std.sys.IoError { .. } => false } }
+
+/// Shows the settings in `file`, or changes the one called `name`: `given` are its new value, or folders that come to a list or go from it.
+priv fn settings(file: str, home: str, name: Option<str>, given: Vec<str>, remove: bool, reset: bool) -> SettingList needs { std.sys.Fs, std.os.Libc, DiskSys } fails { Unfit } {
+    let .Some(name) = name else {
+        if remove || reset { fail Unfit { why: "name the setting to change" } }
+        return setting_list(file, read_settings(file)?, .None)
+    }
+    let what = Setting.named(name)?
+    let list = what.form is .Folders
+    if reset && (remove || given.len() > 0u64) { fail Unfit { why: "--reset goes alone" } }
+    if remove && (!list || given.len() == 0u64) { fail Unfit { why: if list { "name the folders to take out" } else { "${what.name} is no list; use --reset" } } }
+    let words = if list { read_settings(file)?.words(what.name) } else { Vec<str>.new() }
+    for g in given {
+        let word = if !what.takes_paths() || what.fits(g) { g.clone() } else {
+            let path = try { resolved(from_home(g, home))? } catch { std.sys.IoError { .. } => g.clone() }
+            // One that is gone can still be taken out.
+            if !remove && !is_folder(path) { fail Unfit { why: "no such folder: $g" } }
+            path
+        }
+        if list { words = without(words, word) }
+        if !remove { words.push(word) }
+    }
+    let now = if reset { save_setting(file, what, .None)? } else if given.len() > 0u64 { save_setting(file, what, .Some(words))? } else { read_settings(file)? }
+    setting_list(file, now, .Some(what.name))
+}
+
 /// What `clean` takes with these options.
-priv fn picks(got: Answer, home: str, kinds: Vec<str>, idle: u64) -> Vec<Junk> needs { std.sys.Fs, std.os.Libc, DiskSys } fails { std.os.Errno } {
+priv fn picks(got: Answer, home: str, kinds: Vec<str>, idle: u64, keep: Vec<str>) -> Vec<Junk> needs { std.sys.Fs, std.os.Libc, DiskSys } fails { std.os.Errno } {
     let t = got.tree()
     let out: Vec<Junk> = []
-    for j in junk(t, got.dir, home, JUNK_MIN)? { if chosen(j, kinds, idle, t.scanned()) { out.push(j) } }
+    for j in junk(t, got.dir, home, keep, JUNK_MIN)? { if chosen(j, kinds, idle, t.scanned()) { out.push(j) } }
     out
 }
 
@@ -221,16 +260,23 @@ priv fn outdated(got: Answer, list: Vec<Junk>) -> bool needs { std.os.Libc, std.
 }
 
 fn run(c: Cli, home: str, store: str, color: bool) -> str
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process, std.os.Libc, std.tasks.Tasks, DiskSys } fails { Fault, std.os.Errno }
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process, std.os.Libc, std.tasks.Tasks, DiskSys } fails { Fault, Unfit, std.os.Errno }
 {
     let page = Page.new(color, home)
+    if c.cmd is .Settings { name, values, remove, reset } {
+        let l = settings(settings_file(), home, name, values, remove, reset)?
+        if c.shared.json { return std.json.encode(l) }
+        page.settings(l)
+        return page.text()
+    }
+    let own = read_settings(settings_file())?
     let path = target(c.cmd.path(), home)?
     if c.cmd is .Grew { .. } && is_young(store, path, std.sys.Clock.wall().ns.to_u64()) { fail Fault.NoBase }
     let got = ask(path, home, store, c.shared)?
     defer Answer.release(move got)
     let json = c.shared.json
     if c.cmd is .Clean { kind, idle, yes, plan, .. } {
-        let r = cleaned(mut got, path, home, store, names(kind), idle, yes, plan)?
+        let r = cleaned(mut got, path, home, store, names(kind), idle ?? own.idle_days, own.keep, yes, plan)?
         if json { return std.json.encode(r) }
         page.cleaned(r)
         return page.text()
@@ -245,7 +291,7 @@ fn run(c: Cli, home: str, store: str, color: bool) -> str
     let from = origin(t, top, got.source, std.sys.Clock.wall().ns.to_u64(), got.volume)
     match c.cmd {
         .Show { top: n, .. } => {
-            let o = overview(t, home, top, move from, n)?
+            let o = overview(t, home, own, top, move from, n)?
             if json { return std.json.encode(o) }
             page.overview(o)
         },
@@ -265,7 +311,7 @@ fn run(c: Cli, home: str, store: str, color: bool) -> str
             page.types(l)
         },
         .Junk { top: n, kind, idle, .. } => {
-            let l = junk_list(t, home, top, move from, names(kind), idle, n)?
+            let l = junk_list(t, home, own.keep, top, move from, names(kind), idle, n)?
             if json { return std.json.encode(l) }
             page.junk(l)
         },
@@ -291,7 +337,7 @@ fn run(c: Cli, home: str, store: str, color: bool) -> str
             if json { return std.json.encode(g) }
             page.grown(g)
         },
-        .Clean { .. } => {},
+        .Clean { .. } | .Settings { .. } => {},
     }
     page.text()
 }
@@ -305,24 +351,24 @@ priv fn names(kinds: Vec<Kind>) -> Vec<str> {
 }
 
 /// Makes a plan for `path`, or with `yes` deletes what is ready both now and in the last plan, if that is the one with the ID `only`.
-priv fn cleaned(mut got: Answer, path: str, home: str, store: str, kinds: Vec<str>, idle: u64, yes: bool, only: Option<str>) -> Cleaned
+priv fn cleaned(mut got: Answer, path: str, home: str, store: str, kinds: Vec<str>, idle: u64, keep: Vec<str>, yes: bool, only: Option<str>) -> Cleaned
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, DiskSys } fails { Fault, std.os.Errno }
 {
     let last: Option<(str, Planned)> = if yes { last_plan(store, path, kinds, idle, std.sys.Clock.wall().ns.to_u64()) } else { .None }
     if last is .Some((_, plan)) && plan.id != (only ?? plan.id) { last = .None }
-    let list = picks(got, home, kinds, idle)?
+    let list = picks(got, home, kinds, idle, keep)?
     // A folder that changed since the last plan stays, for only what that showed may go.
     if last is .None && outdated(got, list) {
         let fresh = Shared { json: false, max_age: 0u64, full: false, admin: false }
         Answer.release(std.mem.replace(mut got, ask(path, home, store, fresh)?))
-        list = picks(got, home, kinds, idle)?
+        list = picks(got, home, kinds, idle, keep)?
     }
     let t = got.tree()
     let from = origin(t, got.dir, got.source, std.sys.Clock.wall().ns.to_u64(), got.volume)
     let r = if last is .Some((file, plan)) {
-        follow(got, move list, path, home, store, idle, file, plan, move from)?
+        follow(got, move list, path, home, store, idle, keep, file, plan, move from)?
     } else {
-        propose(got, list, path, home, store, kinds, idle, yes, only, move from)?
+        propose(got, list, path, home, store, kinds, idle, keep, yes, only, move from)?
     }
     if r.done {
         // The folder at `path` may be gone.
@@ -336,12 +382,12 @@ priv fn cleaned(mut got: Answer, path: str, home: str, store: str, kinds: Vec<st
 }
 
 /// Deletes what the last `plan`, which is saved in `file`, had as ready, and takes what is gone out of that plan.
-priv fn follow(got: Answer, move list: Vec<Junk>, path: str, home: str, store: str, idle: u64, file: str, plan: Planned, move from: Origin) -> Cleaned
+priv fn follow(got: Answer, move list: Vec<Junk>, path: str, home: str, store: str, idle: u64, keep: Vec<str>, file: str, plan: Planned, move from: Origin) -> Cleaned
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, DiskSys } fails { std.os.Errno }
 {
     let t = got.tree()
     let stay = hold_to(t, mut list, plan, path)
-    let Gone { rows, frees, touched, .. } = reclaim(got, home, list, idle, [], .Some(plan.scanned), WORKERS, Sweep.new())
+    let Gone { rows, frees, touched, .. } = reclaim(got, home, list, idle, keep, [], .Some(plan.scanned), WORKERS, Sweep.new())
     update(store, got, touched, WORKERS)
     let gone: Map<u64, bool> = Map.new()
     for i in 0..list.len() {
@@ -356,23 +402,23 @@ priv fn follow(got: Answer, move list: Vec<Junk>, path: str, home: str, store: s
 }
 
 /// Makes a plan for `list`, which these options chose, and saves it for the next run with `yes`.
-priv fn propose(got: Answer, list: Vec<Junk>, path: str, home: str, store: str, kinds: Vec<str>, idle: u64, yes: bool, only: Option<str>, move from: Origin) -> Cleaned
+priv fn propose(got: Answer, list: Vec<Junk>, path: str, home: str, store: str, kinds: Vec<str>, idle: u64, keep: Vec<str>, yes: bool, only: Option<str>, move from: Origin) -> Cleaned
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, DiskSys } fails { std.os.Errno }
 {
     let t = got.tree()
     let (paths, seals): (Vec<u64>, Vec<u64>) = ([], [])
     for j in list { paths.push(fnv(t.path(j.dir).view_of())); seals.push(seal(t, j.dir)) }
-    let Gone { rows, frees, .. } = reclaim(got, home, list, idle, [], .None, WORKERS, Sweep.new())
+    let Gone { rows, frees, .. } = reclaim(got, home, list, idle, keep, [], .None, WORKERS, Sweep.new())
     let plan = Planned { id: plan_id(rows, paths, seals), made: std.sys.Clock.wall().ns.to_u64(), scanned: t.scanned(), rows: rows.clone(), paths, seals }
     let (trouble, full) = keep_plan(store, path, kinds, idle, plan, t.dev())
     // On a full disk no plan can be saved, and this is what makes room.
     if full && yes && only is .None {
-        let Gone { rows, frees, touched, .. } = reclaim(got, home, list, idle, [], .Some(plan.scanned), WORKERS, Sweep.new())
+        let Gone { rows, frees, touched, .. } = reclaim(got, home, list, idle, keep, [], .Some(plan.scanned), WORKERS, Sweep.new())
         update(store, got, touched, WORKERS)
         return Cleaned { origin: move from, done: true, plan: .None, idle_days: idle, frees, next: .None, rows }
     }
     let next = if !is_ready(plan) {
-        let why = if list.len() > 0u64 { "" } else { others(t, got.dir, home, kinds, idle)? }
+        let why = if list.len() > 0u64 { "" } else { others(t, got.dir, home, kinds, idle, keep)? }
         let old = if from.age_seconds >= 60u64 { " Scan is ${age(from.age_seconds)} old; use --max-age 0 to rescan." } else { "" }
         "Nothing ready to delete.$why$old"
     } else if trouble != "" {
@@ -389,9 +435,9 @@ priv fn propose(got: Answer, list: Vec<Junk>, path: str, home: str, store: str, 
 }
 
 /// What tools can make again in row `top` when these options choose nothing of it, and which options would.
-priv fn others(t: Tree, top: u32, home: str, kinds: Vec<str>, idle: u64) -> str needs { std.sys.Fs, std.os.Libc, DiskSys } fails { std.os.Errno } {
+priv fn others(t: Tree, top: u32, home: str, kinds: Vec<str>, idle: u64, keep: Vec<str>) -> str needs { std.sys.Fs, std.os.Libc, DiskSys } fails { std.os.Errno } {
     let (recent, unnamed): (Vec<u32>, Vec<u32>) = ([], [])
-    for j in junk(t, top, home, JUNK_MIN)? { if chosen(j, kinds, 0u64, t.scanned()) { recent.push(j.dir) } else { unnamed.push(j.dir) } }
+    for j in junk(t, top, home, keep, JUNK_MIN)? { if chosen(j, kinds, 0u64, t.scanned()) { recent.push(j.dir) } else { unnamed.push(j.dir) } }
     if recent.len() + unnamed.len() == 0u64 { return " No rebuildable directories found." }
     let of_recent = " ${size(freed(t, recent, []))} in projects modified in the last ${many(idle, "day")} (use --idle 0 to include)."
     let of_unnamed = " ${size(freed(t, unnamed, []))} in other kinds (see 'fleam junk' for --kind names)."
@@ -444,6 +490,7 @@ pub fn main() -> u8 {
             },
             Fault.NotDirectory { path } => { std.sys.Stdio.eprintln("fleam: not a directory; pass its parent directory instead: $path"); return 1u8 },
             Fault.Closed { path } => { std.sys.Stdio.eprintln("fleam: permission denied: $path"); return 1u8 },
+            Unfit { why } => { std.sys.Stdio.eprintln("fleam: $why"); return 1u8 },
             Fault.NoBase => { std.sys.Stdio.eprintln("fleam: no baseline scan yet; try again after 10 minutes"); return 1u8 },
             Fault.System { code } | std.os.Errno { code } => {
                 std.sys.Stdio.eprintln("fleam: ${std.os.Errno { code }.message()}")

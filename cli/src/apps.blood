@@ -232,7 +232,7 @@ priv fn tight_start(name: str, what: str) -> bool {
 }
 
 const MACHINE: u64 = 0xFFFF_FFFF_8000_0002u64
-const USER: u64 = 0xFFFF_FFFF_8000_0001u64
+pub const USER: u64 = 0xFFFF_FFFF_8000_0001u64
 
 /// The programs that Windows lists as installed.
 priv fn listed() -> Vec<Listed> needs { DiskSys } {
@@ -327,7 +327,7 @@ priv fn values(root: u64, at: str) -> Vec<(str, std.bytes.Bytes)> needs { DiskSy
 }
 
 /// The text of a registry value, or its number; empty when there is none.
-fn setting(root: u64, at: str, name: str) -> str needs { DiskSys } {
+pub fn setting(root: u64, at: str, name: str) -> str needs { DiskSys } {
     if !(std.os.target() is .Windows) { return "" }
     let data = std.bytes.Bytes.zeroed(NAME)
     let len = NAME.to_u32()

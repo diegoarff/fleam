@@ -256,6 +256,8 @@ pub struct Album {
     priv scale: f32 = 1.0
     /// Whether the pictures have no colors.
     gray: bool = false
+    /// Whether the window shows none.
+    off: bool = false
 }
 
 /// Set in the key of a picture without colors.
@@ -269,6 +271,7 @@ priv fn Album.key(a: Album, key: u64) -> u64 { if a.gray { key ^ GRAY } else { k
 
 /// The picture of `file` for a place of `w` by `h` points, once there is one. `key` stands for the file and the kind of place.
 fn Album.get(mut a: Album, t: fleam.Tree, file: u64, key: u64, w: f32, h: f32, fills: bool, shade: f32) -> ui.ImageId {
+    if a.off { return ui.ImageId.none() }
     let key = a.key(key)
     let (pw, ph) = (std.num.max((w * a.scale).to_u32(), 1u32), std.num.max((h * a.scale).to_u32(), 1u32))
     let was = a.held.lookup(key) ?? Held { w: 0u32, h: 0u32, seen: 0u64, waits: false }
@@ -285,6 +288,7 @@ fn Album.get(mut a: Album, t: fleam.Tree, file: u64, key: u64, w: f32, h: f32, f
 
 /// The picture `key` among others as it is, without asking for one.
 fn Album.held(mut a: Album, key: u64) -> ui.ImageId {
+    if a.off { return ui.ImageId.none() }
     let key = a.key(key)
     let .Some(was) = a.held.lookup(key) else { return ui.ImageId.none() }
     a.held.insert(key, Held { seen: a.frame, ..was })
