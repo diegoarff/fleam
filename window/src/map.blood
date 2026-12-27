@@ -328,7 +328,7 @@ priv fn words(s: State, c: Look, t: fleam.Tree, all: Vec<Tile>) -> Vec<Label> {
         if name_w == room && wide(leaf, font) <= room + 4.0 { name_w = room + 4.0 }
         let name = if inside == fleam.NO_DIR { leaf.clone() } else { trail(t, tile.top, inside, leaf, font, name_w) }
         // Without room for a trail, a folder goes by the outermost name, which says most: the game, not its `data`.
-        if inside != fleam.NO_DIR && tile.what is .Dir { .. } { leaf = shown(t.name(tile.top)) }
+        if inside != fleam.NO_DIR { leaf = shown(t.name(tile.top)) }
         // A name with nearly nothing left of it says less than none.
         if wide(name, font) > name_w {
             name = fit_name(leaf, font, name_w, 0u64)
@@ -439,9 +439,9 @@ fn Sheet.find(sh: Sheet, h: fleam.Hit) -> Option<u64> {
 fn Sheet.beside(sh: Sheet, i: u64, dx: f32, dy: f32) -> Option<fleam.Hit> {
     let a = sh.tiles[i].at
     let far = if dx != 0.0 { a.w } else { a.h }
-    let step: f32 = 4.0
+    let (step, most): (f32, f32) = (4.0, 60.0)
     // Edges of parents and gaps lie between two neighbors.
-    while step < 60.0 {
+    while step < most {
         let found = sh.hit(
             a.x + a.w / 2.0 + dx * (far / 2.0 + step),
             a.y + std.num.min(a.h / 2.0, 30.0) + (
@@ -449,7 +449,13 @@ fn Sheet.beside(sh: Sheet, i: u64, dx: f32, dy: f32) -> Option<fleam.Hit> {
             ),
             sh.tiles[i].depth,
         )
-        if found is .Some(k) && k != i && (!sh.tiles[k].open || sh.tiles[k].depth == sh.tiles[i].depth) { return hit_of(sh.tiles[k].what) }
+        if found is .Some(k) && k != i && (!sh.tiles[k].open || sh.tiles[k].depth == sh.tiles[i].depth) {
+            if hit_of(sh.tiles[k].what) is .Some(h) { return .Some(h) }
+            // What has no name lies between them too.
+            let b = sh.tiles[k].at
+            step = std.num.max(step, if dx > 0.0 { b.x + b.w - a.x - a.w } else if dx < 0.0 { a.x - b.x } else if dy > 0.0 { b.y + b.h - a.y - a.h } else { a.y - b.y })
+            most = step + 60.0
+        }
         step += 8.0
     }
     .None
@@ -911,8 +917,8 @@ priv fn spot(sh: Sheet, t: fleam.Tree, dir: u32) -> Option<Area> {
     best
 }
 
-/// The map, with what the pointer and the keys do on it.
-fn map(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, mut m: Scene, mut v: ui.View<Msg>) {
+/// The map, with what the pointer and the keys do on it. Of its height, `seen` is in sight.
+fn map(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, seen: f32, mut m: Scene, mut v: ui.View<Msg>) {
     m.update(s, c, t, w, h, mut v)
     m.roomy = roomy(w, h)
     // What breaks up takes its time.
@@ -966,7 +972,7 @@ fn map(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, mut m: Scene, mut v: ui
         }
         v.stack("over", ui.Box.fill()) { mut v =>
             if p < 0.5 { return }
-            let seen = p * 2.0 - 1.0
+            let shown = p * 2.0 - 1.0
             if s.pick is .Some(h) {
                 // What has no rectangle of its own is somewhere in the smallest one around it.
                 let own = sh.find(h)
@@ -978,7 +984,7 @@ fn map(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, mut m: Scene, mut v: ui
                     fill: ui.Color.clear(),
                     radius: c.corner(5.0),
                     border_w: if own is .None { 1.0 } else if s.rows.focus { 1.8 } else { 2.5 },
-                    border_color: c.ink.with_alpha(seen),
+                    border_color: c.ink.with_alpha(shown),
                 })
                 // A line in the color of the ground inside it keeps the outline apart from a picture of its own color.
                 if own is .Some(_) && r.w > 8.0 && r.h > 8.0 {
@@ -987,7 +993,7 @@ fn map(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, mut m: Scene, mut v: ui
                         fill: ui.Color.clear(),
                         radius: c.corner(3.0),
                         border_w: 1.0,
-                        border_color: c.canvas.with_alpha(0.8 * seen),
+                        border_color: c.canvas.with_alpha(0.8 * shown),
                     })
                 }
             }
@@ -1002,7 +1008,7 @@ fn map(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, mut m: Scene, mut v: ui
                 })
             }
         }
-        if p >= 1.0 && !s.still && s.over is .Some(o) && o.tile < sh.tiles.len() { tip(s, c, t, sh.tiles[o.tile], o.x, o.y, w, h, mut v) }
+        if p >= 1.0 && !s.still && s.over is .Some(o) && o.tile < sh.tiles.len() { tip(s, c, t, sh.tiles[o.tile], o.x, o.y, w, seen, mut v) }
     }
     if s.still { return }
     v.on_input(|move ev| {
@@ -1018,7 +1024,8 @@ fn map(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, mut m: Scene, mut v: ui
                 if ev.mods.ctrl || ev.mods.cmd || ev.mods.shift {
                     .Send(Msg.Mark1 { hit })
                 } else if clicks >= 2u32 {
-                    .Send(Msg.Enter { dir })
+                    // There is nowhere to go for a file of the folder shown.
+                    .Send(if dir != s.dir || hit is .Dir { .. } { Msg.Enter { dir } } else if photo_of(t, hit) is .Some(_) { Msg.View } else { Msg.Show })
                 } else {
                     .Send(Msg.Pick { hit })
                 }

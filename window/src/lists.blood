@@ -635,6 +635,7 @@ fn State.leave(mut s: State, t: fleam.Tree) {
 /// Gives the keys to the list or to the map when the focus ring has come there.
 fn State.land(mut s: State, t: fleam.Tree) {
     if s.ring == s.chart || s.ring == s.list { s.search.typing = false }
+    if s.ring == s.find && s.search.on { s.search.typing = true; s.rows.focus = false }
     if s.ring == s.chart { s.rows.focus = false }
     if s.ring == s.list && !(s.rows.focus && s.rows.cursor is .Some(_)) { s.on_list(t, .Move { by: 0i64, mark: false }) }
 }

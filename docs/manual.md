@@ -100,7 +100,8 @@ fleam refuses to delete the system, your home folder and folders that many progr
 | PageUp, PageDown, Home, End | move through the list faster |
 | Left, Right | close or open a folder in the tree |
 | Enter, Backspace | go into the folder, go up |
-| Alt+Left, Alt+Right | go back, go forward |
+| Alt+Left, Alt+Right | go back, go forward, as the thumb buttons of a mouse do |
+| F6 | go from the list to the map, or back |
 | Space | select, or keep |
 | Shift+Up, Shift+Down | select one after another |
 | Ctrl+A | select everything that a search or a filter lists, or the newer copies in the list of duplicates |
@@ -307,7 +308,7 @@ The releases are built with `--lto thin`. That needs LLD, takes about a minute l
 
 `pkg/` holds Blood's own `ui`, `image`, `abi` and `verify` packages under Blood's MIT license. `ui` has these changes:
 
-- The Windows, X11 and Wayland windows report the right mouse button.
+- The Windows, X11 and Wayland windows report the right mouse button. The thumb buttons act as Alt+Left and Alt+Right.
 - The Windows window shows the icon of the program.
 - Enter and Space press the control that Tab reached, also where the program uses these keys for something else. After a click, the next key is not for the clicked control.
 - Every control that Tab can reach shows a ring when it does, all of it also at the edge of a list. Tab passes by what only hears the pointer, and by the controls inside another one. `Runner.ringed` tells the program which control has the ring.

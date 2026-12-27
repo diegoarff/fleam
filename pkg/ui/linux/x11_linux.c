@@ -1352,6 +1352,9 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
                 if (bp->detail == 1 || bp->detail == 3) {
                     push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, x11_pointer_mods(s, bp->state) | (bp->detail == 3 ? BUTTON_RIGHT : 0u),
                                bp->event_x / effective_scale(s), bp->event_y / effective_scale(s));
+                } else if (type == XCB_BUTTON_PRESS && (bp->detail == 8 || bp->detail == 9)) {
+                    // The thumb buttons go back and forward, as Alt with an arrow does.
+                    ui_linux_push(s, (HostEvent){ .kind = EV_KEY, .mods = MOD_ALT, .a = bp->detail == 8 ? 0xF702 : 0xF703, .t_ns = mono_ns() });
                 } else if (type == XCB_BUTTON_PRESS && (bp->detail == 4 || bp->detail == 5)) {
                     // EV_SCROLL carries no point; emit EV_MOVE first with the same timestamp so
                     // the wheel hits the event's logical position with no tick in between.
