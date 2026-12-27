@@ -119,6 +119,7 @@ fn State.sift(mut s: State, t: fleam.Tree) {
         s.here_at = at
         s.here = if s.dir == 0u32 { Shares { kinds: s.known.all.kinds.clone(), ages: s.known.all.ages.clone() } } else { shares(t, all, s.dir) }
     }
+    if s.load.summed != s.rev { s.add_up(t) }
     s.sort_types(t)
     let by = s.filters()
     if by.len() == 0u64 && s.search.text == "" && s.stage is .Choose { s.filter.only = false }
@@ -207,6 +208,16 @@ priv fn Filter.add_up(mut f: Filter, t: fleam.Tree) {
         r -= 1u64
         let d = r.to_u32()
         let (from, to) = t.files_in(d)
+        let any = f.small[r] || f.count[r] > 0u32
+        for x in from..to { if any { break }; any = f.files[x] }
+        // Most folders have nothing that fits.
+        if !any {
+            if r == 0u64 { break }
+            let up = t.parent(d).to_u64()
+            if f.small[up] { kids[up] += t.disk(d) }
+            whole[up] = false
+            continue
+        }
         let large: u64 = 0u64
         for x in from..to {
             large += t.file_disk(x)

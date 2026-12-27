@@ -168,8 +168,6 @@ struct State {
     known: Known = Known {}
     /// Files of [[fleam.COPY_MIN]] bytes or more that look the same, the oldest of each group first; `None` until they are compared.
     copies: Option<Vec<Vec<u64>>> = .None
-    /// The number of the last tree that was looked through for them.
-    alike: u64 = 0u64
     proof: Proof = Proof {}
     trees: Trees = Trees {}
     load: Load = Load {}

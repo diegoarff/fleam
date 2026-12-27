@@ -2,8 +2,8 @@
 namespace fleamwindow
 
 /// A picture to make of a file of `size` bytes. It fills `w` by `h` pixels, or is the largest that fits into them.
-/// Words can be read on the upper half of the first `shade` rows, which get darker.
-pub struct Shot { key: u64, path: std.bytes.Bytes, size: u64, w: u32, h: u32, fills: bool, shade: u32, gray: bool }
+/// Words can be read on the upper half of the first `shade` rows, which get darker. One for the map waits for those of the list.
+pub struct Shot { key: u64, map: bool, path: std.bytes.Bytes, size: u64, w: u32, h: u32, fills: bool, shade: u32, gray: bool }
 
 /// RGBA pixels. A file that shows nothing has none.
 pub struct Print { key: u64, w: u32, h: u32, pixels: Vec<u8> }
@@ -116,7 +116,6 @@ priv fn middle(move p: image.Image, w: f64, h: f64) -> image.Image {
 
 /// Turns `p` upright. `turn` is what EXIF calls its orientation.
 priv fn upright(move p: image.Image, turn: u64) -> image.Image {
-    if turn < 2u64 || turn > 8u64 { return p }
     let (w, h) = if turn >= 5u64 { (p.h, p.w) } else { (p.w, p.h) }
     let out: Vec<u8> = Vec.with_capacity(p.pixels.len())
     for y in 0..h {
@@ -198,7 +197,9 @@ priv fn developed(s: Shot, cache: str) -> Print needs { std.sys.Fs, Shell } fail
     // By now it may be a pipe, and to open one would wait for its other end.
     let fd = std.sys.Fs.open_os(std.path.OsPath.from_bytes(s.path.view_of()), .ReadNonBlockNoFollow)?
     defer std.sys.Fs.close_quiet(move fd)
-    let start = std.sys.Fs.read_exact_at(fd, 0u64, std.num.min(s.size, START))?
+    // Of a video or a document there is only what the desktop has.
+    let name: [u8] = s.path.view_of()
+    let start = std.sys.Fs.read_exact_at(fd, 0u64, if form_of(fleam.ext_of(name)) == "A picture" { std.num.min(s.size, START) } else { 0u64 })?
     let known = inner(start.view_of())
     let whole = image.probe(start.view_of(), image.Caps { max_pixels: 120_000_000u64 })
     // For the others there is only what the desktop has.
@@ -232,6 +233,7 @@ priv fn developed(s: Shot, cache: str) -> Print needs { std.sys.Fs, Shell } fail
 
 /// Turning few pixels is quicker than turning all of them.
 priv fn turned(s: Shot, look: Shot, move p: image.Image, turn: u64) -> Print fails { image.Error } {
+    if turn < 2u64 || turn > 8u64 { return finish(s, p)? }
     let small = finish(Shot { shade: 0u32, gray: false, path: look.path.clone(), ..look }, p)?
     finish(s, upright(image.Image { w: small.w, h: small.h, pixels: small.pixels }, turn))?
 }
@@ -248,8 +250,8 @@ priv const KEPT: u64 = 2000u64
 pub struct Album {
     priv held: Map<u64, Held> = Map.new()
     /// What to make next, and how much is being made.
-    asks: Vec<Shot> = []
-    waiting: u64 = 0u64
+    priv asks: Vec<Shot> = []
+    making: u64 = 0u64
     /// The number of the frame that is drawn.
     frame: u64 = 0u64
     /// Pixels in a point.
@@ -270,7 +272,7 @@ fn Album.fit(mut a: Album, scale: f32) { a.scale = std.num.max((scale * 4.0).rou
 priv fn Album.key(a: Album, key: u64) -> u64 { if a.gray { key ^ GRAY } else { key } }
 
 /// The picture of `file` for a place of `w` by `h` points, once there is one. `key` stands for the file and the kind of place.
-fn Album.get(mut a: Album, t: fleam.Tree, file: u64, key: u64, w: f32, h: f32, fills: bool, shade: f32) -> ui.ImageId {
+fn Album.get(mut a: Album, t: fleam.Tree, file: u64, key: u64, w: f32, h: f32, fills: bool, shade: f32, map: bool = false) -> ui.ImageId {
     if a.off { return ui.ImageId.none() }
     let key = a.key(key)
     let (pw, ph) = (std.num.max((w * a.scale).to_u32(), 1u32), std.num.max((h * a.scale).to_u32(), 1u32))
@@ -278,8 +280,7 @@ fn Album.get(mut a: Album, t: fleam.Tree, file: u64, key: u64, w: f32, h: f32, f
     was.seen = a.frame
     let same = was.w > 0u32 && pw * 5u32 <= was.w * 6u32 && ph * 5u32 <= was.h * 6u32 && std.f32.abs(pw.to_f32() * was.h.to_f32() / (ph.to_f32() * was.w.to_f32()) - 1.0) < 0.08
     if !was.waits && !same {
-        a.asks.push(Shot { key, path: fleam.file_path(t, file), size: t.file_size(file), w: pw, h: ph, fills, shade: (shade * a.scale).to_u32(), gray: a.gray })
-        a.waiting += 1u64
+        a.asks.push(Shot { key, map, path: fleam.file_path(t, file), size: t.file_size(file), w: pw, h: ph, fills, shade: (shade * a.scale).to_u32(), gray: a.gray })
         was = Held { w: pw, h: ph, waits: true, ..was }
     }
     a.held.insert(key, was)
@@ -300,9 +301,26 @@ fn Album.size(a: Album, key: u64) -> ui.Size {
     if a.held.lookup(a.key(key)) is .Some(p) { ui.Size { w: p.pw.to_f32() / a.scale, h: p.ph.to_f32() / a.scale } } else { ui.Size { w: 0.0, h: 0.0 } }
 }
 
+/// What to make now: enough that no maker waits for the next frame, and nothing that is out of sight by now.
+fn Album.orders(mut a: Album) -> Vec<Shot> {
+    let (now, later): (Vec<Shot>, Vec<Shot>) = ([], [])
+    a.asks.sort_by(|x: Shot, y: Shot| -> std.Ordering { if x.map == y.map { .Equal } else if y.map { .Less } else { .Greater } })
+    for shot in std.mem.replace(mut a.asks, []) {
+        let .Some(was) = a.held.lookup(shot.key) else { continue }
+        if was.seen != a.frame {
+            a.held.insert(shot.key, Held { w: 0u32, h: 0u32, waits: false, ..was })
+        } else if a.making < 2u64 * MAKERS {
+            a.making += 1u64
+            now.push(shot.clone())
+        } else { later.push(shot.clone()) }
+    }
+    a.asks = later
+    now
+}
+
 /// Hands `p` to the window `w`. When there is no more room, the picture goes that nobody has looked at for longest.
 fn Album.keep(mut a: Album, p: Print, mut w: ui.Window) needs { ui.WindowHost } {
-    a.waiting -= 1u64
+    a.making -= 1u64
     let .Some(was) = a.held.lookup(p.key) else { return }
     if p.w == 0u32 { w.release_image(was.image); a.held.insert(p.key, Held { image: ui.ImageId.none(), waits: false, ..was }); return }
     if was.image.is_none() {
@@ -320,10 +338,11 @@ fn Album.keep(mut a: Album, p: Print, mut w: ui.Window) needs { ui.WindowHost } 
 }
 
 /// Makes what `shots` asks for until there is no more.
-pub fn make_photos(cache: str, shots: std.sync.Channel<Shot>, prints: std.sync.Channel<Print>) needs { std.sys.Fs, Shell } {
+pub fn make_photos(cache: str, shots: std.sync.Channel<Shot>, prints: std.sync.Channel<Print>, bell: Bell) needs { std.sys.Fs, Shell, Waker } {
     loop {
         let shot = try { shots.recv()? } catch { std.sync.ChannelClosed { .. } => break }
         let _ = prints.send(develop(shot, cache))
+        bell.ring()
     }
 }
 

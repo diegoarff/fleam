@@ -296,10 +296,6 @@ fn see_apps(t: fleam.Tree, h: fleam.Hit) -> (Icon, str) {
 /// What the tab of installed programs is called. Linux keeps no list of them that fleam could read, but Steam does of its games.
 fn apps_name() -> str { if std.os.target() is .Windows { "Apps" } else { "Games" } }
 
-/// What the user can ask to have free, in GB.
-priv const GOALS: [u64; 9] = [1, 2, 5, 10, 20, 50, 100, 200, 500]
-const GB: u64 = 1_073_741_824u64
-
 /// What a deletion freed, and what was free before and after it; `gain` is how much of that is told so far.
 fn won(s: State, c: Look, gain: f32, w: f32, mut v: ui.View<Msg>) {
     let more = s.note.won
@@ -346,15 +342,13 @@ fn hero(s: State, c: Look, t: fleam.Tree, w: f32, mut v: ui.View<Msg>) {
         if safe + s.load.could == 0u64 { figure(c, "none", "Nothing to clean up here", bytes(t.disk(s.dir)), c.dim, mut v); return }
         let (label, all) = if safe > 0u64 { ("Safe to free", bytes(safe)) } else { ("Worth a look, up to", bytes(s.load.could)) }
         figure(c, "could", label, all, c.ink, mut v)
-        let goals: Vec<u64> = []
-        for g in GOALS { if g * GB < s.load.eased / 10u64 * 9u64 { goals.push(g * GB) } }
-        if s.load.eased > GB / 10u64 { goals.push(s.load.eased) }
+        let goals = s.load.goals
         // The largest that fit beside the figure.
         let left = w - 16.0 - std.num.max(wide(all, c.huge) + if c.print { BOXED } else { 0.0 }, wide(label, c.small)) - 16.0
         let (from, all_w): (u64, f32) = (goals.len(), 0.0)
         while from > 0u64 && goals.len() - from < 3u64 {
             // With room for the sign that part of it is in use.
-            let need = wide(amount_of(goals[from - 1u64]), c.small) + 2.0 * pill_pad(c) + if goals[from - 1u64] > safe { 23.0 } else { 6.0 }
+            let need = wide(amount_of(goals[from - 1u64].bytes), c.small) + 2.0 * pill_pad(c) + if goals[from - 1u64].bytes > safe { 23.0 } else { 6.0 }
             if need > left { break }
             left -= need
             all_w += need
@@ -366,11 +360,11 @@ fn hero(s: State, c: Look, t: fleam.Tree, w: f32, mut v: ui.View<Msg>) {
         // The one that is pointed at, or else chosen.
         let about: Option<u64> = .None
         for i in from..goals.len() {
-            let (_, late, caches) = s.enough(t, goals[i])
+            let Goal { bytes: goal, late, caches } = goals[i]
             let has = if late > 0u64 { "${bytes(late)} used recently" } else if caches > 0u64 { "${bytes(caches)} app caches" } else { "" }
-            if has != "" { longest = std.num.max(longest, wide("${amount_of(goals[i])} includes $has", c.small) + 16.0) }
-            let id = v.scope_id().child("enough").child("goals").child(amount_of(goals[i]))
-            if v.is_hovered(id) || s.ring == id || (about is .None && s.meets(goals[i])) { about = .Some(i - from) }
+            if has != "" { longest = std.num.max(longest, wide("${amount_of(goal)} includes $has", c.small) + 16.0) }
+            let id = v.scope_id().child("enough").child("goals").child(amount_of(goal))
+            if v.is_hovered(id) || s.ring == id || (about is .None && s.meets(goal)) { about = .Some(i - from) }
             beyond.push((has, late > 0u64))
         }
         all_w = std.num.max(all_w, wide("Pick for me", c.small) + 6.0)
@@ -379,7 +373,7 @@ fn hero(s: State, c: Look, t: fleam.Tree, w: f32, mut v: ui.View<Msg>) {
         let lit = about is .Some(i) && beyond[i].0 != ""
         if !lit { for i in 0..beyond.len() { if beyond[i].1 { about = .Some(i) } } }
         let hint = if about is .Some(i) && beyond[i].0 != "" {
-            "${if whole { "${amount_of(goals[from + i])} includes " } else { "" }}${beyond[i].0}"
+            "${if whole { "${amount_of(goals[from + i].bytes)} includes " } else { "" }}${beyond[i].0}"
         } else { "" }
         v.col("enough", ui.Box { w: if whole { px(std.num.max(longest, all_w)) } else { .Hug }, gap: 5.0 }) { mut v =>
             v.text("or", "Pick for me", v.style(ink(c.small, c.dim)))
@@ -389,13 +383,13 @@ fn hero(s: State, c: Look, t: fleam.Tree, w: f32, mut v: ui.View<Msg>) {
                     pill(
                         mut v,
                         c,
-                        amount_of(goals[i]),
+                        amount_of(goals[i].bytes),
                         c.dim,
-                        s.meets(goals[i]),
+                        s.meets(goals[i].bytes),
                         if more.1 { .Some((Icon.Clock, if lit { c.grew } else { c.dim })) } else { .None },
-                        .Goal { bytes: goals[i] },
+                        .Goal { bytes: goals[i].bytes },
                     )
-                    if more.0 != "" { v.describe(0u8, "${amount_of(goals[i])} includes ${more.0}") }
+                    if more.0 != "" { v.describe(0u8, "${amount_of(goals[i].bytes)} includes ${more.0}") }
                 }
             }
             if hint != "" {
@@ -451,7 +445,7 @@ fn sieve(s: State, c: Look, t: fleam.Tree, w: f32, mut v: ui.View<Msg>) {
     let files = s.tab is .Files
     v.row("sieve", ui.Box { w: px(w), h: px(SIEVE), align: .Center, justify: .SpaceBetween, pad: ui.Insets { bottom: SIEVE - 26.0 } }) { mut v =>
         if s.tab is .Trash {
-            let sum = s.sum(t, .Trash)
+            let sum = s.sum(.Trash)
             v.text("sum", "${many(sum.count, "item")}, ${bytes(sum.disk)}", v.style(ui.Style {
                 font: c.text,
                 color: .Some(c.dim),
@@ -484,7 +478,7 @@ fn sieve(s: State, c: Look, t: fleam.Tree, w: f32, mut v: ui.View<Msg>) {
             v.text("proof", "Verifying duplicates (${s.proof.left} left)", v.style(ui.Style { font: c.small, color: .Some(c.dim), pad: ui.Insets.xy(8.0, 0.0) }))
             return
         }
-        let sum = s.sum(t, .Spare)
+        let sum = s.sum(.Spare)
         if sum.count > 0u64 { small_button(mut v, c, "extra", "Select ${copies(sum.count, "newer copy")}, ${bytes(sum.disk)}", c.ink, .Extra) }
     }
 }
@@ -688,7 +682,7 @@ priv fn of_kind(s: State, i: u64, depth: u32) -> Row {
 
 /// The row that leads to another list.
 priv fn of_list(s: State, c: Look, t: fleam.Tree, list: List) -> Row {
-    let sum = s.sum(t, list)
+    let sum = s.sum(list)
     let (sign, sort): (Icon, fleam.Sort) = match list {
         .Trash => (.Bin, .System),
         .Worktrees => (.Branch, .Projects),

@@ -179,22 +179,26 @@ pub struct Type { ext: str, files: u64, disk: u64 }
 
 /// The type in a file's name, in lower case: `mp4`, `so` of `libc.so.6`; empty when it has none.
 pub fn ext_of(name: [u8]) -> str {
+    let (from, to) = ext_in(name)
+    let ext = std.bytes.Bytes.with_capacity(to - from)
+    for c in name[from..to] { ext.push_byte(lower(c)) }
+    std.text.from_utf8_lossy(ext.view_of())
+}
+
+/// Where in `name` its type is, from its first byte to past its last one. Both are 0 when it has none.
+pub fn ext_in(name: [u8]) -> (u64, u64) {
     let end = name.len
     loop {
         let dot = end
         while dot > 0u64 && name[dot - 1u64] != '.' { dot -= 1u64 }
         // Nothing before the dot: a hidden file, not a type.
-        if dot < 2u64 || end - dot > 12u64 { return "" }
+        if dot < 2u64 || end - dot > 12u64 { return (0u64, 0u64) }
         let letters = false
         for c in name[dot..end] {
             let l = lower(c)
-            if l >= 'a' && l <= 'z' { letters = true } else if !(l >= '0' && l <= '9') && l != '_' && l != '-' { return "" }
+            if l >= 'a' && l <= 'z' { letters = true } else if !(l >= '0' && l <= '9') && l != '_' && l != '-' { return (0u64, 0u64) }
         }
-        if letters {
-            let ext = std.bytes.Bytes.new()
-            for c in name[dot..end] { ext.push_byte(lower(c)) }
-            return std.text.from_utf8_lossy(ext.view_of())
-        }
+        if letters { return (dot, end) }
         end = dot - 1u64
     }
 }

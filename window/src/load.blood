@@ -38,9 +38,15 @@ pub struct Load {
     could: u64 = 0u64
     /// Those of them that tools and apps get again, and the others, unless a row says more than that.
     back: u64 = 0u64, yours: u64 = 0u64
-    /// The bytes of what comes back by itself there.
-    eased: u64 = 0u64
+    /// How much there is of what each of [[LISTS]] lists, in the folder shown; and what [[State.rev]] was then.
+    sums: Vec<Sum> = [], summed: u64 = 0u64
+    /// The amounts of what comes back by itself there that the user can ask for.
+    goals: Vec<Goal> = []
 }
+
+/// An amount to free, and how much of what that takes is in use, or is a cache of an app.
+@derive(Copy)
+pub struct Goal { bytes: u64, late: u64 = 0u64, caches: u64 = 0u64 }
 
 /// The bytes that are deleted in the folder shown.
 fn Load.here(l: Load) -> u64 {
@@ -311,20 +317,36 @@ fn State.easy(s: State, t: fleam.Tree) -> Vec<fleam.Junk> {
     rows
 }
 
-/// What it takes of what comes back by itself to free `goal` bytes at once; how much of that is in use, and how much is caches of apps.
-fn State.enough(s: State, t: fleam.Tree, goal: u64) -> (Vec<fleam.Junk>, u64, u64) {
+/// What it takes of `easy` to free `goal` bytes at once.
+priv fn State.enough(s: State, t: fleam.Tree, easy: Vec<fleam.Junk>, goal: u64) -> Vec<fleam.Junk> {
     let rows: Vec<fleam.Junk> = []
     let sum: u64 = 0u64
-    for j in s.easy(t) {
+    for j in easy {
         if sum >= goal { break }
         rows.push(j)
         sum += t.frees(j.dir)
     }
     // Folders that share files free more together than one by one, so the last ones may not be needed.
     while rows.len() > 1u64 && s.known.shared.freed(t, dirs_of(rows.slice(0u64, rows.len() - 1u64))) >= goal { let _ = rows.try_pop() }
-    let (late, caches) = (0u64, 0u64)
-    for j in rows { if s.is_late(t, j) { late += t.frees(j.dir) } else if !s.is_safe(t, j) { caches += t.frees(j.dir) } }
-    (rows, late, caches)
+    rows
+}
+
+/// What the user can ask to have free, in GB.
+priv const GOALS: [u64; 9] = [1, 2, 5, 10, 20, 50, 100, 200, 500]
+const GB: u64 = 1_073_741_824u64
+
+/// The round amounts that what comes back by itself can free, and all of it.
+fn State.amounts(s: State, t: fleam.Tree) -> Vec<Goal> {
+    let easy = s.easy(t)
+    let all: u64 = 0u64
+    for j in easy { all += t.frees(j.dir) }
+    let out: Vec<Goal> = []
+    for g in GOALS { if g * GB < all / 10u64 * 9u64 { out.push(Goal { bytes: g * GB }) } }
+    if all > GB / 10u64 { out.push(Goal { bytes: all }) }
+    for g in mut out {
+        for j in s.enough(t, easy, g.bytes) { if s.is_late(t, j) { g.late += t.frees(j.dir) } else if !s.is_safe(t, j) { g.caches += t.frees(j.dir) } }
+    }
+    out
 }
 
 /// Lets that much go, and nothing else that comes back by itself.
@@ -332,7 +354,7 @@ fn State.plan(mut s: State, t: fleam.Tree) {
     s.load.cleared = .None
     s.load.chosen = Map.new()
     s.tally(t)
-    for j in s.enough(t, s.load.goal).0 { s.set(j, true) }
+    for j in s.enough(t, s.easy(t), s.load.goal) { s.set(j, true) }
     s.tally(t)
 }
 

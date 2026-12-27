@@ -54,6 +54,11 @@ fn percent(part: u64, all: u64) -> str {
     }
 }
 
+/// What the list says about all of its rows at once: the most that one is about, whether any can be selected, and whether all are. It holds for one
+/// [[Rows.no]] and [[State.rev]].
+@derive(Copy)
+struct Gist { no: u64 = 0u64, rev: u64 = 0u64, most: u64 = 0u64, any: bool = false, all: bool = false }
+
 /// The list that the panel shows, `w` by `h`.
 fn listing(s: State, c: Look, t: fleam.Tree, now: u64, w: f32, h: f32, mut m: Scene, mut v: ui.View<Msg>) {
     v.col("listing", ui.Box { w: px(w), h: px(h) }) { mut v =>
@@ -73,7 +78,8 @@ fn listing(s: State, c: Look, t: fleam.Tree, now: u64, w: f32, h: f32, mut m: Sc
         if s.tab is .Tree { for l in s.rows.lines { most = std.num.max(most, l.depth) } }
         let step = std.num.min(13.0, k.name * 0.42 / most.to_f32())
         let table = s.is_table()
-        let most = if s.is_flat() && !table { s.heaviest(t) } else { 0u64 }
+        if m.gist.no != s.rows.no || m.gist.rev != s.rev { m.gist = Gist { no: s.rows.no, rev: s.rev, most: s.heaviest(t), any: s.any_can_go(t), all: s.all_go(t) } }
+        let gist = m.gist
         m.pane = Pane { room: h - top, w: w - BAR }
         m.list = v.scope_id().child("rolling")
         rolling(s, c, w, h - top, mut v, { i, mut v =>
@@ -86,7 +92,7 @@ fn listing(s: State, c: Look, t: fleam.Tree, now: u64, w: f32, h: f32, mut m: Sc
                         title,
                         amount,
                         match group { .Lately => .Some(Icon.Clock), .Risky | .Never => .Some(Icon.Alert), _ => .None },
-                        if !(group is .Hits | .Listed && s.any_can_go(t)) { .None } else if s.all_go(t) { .Some(("Unselect all", Msg.KeepAll)) } else { .Some(("Select all", Msg.All)) },
+                        if !(group is .Hits | .Listed && gist.any) { .None } else if gist.all { .Some(("Unselect all", Msg.KeepAll)) } else { .Some(("Select all", Msg.All)) },
                         s.tall(),
                         w - BAR,
                         s.after(),
@@ -108,9 +114,9 @@ fn listing(s: State, c: Look, t: fleam.Tree, now: u64, w: f32, h: f32, mut m: Sc
                 .At { what } => if table {
                     line(s, c, t, i, what, k, step, mut v)
                 } else {
-                    row(s, c, t, i, row_for(s, c, t, s.rows.lines[i]), most, w - BAR, mut m.album, mut v)
+                    row(s, c, t, i, row_for(s, c, t, s.rows.lines[i]), gist.most, w - BAR, mut m.album, mut v)
                 },
-                _ => row(s, c, t, i, row_for(s, c, t, s.rows.lines[i]), most, w - BAR, mut m.album, mut v),
+                _ => row(s, c, t, i, row_for(s, c, t, s.rows.lines[i]), gist.most, w - BAR, mut m.album, mut v),
             }
         })
     }

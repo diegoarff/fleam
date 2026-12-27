@@ -211,8 +211,6 @@ struct Frame { tile: u64, file: u64, key: u64, image: ui.ImageId = ui.ImageId.no
 
 /// The most pictures on one map.
 priv const FRAMES: u64 = 1800u64
-/// How many of them are asked for at a time, so that those of the rows do not wait long.
-priv const AHEAD: u64 = 48u64
 /// The narrowest one with words on it.
 priv const WORDY: f32 = 60.0
 
@@ -396,8 +394,8 @@ fn Sheet.show(mut sh: Sheet, s: State, t: fleam.Tree, keeps: bool, mut a: Album)
         let shade: f32 = if at.w < WORDY { 0.0 } else if at.h < 38.0 { 30.0 } else if at.h < 58.0 || sh.tiles[q.tile].words < 55.0 { 56.0 } else { 74.0 }
         sh.frames[i].image = if !(s.lens is .Kind) {
             ui.ImageId.none()
-        } else if a.waiting < AHEAD && (!keeps || a.held(q.key).is_none()) {
-            a.get(t, q.file, q.key, at.w - 2.0, at.h - 2.0, true, shade)
+        } else if !keeps || a.held(q.key).is_none() {
+            a.get(t, q.file, q.key, at.w - 2.0, at.h - 2.0, true, shade, true)
         } else {
             a.held(q.key)
         }
@@ -833,6 +831,7 @@ pub struct Scene {
     high: f32 = 1.0
     /// What stands beside a list above the map.
     glance: Glance = Glance {}
+    gist: Gist = Gist {}
     /// The list beside the map or above it.
     pane: Pane = Pane { room: 400.0, w: 400.0 }
 }

@@ -27,6 +27,8 @@ fn Group.rank(g: Group) -> u64 { match g { .Risky => 0u64, .Binned => 1u64, .Nev
 @derive(Copy, Eq)
 enum List { Trash, Worktrees, Old, Spare, Unused, Grew }
 
+priv const LISTS: [List; 6] = [List.Trash, List.Worktrees, List.Old, List.Spare, List.Unused, List.Grew]
+
 /// What a row is about.
 @derive(Copy, Eq)
 enum Item {
@@ -255,6 +257,7 @@ fn State.push(mut s: State, item: Item, depth: u32) { s.rows.lines.push(Line { i
 
 /// Lists the rows of what the panel shows now. The keys stay with the row they are at. When it is gone they are at none, and go on from where it was.
 fn State.relist(mut s: State, t: fleam.Tree) {
+    s.add_up(t)
     s.rows.lines = []
     s.rows.no += 1u64
     let types = std.mem.replace(mut s.rows.types, [])
@@ -300,8 +303,21 @@ fn State.relist(mut s: State, t: fleam.Tree) {
     s.rows.cursor = .None
 }
 
+/// Brings [[Load.sums]] up to date.
+fn State.add_up(mut s: State, t: fleam.Tree) {
+    let sums: Vec<Sum> = []
+    for list in LISTS { sums.push(s.sum_of(t, list)) }
+    s.load.sums = sums
+    s.load.summed = s.rev
+}
+
 /// How much there is of what `list` lists, in the folder shown.
-fn State.sum(s: State, t: fleam.Tree, list: List) -> Sum {
+fn State.sum(s: State, list: List) -> Sum {
+    for i in 0..s.load.sums.len() { if LISTS[i] == list { return s.load.sums[i] } }
+    Sum {}
+}
+
+priv fn State.sum_of(s: State, t: fleam.Tree, list: List) -> Sum {
     let out = Sum {}
     match list {
         .Trash => {
@@ -338,7 +354,7 @@ priv fn State.list_clean(mut s: State, t: fleam.Tree) {
         }
     }
     // An empty trash still takes a few bytes.
-    let thrown = s.sum(t, .Trash)
+    let thrown = s.sum(.Trash)
     if thrown.count > 0u64 { s.push(.More { list: .Trash }, 0u32) }
     let back: Vec<(u64, u64)> = []
     let rest: Vec<(u64, Item)> = []
@@ -347,13 +363,12 @@ priv fn State.list_clean(mut s: State, t: fleam.Tree) {
         if k.is_back() { back.push((k.frees, i)) } else if !k.is_safe() { rest.push((k.frees, Item.Kind { rule: k.rule })) }
     }
     let lists: [List; 5] = [List.Worktrees, List.Old, List.Spare, List.Unused, List.Grew]
-    for list in lists { let sum = s.sum(t, list); if sum.count > 0u64 && sum.disk > 0u64 { rest.push((sum.disk, Item.More { list })) } }
+    for list in lists { let sum = s.sum(list); if sum.count > 0u64 && sum.disk > 0u64 { rest.push((sum.disk, Item.More { list })) } }
     for p in s.known.places {
         if t.within(place(t, p.0), s.dir) && p.0 != (fleam.Hit.Dir { dir: s.dir }) { rest.push((t.hit_disk(p.0), Item.At { what: what_of(p.0) })) }
     }
     s.sum_up(t)
-    s.load.eased = 0u64
-    for j in s.easy(t) { s.load.eased += t.frees(j.dir) }
+    s.load.goals = s.amounts(t)
     if rest.len() + back.len() + thrown.count == 0u64 && !safe {
         let files = fleam.large_files(t, s.dir, 200u64, 0u64, 0xFFFF_FFFFu32)
         if files.len() > 0u64 { s.push(.Head { group: .Largest }, 0u32) }
@@ -378,7 +393,7 @@ priv fn State.sum_up(mut s: State, t: fleam.Tree) {
     s.load.back = s.known.shared.freed(t, dirs)
     for k in s.load.kinds { if !k.is_back() && !k.is_safe() { for j in k.rows { dirs.push(j.dir) } } }
     for j in s.load.trash { if t.within(j.dir, s.dir) { dirs.push(j.dir) } }
-    let total = s.known.shared.freed(t, dirs) + s.sum(t, .Unused).disk
+    let total = s.known.shared.freed(t, dirs) + s.sum(.Unused).disk
     let spare: Map<u64, bool> = Map.new()
     if s.copies is .Some(all) { for g in all { if s.shows(t, g) { for i in 1..g.len() { spare.insert(g[i], true); total += t.file_disk(g[i]) } } } }
     let (from, to) = t.files_under(s.dir)

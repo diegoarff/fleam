@@ -97,6 +97,22 @@ struct Desk {
     stop: std.sync.Atomic<bool>
     /// Whether to leave the scan with administrator rights to itself.
     quit_admin: std.sync.Atomic<bool>
+    bell: Bell
+}
+
+shareable extern service Waker { fn blood_ui_post_event(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"; }
+
+/// Wakes the loop of the window, which sleeps while nothing happens.
+pub struct Bell {
+    /// The window, once it is open.
+    window: std.sync.Atomic<u64>
+    /// Whether it rang since the loop last looked at what came. One ring is enough for all of that.
+    rang: std.sync.Atomic<bool>
+}
+
+/// Says that there is something to look at. An event of this kind that is about no file does nothing but wake.
+fn Bell.ring(b: Bell) needs { Waker } {
+    if !b.rang.swap(true, .AcqRel) { let _ = Waker.blood_ui_post_event(b.window.load(.Acquire), ui.app.FD_WAKE_EVENT_KIND.to_u64(), 0u64, -1i64, 0i64); () }
 }
 
 fn Desk.new(store: str, drawn: bool) -> Desk {
@@ -116,6 +132,7 @@ fn Desk.new(store: str, drawn: bool) -> Desk {
         saved: std.sync.WaitFlag.new(),
         stop: std.sync.Atomic.new<bool>(false),
         quit_admin: std.sync.Atomic.new<bool>(false),
+        bell: Bell { window: std.sync.Atomic.new<u64>(0u64), rang: std.sync.Atomic.new<bool>(false) },
     }
 }
 
@@ -150,7 +167,7 @@ fn Check.release(move c: Check) { let Check { got, .. } = move c; fleam.Answer.r
 fn Alike.release(move a: Alike) { let Alike { got, .. } = move a; fleam.Answer.release(move got) }
 
 /// Looks at one place after another, the last one that the window asked about first, until there are no more.
-fn look_around(d: Desk) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, fleam.DiskSys } {
+fn look_around(d: Desk) needs { Waker, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, fleam.DiskSys } {
     let last = Last { root: std.bytes.Bytes.new(), at: fleam.Journal { id: 0u64, next: 0u64 } }
     loop {
         let next = d.sites.recv_timeout(10u64 * fleam.NS)
@@ -194,7 +211,7 @@ priv struct Last { visit: u64 = 0u64, no: u64 = 0u64, root: std.bytes.Bytes, at:
 
 /// Shows the window a new tree of the place `site`, and finds out what there is to say about it. Every tree goes through here, whoever made it: the
 /// window moves the selection, the keys and the folder shown to the new one.
-priv fn Desk.show(d: Desk, site: Site, move got: fleam.Answer, mut last: Last) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks, fleam.DiskSys } {
+priv fn Desk.show(d: Desk, site: Site, move got: fleam.Answer, mut last: Last) needs { Waker, std.sys.Fs, std.sys.Clock, std.os.Libc, std.tasks.Tasks, fleam.DiskSys } {
     let (first, visit) = (site.visit != last.visit, site.visit)
     let root = std.bytes.Bytes.new()
     root.push_bytes(got.tree().root())
@@ -211,7 +228,7 @@ priv fn Desk.show(d: Desk, site: Site, move got: fleam.Answer, mut last: Last) n
 }
 
 /// Looks for duplicates in the last tree. Of a file that stays as it is, nothing is read twice.
-fn look_alike(d: Desk) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } {
+fn look_alike(d: Desk) needs { Waker, std.sys.Fs, std.os.Libc, std.tasks.Tasks } {
     let prints: Map<u64, Option<u64>> = Map.new()
     loop {
         let a = try { d.alikes.recv()? } catch { std.sync.ChannelClosed { .. } => break }
@@ -221,7 +238,7 @@ fn look_alike(d: Desk) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } {
 }
 
 /// Says whether what the user chose can go. Only the last question matters.
-fn check(d: Desk) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, std.tasks.Tasks, fleam.DiskSys } {
+fn check(d: Desk) needs { Waker, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, std.tasks.Tasks, fleam.DiskSys } {
     loop {
         let c = try { d.checks.recv()? } catch { std.sync.ChannelClosed { .. } => break }
         if d.checks.len() == 0u64 {
@@ -241,7 +258,7 @@ priv linear struct Open { got: fleam.Answer, no: u64, touched: Vec<u32> }
 priv fn Open.release(move o: Open) { let Open { got, .. } = move o; fleam.Answer.release(move got) }
 
 /// Changes the disk, one thing after another, and tells what became of each at once. The saved trees learn of it when nothing else waits.
-fn change(d: Desk) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, fleam.DiskSys } {
+fn change(d: Desk) needs { Waker, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, fleam.DiskSys } {
     let open: Option<Open> = .None
     loop {
         if d.changes.len() == 0u64 && std.mem.replace(mut open, .None) is .Some(o) { d.settle(move o); d.tell(News.Settled) }
@@ -283,7 +300,7 @@ priv fn room(got: fleam.Answer) -> u64 needs { std.os.Libc, fleam.DiskSys } { tr
 
 /// Runs errands one at a time until there are no more.
 fn run_errands(d: Desk, git: Option<fleam.Git>)
-    needs { std.sys.Fs, std.sys.Process, std.os.Libc, std.tasks.Tasks, fleam.DiskSys }
+    needs { Waker, std.sys.Fs, std.sys.Process, std.os.Libc, std.tasks.Tasks, fleam.DiskSys }
 {
     loop {
         let errand = try { d.errands.recv()? } catch { std.sync.ChannelClosed { .. } => break }
@@ -459,9 +476,9 @@ priv fn close(sorted: fleam.Sorted, mut around: Vec<u32>, mut sums: Vec<u64>, mu
 }
 
 /// Sends `item`, or drops it when the window is gone.
-fn Desk.tell(d: Desk, move item: News) {
+fn Desk.tell(d: Desk, move item: News) needs { Waker } {
     match d.news.send(move item) {
-        .Ok(_) => {},
+        .Ok(_) => d.bell.ring(),
         .Err(.Closed { item }) | .Err(.Full { item }) => drop_news(move item),
     }
 }
