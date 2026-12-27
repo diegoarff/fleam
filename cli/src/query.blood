@@ -41,7 +41,7 @@ fn spots(t: Tree, top: u32, units: Vec<u32>, want: u64) -> Vec<u32> {
 }
 
 /// Those of `dirs` that lie in no other one of them, in the order of the tree.
-priv fn outermost(t: Tree, dirs: Vec<u32>) -> Vec<u32> {
+fn outermost(t: Tree, dirs: Vec<u32>) -> Vec<u32> {
     let sorted = dirs.clone()
     sorted.sort_unstable()
     let (out, end): (Vec<u32>, u32) = ([], 0u32)
@@ -203,14 +203,15 @@ pub fn ext_in(name: [u8]) -> (u64, u64) {
     }
 }
 
-/// The large files under `top` by type, the type with the most bytes first.
-pub fn types(t: Tree, top: u32) -> Vec<Type> {
+/// The large files under `top` that are in no folder of `outside` by type, the type with the most bytes first.
+pub fn types(t: Tree, top: u32, outside: Vec<u32>) -> Vec<Type> {
     let out: Vec<Type> = []
     let at: Map<str, u64> = Map.new()
     let names: Map<u64, u64> = Map.new()
     let (from, to) = t.files_under(top)
     for f in from..to { if t.file_nlink(f) > 1u16 { names.insert(t.file_ino(f), (names.get(t.file_ino(f)) ?? 0u64) + 1u64) } }
     for f in from..to {
+        if outside.any(|d: u32| -> bool { t.within(t.file_dir(f), d) }) { continue }
         let ext = ext_of(t.file_name(f))
         let i = at.get(ext) ?? out.len()
         if i == out.len() {
