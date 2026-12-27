@@ -127,7 +127,7 @@ Tab reaches every button, and stops once at the map and once at the list. Inside
 
 The window has three themes: light, dark, and Blood, which is near black and gray with red. In Blood, dots and lines tell the kinds of files apart, and a box of plain red is what you selected. Pick one in the settings, or with Ctrl+K and its name.
 
-The window opens with the layout you left it with. `--theme` picks a theme for one time. `--below` puts the map below the list. `--show`, `--lens`, `--layers`, `--find` and `--pick` start it elsewhere.
+The window opens with the layout and the size you left it with. `--theme` picks a theme for one time. `--below` puts the map below the list. `--show`, `--lens`, `--layers`, `--find` and `--pick` start it elsewhere.
 
 ## Settings
 

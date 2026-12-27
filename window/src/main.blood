@@ -17,10 +17,10 @@ struct Args {
     priv find: Option<str>,
     @cli.Command(value_name: "PATH", help: "Initial selected file or folder")
     priv pick: Option<str>,
-    @cli.Command(default: "1180", value_name: "POINTS", help: "Window width")
-    priv width: u64,
-    @cli.Command(default: "760", value_name: "POINTS", help: "Window height")
-    priv height: u64,
+    @cli.Command(value_name: "POINTS", help: "Window width (default: as last time)")
+    priv width: Option<u64>,
+    @cli.Command(value_name: "POINTS", help: "Window height (default: as last time)")
+    priv height: Option<u64>,
     @cli.Command(value_name: "PNG", help: "Render headlessly to a PNG file")
     priv headless_render: Option<str>,
     @cli.Command(value_name: "N", help: "Exit after N frames")
@@ -29,9 +29,9 @@ struct Args {
     priv path: Option<cli.RawOperand>,
 }
 
-/// How the window was left, for the next time, and the folder that it showed. The panel is 0 wide, and the list above the map 0 high, when nobody changed it.
+/// How the window was left, for the next time, and the folder that it showed. The whole window is `across` wide and `tall` high. The panel is 0 wide, and the list above the map 0 high, when nobody changed it.
 @derive(std.Json, Eq)
-priv struct Left { path: str = "", wide: u64 = 0u64, table: bool = false, below: bool = false, high: u64 = 0u64 }
+priv struct Left { path: str = "", wide: u64 = 0u64, table: bool = false, below: bool = false, high: u64 = 0u64, across: u64 = 1180u64, tall: u64 = 760u64 }
 
 priv const TABS: [(str, Tab); 9] = [
     ("clean", .Clean), ("review", .Clean), ("tree", .Tree), ("files", .Files), ("types", .Types), ("apps", .Apps), ("growth", .Growth),
@@ -148,7 +148,12 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
             s.work.open = false
             if s.no > 0u64 { s.want.push(.Look { max_age: if s.work.crossed { 0u64 } else { fleam.ANY_AGE } }) }
         },
-        .Measured { free, ntfs, disks, .. } => { s.ntfs = ntfs; if bytes(free) != bytes(s.free) { s.free = free }; if disks is .Some(all) { s.disks = all } },
+        .Measured { free, ntfs, disks, .. } => {
+            s.ntfs = ntfs
+            if free is .Some(now) { if bytes(now) != bytes(s.free) { s.free = now } } else if !s.away { s.say("${root_name(s)} is gone, or its drive is not connected.", true) }
+            s.away = free is .None
+            if disks is .Some(all) { s.disks = all }
+        },
         .Compared { groups, .. } => if got is .Some(a) {
             for g in groups { for name in g { s.proof.first.insert(name, g[0]) } }
             s.proof.left -= 1u64
@@ -172,10 +177,12 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
             }
             s.tally(a.tree())
         },
+        .Allowed => s.allowed = true,
         .Asked { how } => {
             s.asking = false
+            s.allowed = false
             match how {
-                .Scanned => {},
+                .Scanned | .Left => {},
                 .Declined => s.say("Continuing without administrator rights.", false),
                 .Failed => s.say("Couldn't read the NTFS file table or save the scan.", true),
             }
@@ -371,6 +378,7 @@ pub fn main() -> u8 {
         let s = State {
             folder: path.clone(),
             path,
+            size: (args.width ?? left.across, args.height ?? left.tall),
             home,
             colors: colors_for(settings.theme),
             settings,
@@ -397,7 +405,7 @@ pub fn main() -> u8 {
             let runners = fork { std.tasks.parallel_for(RUNNERS) { _ => run_errands(desk, git) } }
             let makers = fork { std.tasks.parallel_for(MAKERS) { _ => make_photos(cache, desk.shots, desk.prints) } }
             run(mut s, args, mut ledger, desk)
-            let now = Left { path: s.folder.clone(), wide: (s.wide ?? 0.0).to_u64(), table: s.table, below: s.bench.on, high: (s.bench.high ?? 0.0).to_u64() }
+            let now = Left { path: s.folder.clone(), wide: (s.wide ?? 0.0).to_u64(), table: s.table, below: s.bench.on, high: (s.bench.high ?? 0.0).to_u64(), across: s.size.0, tall: s.size.1 }
             if !still && now != left { let _ = try { std.sys.Fs.write_atomic(kept, std.json.encode(now))? } catch { std.sys.IoError { .. } => {} } }
             if !still {
                 // The window is gone by now. A deletion ends between two files, and a scan with a whole tree saved; whoever else is still in a

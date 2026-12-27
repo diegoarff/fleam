@@ -1082,7 +1082,7 @@ priv fn strip(s: State, c: Look, t: fleam.Tree, h: fleam.Hit, w: f32, mut v: ui.
                     align: .Center,
                 }) { mut v =>
                     v.on_click(Msg.Mark)
-                    v.describe(0u8, "Select")
+                    v.describe(ticked(on), "Select")
                     tick_box(mut v, c, on)
                 }
             }

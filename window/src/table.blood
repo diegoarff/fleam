@@ -316,6 +316,10 @@ fn Row.new(title: str, note: str, amount: str) -> Row {
     }
 }
 
+/// What a screen reader says about a row besides its name, and about a box to tick.
+priv fn State.flags(s: State, ix: u64) -> u8 { if s.rows.cursor == .Some(s.rows.lines[ix].item) { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE } }
+fn ticked(on: Chosen) -> u8 { if on is .All { ui.CHECKED } else { 0u8 } }
+
 /// How row `ix` stands out when the keys are at it, or it is picked on the map, or under the pointer. What the search would do on Enter stands out while
 /// the user types.
 priv fn State.ground(s: State, c: Look, ix: u64, radius: f32) -> ui.Style {
@@ -399,6 +403,7 @@ priv fn row(s: State, c: Look, t: fleam.Tree, ix: u64, r: Row, most: u64, w: f32
         justify: .SpaceBetween,
     }) { mut v =>
         v.on_click(Msg.Press { row: ix })
+        v.describe(s.flags(ix), if r.note == "" { "${r.title}, ${r.amount}" } else { "${r.title}, ${r.amount}, ${r.note}" })
         let top = if flat { 0.0 } else { (tall - ROW) / 2.0 }
         let high: f32 = if flat { tall } else if r.note == "" { tall - 2.0 * top } else { 25.0 }
         if !c.print && r.photo is .None && r.what is .Some(what) { glyph(what, r.dot ?? c.dim, c, start + 9.5, tall / 2.0, mut v) }
@@ -425,7 +430,7 @@ priv fn row(s: State, c: Look, t: fleam.Tree, ix: u64, r: Row, most: u64, w: f32
         if r.tick is .Some(k) {
             v.row("mark", ui.Box { w: px(start), h: px(tall), align: .Center, justify: .End, pad: ui.Insets { right: 10.0 } }) { mut v =>
                 v.on_click(k.1.clone())
-                v.describe(0u8, "Select ${r.title}")
+                v.describe(ticked(k.0), "Select ${r.title}")
                 tick_box(mut v, c, k.0)
             }
         } else if r.sign is .Some(k) {
@@ -537,6 +542,7 @@ priv fn line(s: State, c: Look, t: fleam.Tree, ix: u64, what: What, k: Columns, 
             .File { file } => s.file_name(t, file),
             .Rest { count, .. } => many(count, "smaller item"),
         }
+        v.describe(s.flags(ix), "$name, ${bytes(size_of(t, what))}")
         word(fit_name(name, c.text, ends - x - 28.0, 0u64), c.text, if rest { c.dim } else { c.ink }, x + 20.0, 0.0, FLAT, mut v)
         if tree && k.place > 0.0 && hit is .Some(h) {
             let (says, tone) = s.reason(t, h)
@@ -574,6 +580,7 @@ priv fn line(s: State, c: Look, t: fleam.Tree, ix: u64, what: What, k: Columns, 
         if hit is .Some(hit) && s.box_of(t, hit) is .Some(box) {
             v.row("mark", ui.Box { w: px(k.tick), h: px(FLAT), align: .Center, justify: .Center }) { mut v =>
                 v.on_click(Msg.Mark1 { hit })
+                v.describe(ticked(box), "Select $name")
                 tick_box(mut v, c, box)
             }
         } else if hit is .Some(hit) && hit != (fleam.Hit.Dir { dir: 0u32 }) {
@@ -585,6 +592,7 @@ priv fn line(s: State, c: Look, t: fleam.Tree, ix: u64, what: What, k: Columns, 
         if tree && what is .Dir { dir } && t.entries(dir) > 1u32 {
             v.row("fold", ui.Box { w: px(18.0), h: px(FLAT), align: .Center, justify: .Center }) { mut v =>
                 v.on_click(Msg.Toggle { dir })
+                v.describe(if s.rows.opened.contains(dir) { ui.EXPANDED } else { 0u8 }, "Show what is in $name")
                 icon(mut v, "way", if s.rows.opened.contains(dir) { .Down } else { .Right }, 10.0, c.faint)
             }
         } else if tree {
@@ -606,6 +614,7 @@ priv fn type_line(s: State, c: Look, t: fleam.Tree, ix: u64, at: u64, k: Columns
     }) { mut v =>
         v.on_click(Msg.Press { row: ix })
         let name = if y.ext == "" { "No type" } else { ".${y.ext}" }
+        v.describe(s.flags(ix), "$name, ${bytes(y.disk)}, ${many(y.files, "file")}")
         word(name, c.text, if y.ext == "" { c.dim } else { c.ink }, 8.0, 0.0, FLAT, mut v)
         // What such files are, or where most of them are.
         let form = form_of(y.ext).split(" or ")[0].replace("An ", "").replace("A ", "")
