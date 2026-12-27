@@ -140,7 +140,7 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
                 }
             }
             s.came(gone, did, back)
-            if got is .Some(a) { s.trace(a.tree()); s.count(a.tree()); s.relist(a.tree()) }
+            if got is .Some(a) { s.trace(a.tree()); s.count(a.tree()); s.relist(a.tree()); s.leave_emptied(a.tree()) }
         },
         .Back { moved, left, free } => { let _ = s.ended(); s.free = free; s.returned(moved, left) },
         .Settled => if !s.works() {

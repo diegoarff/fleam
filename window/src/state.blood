@@ -367,6 +367,9 @@ fn State.enter(mut s: State, t: fleam.Tree, dir: u32) {
 fn State.go(mut s: State, t: fleam.Tree, dir: u32) {
     let same = dir == s.dir
     s.dir = dir
+    // A deletion can bring the user to where the way back or forward would lead.
+    drop_last(mut s.past, dir)
+    drop_last(mut s.future, dir)
     s.folder = fleam.path_text(t, dir)
     s.over = .None
     s.shine = .Everything
@@ -380,6 +383,30 @@ fn State.go(mut s: State, t: fleam.Tree, dir: u32) {
     s.relist(t)
     if s.tab is .Tree && !s.rows.focus && !s.search.on && s.row_of(.Dir { dir }) is .Some(i) { s.see(i) }
 }
+
+/// Takes `dir` off the end of `all`.
+priv fn drop_last(mut all: Vec<u32>, dir: u32) { while all.len() > 0u64 && all[all.len() - 1u64] == dir { all.truncate(all.len() - 1u64) } }
+
+/// Goes up from the folder shown when what left it was all that it held, as far as there is something again.
+fn State.leave_emptied(mut s: State, t: fleam.Tree) {
+    let dir = s.dir
+    while dir != 0u32 && s.is_emptied(t, dir) { dir = t.parent(dir) }
+    if dir == s.dir || s.settings.emptied != "up" { return }
+    s.pick = .None
+    s.go(t, dir)
+}
+
+/// Whether `dir` is gone, or every file in it, down to those too small to have a name here.
+priv fn State.is_emptied(s: State, t: fleam.Tree, dir: u32) -> bool {
+    let (left, some) = (files_below(t, dir), false)
+    for h in s.work.leaving {
+        if covers(t, h, .Dir { dir }) { return true }
+        if t.within(place(t, h), dir) { some = true; left = left.saturating_sub(match h { .Dir { dir } => files_below(t, dir), .File { .. } => 1u32 }) }
+    }
+    some && left == 0u32
+}
+
+priv fn files_below(t: fleam.Tree, dir: u32) -> u32 { t.entries(dir) - (t.end(dir) - dir) }
 
 /// Goes back or forward to `dir`, and to where the user was in it, or else to the folder that the user comes from.
 priv fn State.go_back(mut s: State, t: fleam.Tree, dir: u32) {

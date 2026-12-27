@@ -13,6 +13,8 @@ pub struct Settings {
     previews: str = "on"
     /// The place that the window opens without being told one: a word of [[SETTINGS]], or a path.
     start: str = usual_start()
+    /// Whether the window goes up when a deletion leaves nothing in the folder shown.
+    emptied: str = "up"
     /// How many days a project must have been quiet before its build files go.
     idle_days: u64 = 14u64
     /// When the Delete key opens the review first: only for what is hard to get back, or always.
@@ -36,13 +38,14 @@ pub enum Form {
 
 pub struct Setting { name: str, title: str, help: str, form: Form }
 
-pub const SETTINGS: [Setting; 8] = [
+pub const SETTINGS: [Setting; 9] = [
     Setting { name: "theme", title: "Theme", help: "Colors of the window", form: .Word { of: "system light dark blood", path: false } },
     Setting { name: "text_size", title: "Text size", help: "Size of everything in the window", form: .Number { stops: "80 90 100 110 125 140 160", least: 80, most: 160, unit: "%" } },
     Setting { name: "motion", title: "Motion", help: "Reduced shows changes without animation", form: .Word { of: "full reduced", path: false } },
     Setting { name: "previews", title: "File previews", help: "Show what is in photos, videos and PDFs", form: .Word { of: "on off", path: false } },
     Setting { name: "start", title: "Open at start", help: "Home folder, whole disk, last folder shown, or one you choose", form: .Word { of: "home disk last", path: true } },
     Setting { name: "review", title: "Review before Delete", help: "Delete opens the review for risky items only, or always", form: .Word { of: "risky always", path: false } },
+    Setting { name: "emptied", title: "Emptied folder", help: "Go up when a deletion leaves nothing in the folder shown", form: .Word { of: "up stay", path: false } },
     Setting { name: "idle_days", title: "Recent projects", help: "Build files stay for this long after a project changed", form: .Number { stops: "0 3 7 14 30 60 90 180", least: 0, most: 3650, unit: " days" } },
     Setting { name: "keep", title: "Protected folders", help: "fleam never deletes or moves these folders or anything in them", form: .Folders },
 ]
@@ -66,6 +69,7 @@ pub fn Settings.words(s: Settings, name: str) -> Vec<str> {
         "previews" => [s.previews.clone()],
         "start" => [s.start.clone()],
         "review" => [s.review.clone()],
+        "emptied" => [s.emptied.clone()],
         "idle_days" => ["${s.idle_days}"],
         _ => s.keep.clone(),
     }
@@ -92,6 +96,7 @@ pub fn Settings.put(mut s: Settings, what: Setting, words: Vec<str>) fails { Unf
         "previews" => s.previews = words[0].clone(),
         "start" => s.start = words[0].clone(),
         "review" => s.review = words[0].clone(),
+        "emptied" => s.emptied = words[0].clone(),
         "idle_days" => s.idle_days = count_of(words[0]) ?? s.idle_days,
         _ => s.keep = words.clone(),
     }
