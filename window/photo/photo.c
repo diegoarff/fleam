@@ -20,8 +20,12 @@ uint64_t fleam_photo(const uint8_t *path, uint64_t len, int32_t size, uint8_t *o
     HBITMAP map = NULL;
     BITMAP info;
     SIZE box = {size, size};
+    // Windows would download a file that is in the cloud to draw it.
+    SIIGBF how = SIIGBF_THUMBNAILONLY;
+    DWORD is = GetFileAttributesW(name);
+    if (is != INVALID_FILE_ATTRIBUTES && is & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)) how |= SIIGBF_INCACHEONLY;
     if (SUCCEEDED(SHCreateItemFromParsingName(name, NULL, &IID_IShellItemImageFactory, (void **)&from)) &&
-        SUCCEEDED(IShellItemImageFactory_GetImage(from, box, SIIGBF_THUMBNAILONLY, &map)) &&
+        SUCCEEDED(IShellItemImageFactory_GetImage(from, box, how, &map)) &&
         GetObjectW(map, sizeof info, &info) && info.bmWidth > 0 && info.bmHeight > 0 &&
         (uint64_t)info.bmWidth * (uint64_t)info.bmHeight * 4 <= room) {
         BITMAPINFO want = {.bmiHeader = {sizeof(BITMAPINFOHEADER), info.bmWidth, -info.bmHeight, 1, 32, BI_RGB}};

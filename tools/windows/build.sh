@@ -17,7 +17,7 @@ trap 'rm -r "$work"' EXIT
 
 "$llvm/clang" --target=x86_64-pc-windows-msvc -O2 -c tools/windows/crt.c -o "$work/crt.obj"
 "$llvm/lld-link" /lib /machine:x64 /def:tools/windows/more.def "/out:$work/more.lib"
-python3 tools/windows/icon.py "$work/icon.res"
+python3 tools/windows/resources.py "$work/resources.res"
 
 # build ENTRY SUBSYSTEM OUT LIBRARY|/OPTION...
 build() {
@@ -38,11 +38,11 @@ build() {
   done
   find "$ir" -name '*.obj' > "$ir/objects"
   "$llvm/lld-link" /entry:mainCRTStartup "/subsystem:$subsystem" /nodefaultlib /Brepro /opt:ref /opt:icf /debug:none \
-    /stack:8388608 "/out:$out" "@$ir/objects" "$work/crt.obj" "${libs[@]}" "$work/more.lib" "$work/icon.res"
+    /stack:8388608 "/out:$out" "@$ir/objects" "$work/crt.obj" "${libs[@]}" "$work/more.lib" "$work/resources.res"
 }
 
 mkdir -p bin
-# Loading these two takes longer than most runs of fleam.exe, and only --admin and apps call them.
-build fleam.main console bin/fleam.exe shell32 advapi32 /delayload:shell32.dll /delayload:advapi32.dll
+# Loading these takes longer than most runs of fleam.exe, and few runs call them.
+build fleam.main console bin/fleam.exe shell32 advapi32 rstrtmgr /delayload:shell32.dll /delayload:advapi32.dll /delayload:rstrtmgr.dll
 build fleamwindow.main windows bin/fleam-window.exe \
-  d3d12 dxgi dwrite dcomp dwmapi imm32 ole32 oleaut32 dxguid uuid user32 gdi32 shell32 advapi32
+  d3d12 dxgi dwrite dcomp dwmapi imm32 ole32 oleaut32 dxguid uuid user32 gdi32 shell32 advapi32 rstrtmgr /delayload:rstrtmgr.dll

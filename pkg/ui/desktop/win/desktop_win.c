@@ -892,7 +892,7 @@ int32_t blood_ui_desktop_open_files(
         if (FAILED(IFileOpenDialog_SetFileTypes(dlg, filters.count, filters.specs))) goto cleanup_com;
     }
 
-    hr = IFileOpenDialog_Show(dlg, NULL);
+    hr = IFileOpenDialog_Show(dlg, GetActiveWindow());
     if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
         status = BLOOD_DESKTOP_CANCELLED;
         goto cleanup_com;
@@ -1003,7 +1003,7 @@ int32_t blood_ui_desktop_save_file(
         }
     }
 
-    hr = IFileSaveDialog_Show(dlg, NULL);
+    hr = IFileSaveDialog_Show(dlg, GetActiveWindow());
     if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
         status = BLOOD_DESKTOP_CANCELLED;
         goto cleanup_com;
