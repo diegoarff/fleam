@@ -4,7 +4,7 @@ namespace fleam
 /// Smaller files are not worth a question.
 pub const COPY_MIN: u64 = 10_485_760u64
 priv const CHUNK: u64 = 262_144u64
-priv const STEP: u64 = 1_048_576u64
+priv const STEP: u64 = 4_194_304u64
 
 /// Whether `d` is in a folder below `top` whose name starts with a dot, or is one. What is in there belongs to a program: Git keeps the same pack in every
 /// clone, and a second copy of each file in its large file storage.
@@ -46,7 +46,7 @@ pub fn copies(t: Tree, s: Sorted, top: u32, taken: Vec<u32>, full: bool, mut pri
     }
     let found = std.tasks.par_map_dynamic(new, 1u64) { n => print_of(t, n.1) }
     for i in 0..new.len() { prints.insert(new[i].0, found[i]) }
-    let out: Vec<Vec<u64>> = []
+    let alike: Vec<Vec<u64>> = []
     let i: u64 = 0u64
     while i < all.len() {
         let end = i + 1u64
@@ -59,16 +59,24 @@ pub fn copies(t: Tree, s: Sorted, top: u32, taken: Vec<u32>, full: bool, mut pri
             let left: Vec<u64> = []
             let print = like[from].0
             while from < like.len() && like[from].0 == print { left.push(all[like[from].1]); from += 1u64 }
-            if !full { if left.len() > 1u64 { out.push(left) }; continue }
-            let paths: Vec<std.bytes.Bytes> = []
+            if left.len() > 1u64 { alike.push(left) }
+        }
+        i = end
+    }
+    let out = if !full { alike } else {
+        let parted = std.tasks.par_map_dynamic(alike, 1u64) { left =>
+            let (paths, own): (Vec<std.bytes.Bytes>, Vec<Vec<u64>>) = ([], [])
             for f in left { paths.push(file_path(t, f)) }
             for part in verified(paths, t.file_size(left[0]), std.sync.Atomic.new<bool>(false)) {
                 let group: Vec<u64> = []
                 for k in part { group.push(left[k]) }
-                if group.len() > 1u64 { out.push(group) }
+                if group.len() > 1u64 { own.push(group) }
             }
+            own
         }
-        i = end
+        let all: Vec<Vec<u64>> = []
+        for groups in parted { for g in groups { all.push(g.clone()) } }
+        all
     }
     out.sort_by(|a: Vec<u64>, b: Vec<u64>| -> std.Ordering { wasted(t, b).cmp(wasted(t, a)) })
     out
