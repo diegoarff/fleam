@@ -17,8 +17,8 @@ pub struct Spin {
 }
 
 /// Flat to layers has a little life in it; the way back just lands.
-priv const LIFT: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.55, bounce: 0.18 }, exit: ui.motion.Spring { duration: 0.42, bounce: 0.0 } }
-priv const CLIMB: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.42, bounce: 0.14 }, exit: ui.motion.Spring { duration: 0.42, bounce: 0.14 } }
+priv const LIFT: motion.Token = motion.Token { enter: motion.Spring { duration: 0.55, bounce: 0.18 }, exit: motion.Spring { duration: 0.42, bounce: 0.0 } }
+priv const CLIMB: motion.Token = motion.Token { enter: motion.Spring { duration: 0.42, bounce: 0.14 }, exit: motion.Spring { duration: 0.42, bounce: 0.14 } }
 
 /// The least room the stack needs, with the names beside it.
 const STACKS: f32 = 340.0
@@ -115,8 +115,8 @@ priv const APART: f32 = 0.82
 priv fn Tower.eye(m: Tower, s: State, w: f32, h: f32, p: f32, mut v: ui.View<Msg>) -> Eye {
     // A stack that is much wider than high turns less, because its far corners would take up the height.
     let less = std.num.min(1.8 * h / w, 1.0)
-    let turn = v.spring("spin turn", s.spin.turn, ui.motion.INSTANT) * less
-    let tilt = v.spring("spin tilt", s.spin.tilt, ui.motion.INSTANT)
+    let turn = v.spring("spin turn", s.spin.turn, motion.INSTANT) * less
+    let tilt = v.spring("spin tilt", s.spin.tilt, motion.INSTANT)
     let (room_w, room_h) = (w - beside(w) - 24.0, h - ABOVE - BELOW)
     let n = m.floors.len()
     let heights = v.spring("heights", 1.0 + APART * (std.num.max(n, 2u64) - 1u64).to_f32(), CLIMB)
@@ -142,7 +142,7 @@ priv fn Tower.eye(m: Tower, s: State, w: f32, h: f32, p: f32, mut v: ui.View<Msg
         x0 = std.num.min(x0, at.x); x1 = std.num.max(x1, at.x); y0 = std.num.min(y0, at.y); y1 = std.num.max(y1, at.y)
     } } }
     let fits = std.num.min(1.0, std.num.min(room_w / (x1 - x0), room_h / (y1 - y0)))
-    let (turned, tilted) = (turn * p, between(ui.motion.TAU / 4.0, tilt, p))
+    let (turned, tilted) = (turn * p, between(motion.TAU / 4.0, tilt, p))
     Eye {
         x: between(w / 2.0, (beside(w) + w - 24.0 - (x0 + x1) * fits) / 2.0, p), y: between(h / 2.0, ABOVE + (room_h - (y0 + y1) * fits) / 2.0, p),
         sin_turn: std.f32.sin(turned), cos_turn: std.f32.cos(turned), sin_tilt: std.f32.sin(tilted), cos_tilt: std.f32.cos(tilted),
@@ -485,7 +485,7 @@ priv fn Floor.shapes(f: Floor, s: State, c: Look, t: fleam.Tree, e: Eye, st: Sta
         let corner = e.on(st, x, y)
         let last = corner
         for k in 0..steps + 1u64 {
-            let turn = ui.motion.TAU / 4.0 * k.to_f32() / steps.to_f32()
+            let turn = motion.TAU / 4.0 * k.to_f32() / steps.to_f32()
             let reach = size * if size < 9.0 { 1.0 } else { 0.74 + 0.26 * std.f32.abs(std.f32.sin(turn * 6.0)) }
             let next = e.on(st, x - reach * std.f32.cos(turn) / e.zoom, y + reach * std.f32.sin(turn) / tall)
             if k > 0u64 {
@@ -726,8 +726,8 @@ priv fn Tower.lines(m: Tower, s: State, c: Look, e: Eye, st: Stand, stands: Vec<
         }
         let end = after is .None || (after is .Some(o) && m.knot(e, o) is .None)
         let r: f32 = if end { 4.5 } else { 3.0 }
-        x.arc(at, (r + 2.0) / 2.0, 0.0, ui.motion.TAU, ui.canvas.StrokeStyle { width: r + 2.0, ink: c.canvas.with_alpha(0.7 * deep) })
-        x.arc(at, r / 2.0, 0.0, ui.motion.TAU, ui.canvas.StrokeStyle { width: r, ink: c.vein.with_alpha(deep) })
+        x.arc(at, (r + 2.0) / 2.0, 0.0, motion.TAU, ui.canvas.StrokeStyle { width: r + 2.0, ink: c.canvas.with_alpha(0.7 * deep) })
+        x.arc(at, r / 2.0, 0.0, motion.TAU, ui.canvas.StrokeStyle { width: r, ink: c.vein.with_alpha(deep) })
     })
 }
 

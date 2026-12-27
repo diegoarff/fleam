@@ -8,6 +8,7 @@ Package {
     deps: [
         Dep { name: "fleam", source: .Path { path: "../cli" }, allow_ffi: true }
         Dep { name: "image" }
+        Dep { name: "motion" }
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.app", allow_ffi: true }
         Dep { name: "ui.desktop", allow_ffi: true }

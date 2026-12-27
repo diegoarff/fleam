@@ -104,7 +104,7 @@ fn page(s: State, c: Look, t: fleam.Tree, volume: fleam.Volume, at: Pulse, vp: u
     let ribbon_h: f32 = if bare || below { BAR_ROW } else if narrow && !in_a_line(s, c, t, volume, w) { 82.0 } else { 58.0 }
     let body_h = vp.h - HEADER - ribbon_h - TRAY - GAP
     // The figure climbs to what is free now, in every place that says it.
-    let room = if s.still { volume.avail } else { v.spring("room", (volume.avail / 1_048_576u64).to_f32(), ui.motion.DRIFT).to_u64() * 1_048_576u64 }
+    let room = if s.still { volume.avail } else { v.spring("room", (volume.avail / 1_048_576u64).to_f32(), motion.DRIFT).to_u64() * 1_048_576u64 }
     let free = "${bytes(room)} free"
     v.col("page", ui.Box { w: px(vp.w), h: px(vp.h), pad: ui.Insets.xy(GAP, 0.0) }) { mut v =>
         header(s, c, t, at.now, w, narrow, mut v)
@@ -114,7 +114,7 @@ fn page(s: State, c: Look, t: fleam.Tree, volume: fleam.Volume, at: Pulse, vp: u
             // The list pushes most of the map up when it scrolls, but not from under the pointer that picks something there.
             let most = map_h - 56.0
             let to = if !s.rows.focus && s.pick is .Some(_) { 0.0 } else { std.num.min(s.rows.scroll, most) }
-            let up = std.f32.round(std.num.clamp(if s.still { to } else { v.spring("up", to, ui.motion.SWIFT) }, 0.0, most))
+            let up = std.f32.round(std.num.clamp(if s.still { to } else { v.spring("up", to, motion.SWIFT) }, 0.0, most))
             v.stack("fold", ui.Box { w: px(w), h: px(map_h - up), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
                 map(s, c, t, w, map_h, map_h - up, mut m, mut v)
             }
@@ -598,7 +598,7 @@ priv fn ribbon(s: State, c: Look, t: fleam.Tree, volume: fleam.Volume, free: str
                     x += long
                 }
                 let to = (leaving.to_f64() / sum).to_f32() * bar_w
-                let long = if s.still { to } else { v.spring("leaving", to, ui.motion.SETTLE) }
+                let long = if s.still { to } else { v.spring("leaving", to, motion.SETTLE) }
                 if long > 0.5 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, std.num.max(long, 3.0), 14.0), fill: c.red }) }
                 for i in 0..screens.len() { c.screen(screens[i].0, screens[i].1, screens[i].2, i, mut v) }
             }
@@ -799,7 +799,7 @@ priv const KEYED: f32 = 64.0
 /// What leaves and the step after it, and how the last step went, unless the panel says that already. Nothing that deletes is ever where a click before it was.
 priv fn tray(s: State, c: Look, t: fleam.Tree, at: Pulse, said: bool, w: f32, narrow: bool, mut v: ui.View<Msg>) {
     let some = s.any()
-    let come = if s.still { 1.0 } else { v.spring("come", if some { 1.0 } else { 0.0 }, ui.motion.REFLOW) }
+    let come = if s.still { 1.0 } else { v.spring("come", if some { 1.0 } else { 0.0 }, motion.REFLOW) }
     v.row("tray", ui.Box { w: px(w), h: px(TRAY), align: .Center, justify: .SpaceBetween }) { mut v =>
         match s.stage {
             .Review => {
@@ -972,7 +972,7 @@ priv fn progress(s: State, c: Look, at: Pulse, w: f32, narrow: bool, mut v: ui.V
             v.stack("bar", ui.Box { w: px(room), h: px(4.0), style: v.style(ui.Style { bg: .Some(c.raised), radius: c.corner(2.0), clip_children: true }) }) { mut v =>
                 // Files take about as long whatever their size, so this counts them and not their bytes.
                 let share = if s.work.items == 0u64 { 0.0 } else { std.num.min((at.items.to_f64() / s.work.items.to_f64()).to_f32(), 1.0) }
-                let far = v.spring("gone", share, ui.motion.SETTLE)
+                let far = v.spring("gone", share, motion.SETTLE)
                 if s.work.items > 0u64 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, std.num.max(room * far, 4.0), 4.0), fill: c.red, radius: c.corner(2.0) }) }
             }
         }
@@ -1396,7 +1396,7 @@ priv fn measuring(s: State, c: Look, w: f32, at: Pulse, mut v: ui.View<Msg>) {
     let share = if used == 0u64 { 0.0 } else { std.num.min((at.bytes.to_f64() / used.to_f64()).to_f32(), 1.0) }
     v.text("what", if s.far != "" && at.seen == 0u64 { "Starting ${s.far}" } else { "Scanning ${if s.path == "/" && s.far == "" { "this computer" } else { fit(root_name(s), c.big, w - 130.0, true) }}" }, v.style(ink(c.big, c.ink)))
     if used > 0u64 { v.stack("bar", ui.Box { w: px(w), h: px(6.0), style: v.style(ui.Style { bg: .Some(c.raised), radius: c.corner(3.0) }) }) { mut v =>
-        let at = v.spring("share", share, ui.motion.SETTLE)
+        let at = v.spring("share", share, motion.SETTLE)
         v.rect("done", ui.Box { style: v.style(ui.Style { bg: .Some(c.ink), radius: c.corner(3.0) }), w: px(std.num.max(w * at, 6.0)), h: px(6.0) })
     } }
     v.row("counts", ui.Box { w: px(w), justify: .SpaceBetween }) { mut v =>

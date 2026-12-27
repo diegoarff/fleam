@@ -88,7 +88,7 @@ fn Gate.weigh(g: Gate, known: Vec<Vdisk>) -> Vec<Vdisk> needs { std.sys.Process,
         if d.disk == "" { continue }
         let used = 0u64
         for k in known { if k.file == d.disk { used = k.used } }
-        all.push(Vdisk { name: d.name, file: d.disk, sparse: d.sparse, used })
+        all.push(Vdisk { name: d.name.clone(), file: d.disk.clone(), sparse: d.sparse, used })
     }
     if all.len() == 0u64 { return all }
     let running = g.says(["--list", "--running", "--quiet"]).replace("\r", "").split("\n")

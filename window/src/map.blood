@@ -820,7 +820,7 @@ struct Step { from: f32 = 0.0, to: f32 = 0.0, at: f32 = 0.0 }
 
 fn Step.start(mut a: Step) { a.from = a.at; a.to += 1.0 }
 
-fn Step.run(mut a: Step, name: str, token: ui.motion.Token, mut v: ui.View<Msg>) -> f32 {
+fn Step.run(mut a: Step, name: str, token: motion.Token, mut v: ui.View<Msg>) -> f32 {
     a.at = v.spring(name, a.to, token)
     if a.to - a.from < 0.001 { return 1.0 }
     std.num.clamp((a.at - a.from) / (a.to - a.from), 0.0, 1.0)
@@ -958,8 +958,8 @@ fn map(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, seen: f32, mut m: Scene
     // What breaks up takes its time.
     let crumbles = m.within && c.print && m.sheet.gone.any(|x: Tile| -> bool { x.goes })
     // These also run under the layers, so that the flat map is at rest when they come down to it.
-    let p = m.turn.run("turn", if crumbles { ui.motion.DRIFT } else if m.within { ui.motion.REFLOW } else { ui.motion.SETTLE }, mut v)
-    let turned = m.blend.run("blend", ui.motion.REFLOW, mut v)
+    let p = m.turn.run("turn", if crumbles { motion.DRIFT } else if m.within { motion.REFLOW } else { motion.SETTLE }, mut v)
+    let turned = m.blend.run("blend", motion.REFLOW, mut v)
     let up = s.no > 0u64 && s.layers && m.roomy
     let lift = v.spring("lift", if up { 1.0 } else { 0.0 }, LIFT)
     if !up || lift <= 0.0 { m.sheet.show(s, t, p < 0.5 && !m.inward, mut m.album) }
