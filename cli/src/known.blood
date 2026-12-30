@@ -40,8 +40,9 @@ const COMPACT: str =
     "delete files inside it, shut it down (`wsl --shutdown` for WSL), then compact with `Optimize-VHD` or diskpart `compact vdisk`"
 const PRUNE: str =
     "`docker system prune` removes stopped containers (and their changes), dangling images, and build cache; add `-a` for all unused images"
+const FLATPAK: str = "`flatpak uninstall` removes an app; add `--unused` for what no app needs"
 
-pub const KNOWN: [Known; 90] = [
+pub const KNOWN: [Known; 91] = [
     Known { at: "/pagefile.sys", sort: .System, what: "Windows virtual memory", fix: "managed by Windows; restarting often shrinks it" },
     Known { at: "/swapfile.sys", sort: .System, what: "virtual memory for suspended apps", fix: "managed by Windows" },
     Known {
@@ -203,6 +204,7 @@ pub const KNOWN: [Known; 90] = [
         what: "Docker images, containers, and volumes",
         fix: PRUNE,
     },
+    Known { at: "~/.local/share/flatpak", sort: .Apps, what: "Flatpak apps", fix: FLATPAK },
     Known { at: "~/.local/share/Steam", sort: .Games, what: "Steam and its games", fix: "uninstall games in Steam" },
     Known { at: "~/.local/share/Trash", sort: .Trash, what: "deleted files", fix: "empty Trash" },
     Known { at: "~/Android", sort: .Apps, what: "Android tools and emulators", fix: "remove versions in Android Studio's SDK Manager" },
@@ -230,7 +232,7 @@ pub const KNOWN: [Known; 90] = [
         what: "Snap apps and old revisions",
         fix: "`snap list --all` lists disabled revisions; `snap remove NAME --revision=N` removes one",
     },
-    Known { at: "/var/lib/flatpak", sort: .Apps, what: "Flatpak apps", fix: "`flatpak uninstall --unused`" },
+    Known { at: "/var/lib/flatpak", sort: .Apps, what: "Flatpak apps", fix: FLATPAK },
     Known {
         at: "/var/lib/docker",
         sort: .Machines,
