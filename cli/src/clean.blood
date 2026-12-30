@@ -154,7 +154,7 @@ fn joined(cwd: [u8], name: [u8]) -> std.bytes.Bytes {
     out
 }
 
-fn under(path: str, dir: str) -> bool { path == dir || dir == "/" || path.starts_with("$dir/") }
+pub fn under(path: str, dir: str) -> bool { path == dir || dir == "/" || path.starts_with("$dir/") }
 
 /// What [[clean]] says about a folder that is not as the scan saw it.
 priv const CHANGED: str = "changed since the scan"
