@@ -103,7 +103,7 @@ struct Portrait { image: ui.ImageId = ui.ImageId.none(), size: ui.Size = ui.Size
 /// The [[Portrait]] of `h` in a card `w` wide, with a picture of up to `broad` by `high`, once there is one.
 fn portrait(s: State, c: Look, t: fleam.Tree, h: fleam.Hit, w: f32, broad: f32, high: f32, above: bool, mut a: Album) -> Portrait {
     let p = Portrait {}
-    if high > 40.0 && photo_of(t, h) is .Some(file) {
+    if high > 40.0 && s.photo_of(t, h) is .Some(file) {
         let key = key_at(t, file, 2u64)
         p.image = a.get(t, file, key, broad, high, false, 0.0)
         p.size = a.size(key)
@@ -739,8 +739,8 @@ priv fn State.lead_of(s: State, c: Look, t: fleam.Tree, h: fleam.Hit, mut r: Row
     r.dot = .Some(s.tint(c, t, what_of(h)))
 }
 
-/// The file `h` when a row can show a picture of it.
-fn photo_of(t: fleam.Tree, h: fleam.Hit) -> Option<u64> { if h is .File { file } && has_photo(t.file_name(file)) { .Some(file) } else { .None } }
+/// The file `h` when a row can show a picture of it. The files of a server cannot be opened here.
+fn State.photo_of(s: State, t: fleam.Tree, h: fleam.Hit) -> Option<u64> { if h is .File { file } && !fleam.is_server(s.far) && has_photo(t.file_name(file)) { .Some(file) } else { .None } }
 
 /// The folder that `h` is in.
 priv fn around(t: fleam.Tree, h: fleam.Hit) -> u32 {
@@ -759,7 +759,7 @@ priv fn of_hit(s: State, c: Look, t: fleam.Tree, h: fleam.Hit, depth: u32) -> Ro
     r.note_tail = true
     r.shine = .Only { hit: h }
     s.lead_of(c, t, h, mut r)
-    r.photo = photo_of(t, h)
+    r.photo = s.photo_of(t, h)
     if s.searching() || s.tab is .Files | .Growth | .Trash { r.what = .Some(what_of(h)) }
     if s.searching() { return r }
     match s.tab {
@@ -874,7 +874,7 @@ priv fn leaving(s: State, c: Look, t: fleam.Tree, h: fleam.Hit) -> Row {
         let on = s.is_on(l)
         r.tick = .Some((if on { .All } else { .No }, Msg.Mark1 { hit: h }))
         r.faded = !on
-        r.photo = photo_of(t, h)
+        r.photo = s.photo_of(t, h)
         // The user may be at work in it.
         let at = changed_at(t, what_of(h))
         let late = at != 0u32 && fleam.days_since(t, at) < s.settings.idle_days
@@ -1253,6 +1253,8 @@ fn card(s: State, c: Look, t: fleam.Tree, h: fleam.Hit, folds: bool, acts: bool,
                     px(each),
                     if enters { Msg.Open } else { Msg.Enter { dir } },
                 )
+            } else if fleam.is_server(s.far) {
+                push(mut v, c, "copy", "Copy path", .Quiet, .None, "", px(each), Msg.Copy)
             } else {
                 push(mut v, c, "show", show, .Quiet, if 45.0 + wide(show, c.title) <= each { .Some(.Out) } else { .None }, "", px(each), Msg.Show)
             }

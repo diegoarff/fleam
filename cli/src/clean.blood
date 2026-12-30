@@ -25,7 +25,7 @@ pub enum Outcome {
     Denied
     /// A rest of it is still there.
     Partly
-    /// The distribution of WSL that it is in stopped before it said what became of it.
+    /// The distribution of WSL or the server that it is in stopped answering before it said what became of it.
     Unknown
     /// The user stopped before it, and all of it is where it was.
     Stopped
