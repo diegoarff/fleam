@@ -167,9 +167,9 @@ priv fn rolling(s: State, c: Look, w: f32, room: f32, mut v: ui.View<Msg>, each:
     if !s.still { v.on_input(|move ev| roll(s, ev)) }
 }
 
-/// Turns the wheel, three lines of a table for each notch. Only what is right under the pointer hears it: a row, the scrollbar, or the list where neither is.
+/// Turns the wheel. Only what is right under the pointer hears it: a row, the scrollbar, or the list where neither is.
 fn roll(s: State, ev: ui.InputEvent) -> ui.Reply<Msg> {
-    if ev.kind is .Wheel { dy, precise, .. } { .Send(Msg.Scroll { to: s.rows.scroll + if precise { dy } else { dy * 3.25 } }) } else { .Pass }
+    if ev.kind is .Wheel { dy, .. } { .Send(Msg.Scroll { to: s.rows.scroll + dy }) } else { .Pass }
 }
 
 priv fn heads(s: State, c: Look, k: Columns, w: f32, mut v: ui.View<Msg>) {
