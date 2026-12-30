@@ -445,8 +445,8 @@ fn State.on_load(mut s: State, t: fleam.Tree, msg: Msg) {
             if s.rows.focus && s.rows.cursor is .Some(.Kind { rule }) { s.flip(t, rule); return }
             if s.about() is .Some(h) {
                 s.tick(t, h)
-            } else if s.rows.focus && s.rows.cursor is .Some(.More { .. }) {
-                s.say("Press Enter to open list.", false)
+            } else if s.rows.focus && s.rows.cursor is .Some(.More { .. } | .Disk { .. }) {
+                s.say("Press Enter to open it.", false)
             } else if s.rows_have_keys() {
                 // The first press shows what the next one is for.
                 s.on_list(t, .Move { by: 1i64, mark: false })

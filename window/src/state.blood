@@ -711,7 +711,7 @@ fn State.on(mut s: State, t: Option<fleam.Tree>, msg: Msg) {
             if s.choice < all.len() { s.on(t, .Place { path: all[s.choice].clone() }) }
         },
         .Choose { to } => if !s.choosing { s.choosing = true; s.chosen_for = to.clone(); s.wrong = ""; s.want.push(.Choose) },
-        .Rescan => if s.busy is .No { if s.no == 0u64 { s.move_to(s.address(s.path)) } else { s.asked = true; s.want.push(.Look { max_age: 0u64 }) } },
+        .Rescan => if s.busy is .No { if s.no == 0u64 { s.move_to(s.address(s.path)) } else { s.asked = true; s.want.push(.Look { max_age: 0u64 }); s.want.push(.Measure) } },
         .Again => if s.busy is .No && s.awaits is .Some((name, path, left)) {
             s.awaits = if left == 0u64 { .None } else { .Some((name.clone(), path.clone(), left - 1u64)) }
             s.want.push(.Look { max_age: 0u64 })
@@ -800,7 +800,7 @@ fn State.lenses(s: State) -> Vec<Lens> { if s.known.since == 0u64 && !(s.lens is
 fn State.next_lens(s: State) -> Lens { match s.lens { .Kind => .Age, .Age => if s.known.since == 0u64 { .Kind } else { .Growth }, .Growth => .Kind } }
 
 /// Leaves the place that is shown for `place`.
-priv fn State.move_to(mut s: State, place: str) {
+fn State.move_to(mut s: State, place: str) {
     s.menu = false
     s.dialog = .None
     s.stage = .Choose

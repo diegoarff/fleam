@@ -234,7 +234,7 @@ On filesystems such as Btrfs and XFS, copies and snapshots can share their block
 
 fleam reads a saved scan only when a checksum of the whole file is right. If a crash cut the file short or another program wrote to it, fleam scans again.
 
-fleam stays on one filesystem and lists the mount points it skipped. It does not open them, so a network drive that does not answer cannot hold it up. On Btrfs, a scan of `/` includes `/home` and every other subvolume that is mounted inside, each once. Subvolumes that are not mounted, such as snapshots, are skipped.
+fleam stays on one filesystem and lists the mount points it skipped. It does not open them, so a network drive that does not answer cannot hold it up. The window lists the disks among them at the end of "Clean up", and a click opens one. On Btrfs, a scan of `/` includes `/home` and every other subvolume that is mounted inside, each once. Subvolumes that are not mounted, such as snapshots, are skipped.
 
 Saved scans live in `~/.cache/fleam`, or in `fleam` in `XDG_CACHE_HOME` when that is set, or in `%LOCALAPPDATA%\fleam` on Windows. A scan of a million files and folders takes about 18 MB there. For each folder that you ask about, fleam keeps the last scan and an older one to measure growth from, and removes them when the folder is gone or when they are 90 days old. Set `FLEAM_CACHE` to keep saved scans elsewhere.
 

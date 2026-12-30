@@ -19,6 +19,8 @@ enum Group {
     Hits, Deeds, Since, Week, Apps
     /// The worktrees while git looks at them; then those that nothing would be lost with, those with files that git ignores, and the others; and those that are gone.
     Worktrees, Harmless, Ignored, Held, Stale
+    /// Disks that are mounted inside the folder shown.
+    Disks
 }
 
 fn Group.rank(g: Group) -> u64 { match g { .Risky => 0u64, .Binned => 1u64, .Never => 2u64, .Download => 3u64, .Lately => 4u64, .Mostly => 5u64, .Built => 6u64, _ => 7u64 } }
@@ -49,6 +51,8 @@ enum Item {
     Left { at: u64 }
     /// One of [[State.deeds]].
     Deed { at: u64 }
+    /// One of [[State.disks]].
+    Disk { at: u64 }
 }
 
 /// A row, and how many others it is inside.
@@ -287,7 +291,7 @@ fn State.relist(mut s: State, t: fleam.Tree) {
         if s.search.hits.len() > 0u64 && !s.search.text.contains(">") { s.push(.Note { group: .Hits }, 0u32) }
     } else {
         match s.tab {
-            .Clean => s.list_clean(t),
+            .Clean => { s.list_clean(t); s.list_disks(t) },
             .Tree => { s.push(.At { what: .Dir { dir: 0u32 } }, 0u32); s.branch(t, 0u32, 1u32) },
             .Files => s.list_files(t),
             .Types => s.list_types(t, types),
@@ -383,6 +387,18 @@ priv fn State.list_clean(mut s: State, t: fleam.Tree) {
     s.load.could = std.num.max(s.load.could, s.load.yours)
     s.push(.Head { group: .Yours }, 0u32)
     for r in rest { if r.1 is .Kind { rule } && s.kind(rule) is .Some(i) { s.list_kind(i, 0u32) } else { s.push(r.1, 0u32) } }
+}
+
+/// The disks inside the folder shown, of which nothing was scanned.
+priv fn State.list_disks(mut s: State, t: fleam.Tree) {
+    // The disks known for a distribution of WSL are those of Windows.
+    if s.far != "" || s.known.sorted is .None { return }
+    let (dir, any) = (fleam.path_text(t, s.dir), false)
+    for at in 0..s.disks.len() {
+        if s.disks[at].here || !fleam.under(s.disks[at].at, dir) { continue }
+        if !any { any = true; s.push(.Head { group: .Disks }, 0u32) }
+        s.push(.Disk { at }, 0u32)
+    }
 }
 
 /// The large things with a name of their own in the folder shown.
@@ -666,6 +682,8 @@ fn State.press(mut s: State, t: fleam.Tree, i: u64) {
             if s.ring == s.list { s.on_list(t, .Move { by: 0i64, mark: false }) }
         },
         .Deed { at } => s.perform(t, at),
+        // The tree can still have the folder that the disk is mounted on.
+        .Disk { at } => { s.before.push(s.address(s.folder)); s.after = []; s.move_to(s.disks[at].at.clone()) },
         .Stale { at } => if s.trees.stale[at].prune is .Some(does) { s.on_tree(t, .Text { text: does.clone() }) },
         .At { .. } | .Left { .. } | .Head { .. } | .Note { .. } | .Why { .. } => {},
     }

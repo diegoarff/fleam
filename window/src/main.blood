@@ -160,7 +160,12 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
                 if free is .Some(now) { if bytes(now) != bytes(s.free) { s.free = now } } else if !s.away { s.say("${root_name(s)} is gone, or its drive is not connected.", true) }
                 s.away = free is .None
             }
-            if disks is .Some(all) { s.disks = all }
+            if disks is .Some(all) {
+                // Another disk can have the number by now.
+                if s.rows.cursor is .Some(.Disk { at }) && (at >= all.len() || all[at].at != s.disks[at].at) { s.rows.cursor = .None }
+                s.disks = all
+                if got is .Some(a) && s.tab is .Clean { s.relist(a.tree()) }
+            }
         },
         .Weighed { all } => {
             s.weighing = false

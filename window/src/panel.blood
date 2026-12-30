@@ -588,6 +588,7 @@ fn heading(s: State, t: fleam.Tree, group: Group, now: u64) -> (str, str) {
             )
         },
         .Stale => ("Removed, still tracked by git", ""),
+        .Disks => ("On other disks, not counted", ""),
         _ => {
             let (dirs, files): (Vec<u32>, Vec<u64>) = ([], [])
             for l in s.items { if l.group == group && s.is_on(l) { match l.hit { .Dir { dir } => dirs.push(dir), .File { file } => files.push(file) } } }
@@ -647,6 +648,15 @@ fn row_for(s: State, c: Look, t: fleam.Tree, l: Line) -> Row {
             let d = s.deeds()[at]
             let r = Row.new(d.name, "", d.cap)
             r.sign = .Some((d.sign, c.dim))
+            r
+        },
+        .Disk { at } => {
+            let d = s.disks[at]
+            let r = Row.new(short(s, d.at), "${bytes(d.volume.avail)} free of ${bytes(d.volume.total)}", bytes(d.volume.used))
+            r.tail = true
+            r.sign = .Some((.Disk, c.dim))
+            r.way = .Some(.Right)
+            r.strong = true
             r
         },
         .At { what } => if hit_of(what) is .Some(h) {
