@@ -102,6 +102,9 @@ priv fn Guard.stops(mut g: Guard, s: State, msg: Msg, now: u64) -> bool {
     false
 }
 
+/// The ticks without another photo after which a picture is saved. The frames before the last one tell how large everything is.
+priv const BEATS: u64 = 8u64
+
 /// Shows the window until it is closed. A picture has no one to wait for a later frame, so it waits for the worker.
 fn run(mut s: State, args: Args, mut ledger: Ledger, desk: Desk) needs { std.tasks.Tasks, ui.WindowHost, ui.desktop.Host, std.sys.Clock, std.sys.Fs, std.sys.Process, std.os.Libc, fleam.DiskSys, Typeface } {
     let got: Option<fleam.Answer> = .None
@@ -115,6 +118,8 @@ fn run(mut s: State, args: Args, mut ledger: Ledger, desk: Desk) needs { std.tas
     // The number of the last note that was read out.
     let said: u64 = 0u64
     let alone = std.tasks.Tasks.width() == 1u64
+    // How often the clock of a picture has ticked since the last photo.
+    let beats: u64 = 0u64
     let (wide, high) = (s.size.0.to_f32(), s.size.1.to_f32())
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
@@ -145,6 +150,7 @@ fn run(mut s: State, args: Args, mut ledger: Ledger, desk: Desk) needs { std.tas
         while next(desk.prints, s.still && scene.album.making > 0u64) is .Some(p) {
             let _ = r.with_window(ui.app.MAIN) { mut w => scene.album.keep(p, mut w) }
             fresh = true
+            beats = 0u64
             r.invalidate_all()
         }
         // On one processor nothing else runs while the window system waits for an event, but it does while this thread sleeps.
@@ -166,7 +172,7 @@ fn run(mut s: State, args: Args, mut ledger: Ledger, desk: Desk) needs { std.tas
             { _w, s, mut v => draw(s, got, rough.tree, gauge.at, mut scene, mut v) },
             { mut s, move msg, mut cmds =>
                 if !(msg is .Tick) { fresh = true }
-                if s.still { cmds.focus(ui.Id.none()); return }
+                if s.still { cmds.focus(ui.Id.none()); beats += 1u64; if beats == BEATS { cmds.quit() }; return }
                 if msg is .Restart { s.renewal.again = true }
                 if msg is .Quit | .Restart { cmds.quit() }
                 if !guard.stops(s, msg, std.sys.Clock.wall().ns.to_u64()) { s.answer(if got is .Some(a) { .Some(a.tree()) } else if rough.tree is .Some(a) { .Some(a.tree()) } else { .None }, msg, mut cmds) }
@@ -319,7 +325,6 @@ priv fn State.choose_here(mut s: State) needs { ui.desktop.Host } {
 
 /// Sets when the window next wakes by itself; `soon` is for the button that fills.
 priv fn clocks(s: State, soon: bool, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
-    // A picture without a display is done after so many frames.
     if soon || s.still { sh.every("soon", std.time.millis(16), Msg.Tick) }
     // The numbers of a scan and of a deletion count up. Everything else that the workers have to say wakes the window.
     if !(s.busy is .No) || s.work.open { sh.every("count", std.time.millis(50), Msg.Tick) }

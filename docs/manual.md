@@ -338,11 +338,11 @@ Windows reads the files of a distribution slowly. So the window carries the Linu
 
 ## Use it from an agent
 
-[`skill/SKILL.md`](../skill/SKILL.md) tells an agent when to call fleam and how to read the answer. Copy the `skill` directory into your agent's skills as `fleam`. An agent that cannot open a window can still look at the map: `fleam-window ~ --headless-render map.png --frames 3`.
+[`skill/SKILL.md`](../skill/SKILL.md) tells an agent when to call fleam and how to read the answer. Copy the `skill` directory into your agent's skills as `fleam`. An agent that cannot open a window can still look at the map: `fleam-window ~ --headless-render map.png`.
 
 ## Build
 
-fleam builds with Blood 0.0.25.
+fleam builds with Blood 0.0.28. `workspace.blood` names that version, and `package.lock` pins the packages that Blood downloads for the first build.
 
 ```console
 $ blood build fleam.main -o bin/fleam                      # Linux command
@@ -351,16 +351,16 @@ $ blood build fleam.main --target x86_64-unknown-linux-musl -o bin/fleam-linux-x
 $ LINUX=bin/fleam-linux-x64 tools/windows/build.sh         # both Windows programs, from Linux
 ```
 
-The releases are built with `--lto thin`. That needs LLD, takes about a minute longer and makes repeat questions about 10% faster. The static Linux build runs on any distribution. To make it, set `BLOOD_MUSL_SYSROOT` to a directory with musl's headers and libraries. The Linux window needs wgpu-native, FreeType, HarfBuzz and the X11 and Wayland client libraries. When the linker finds only `libwgpu_native.a`, wgpu-native becomes a part of the program, as in the releases. `tools/windows/build.sh` lists what it needs. `LINUX` names the static Linux command that the Windows window starts in WSL. Without it, the window cannot open distributions. The Windows programs link only to libraries that come with Windows 10 and 11. Blood compiles x86-64 programs for processors with AVX2, which Intel has sold since 2013.
+The releases are built with `--lto thin`. That needs LLD and makes repeat questions about 10% faster, but after a small change the window takes about a minute to build. Use `--dev` while you try a change: the window then builds in about 12 seconds. The static Linux build runs on any distribution. To make it, set `BLOOD_MUSL_SYSROOT` to a directory with musl's headers and libraries. The Linux window needs wgpu-native, FreeType, HarfBuzz and the X11 and Wayland client libraries. When the linker finds only `libwgpu_native.a`, wgpu-native becomes a part of the program, as in the releases. `tools/windows/build.sh` lists what it needs. `LINUX` names the static Linux command that the Windows window starts in WSL. Without it, the window cannot open distributions. The Windows programs link only to libraries that come with Windows 10 and 11. Blood compiles x86-64 programs for processors with AVX2, which Intel has sold since 2013.
 
-`pkg/` holds Blood's own `ui`, `motion`, `color`, `gpu`, `image`, `abi` and `verify` packages under Blood's MIT license. `ui` has these changes:
+`pkg/ui` is Blood's own `ui` package under Blood's MIT license, without its tests and its code for phones, browsers and terminals. It has these changes:
 
 - On Windows, X11 and Wayland, the thumb buttons of a mouse act as Alt+Left and Alt+Right.
 - A new text size leaves the window as large as it is.
 - On Windows, the dialogs to open and save a file belong to the window.
 - Enter and Space press the control that Tab reached, also where the program uses these keys for something else. After a click, the next key is not for the clicked control.
 - Every control that Tab can reach shows a ring when it does, all of it also at the edge of a list. Tab passes by what only hears the pointer, and by the controls inside another one. `Runner.ringed` tells the program which control has the ring.
-- A window has room for 2,048 pictures instead of 256.
-- Triangles have smooth edges on Linux, as on Windows. A Windows window has room for 16,384 triangles instead of 4,096.
+- A window has room for 2,048 pictures instead of 1,024.
+- Triangles have smooth edges on Linux, as on Windows.
 
 Nobody has run fleam on macOS.

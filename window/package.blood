@@ -6,9 +6,9 @@ Package {
     entry: "fleamwindow.main"
     ffi: Ffi { symbols: ["fleam_font", "fleam_photo", "blood_ui_post_event", "FindResourceW", "LoadResource", "LockResource", "SizeofResource", "RtlMoveMemory"], common: Link { c_sources: ["font/font.c", "photo/photo.c"], c_flags: ["-std=c23"] } }
     deps: [
-        Dep { name: "fleam", source: .Path { path: "../cli" }, allow_ffi: true }
-        Dep { name: "image" }
-        Dep { name: "motion" }
+        Dep { name: "fleam", allow_ffi: true }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "motion", source: .Blood }
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.app", allow_ffi: true }
         Dep { name: "ui.desktop", allow_ffi: true }

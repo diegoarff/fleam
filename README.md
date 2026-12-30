@@ -66,7 +66,7 @@ fleam skips any folder that a program uses, that holds git-tracked files, or tha
 
 ## Build
 
-Build from source with [Blood](https://blood-lang.org) 0.0.25. See the [manual](docs/manual.md#build) for `fleam-window` dependencies and building for Windows on Linux.
+Build from source with [Blood](https://blood-lang.org) 0.0.28. See the [manual](docs/manual.md#build) for `fleam-window` dependencies and building for Windows on Linux.
 
 ```console
 $ blood build fleam.main -o bin/fleam
@@ -75,6 +75,6 @@ $ blood build fleamwindow.main -o bin/fleam-window
 
 ## License
 
-[MIT](LICENSE). `pkg` holds Blood's packages, also [MIT](pkg/LICENSE). Bundled fonts use the SIL Open Font License: [IBM Plex Sans](window/font/OFL.txt), renamed as its license requires, and [OpenMono](window/font/OFL-OpenMono.txt). The Linux desktop app contains [wgpu-native](https://github.com/gfx-rs/wgpu-native), under MIT or Apache 2.0.
+[MIT](LICENSE). `pkg` holds Blood's `ui` package, also [MIT](pkg/LICENSE). Bundled fonts use the SIL Open Font License: [IBM Plex Sans](window/font/OFL.txt), renamed as its license requires, and [OpenMono](window/font/OFL-OpenMono.txt). The Linux desktop app contains [wgpu-native](https://github.com/gfx-rs/wgpu-native), under MIT or Apache 2.0.
 
 Music in the film: "The Narrative Changes" by [Revolution Void](https://freemusicarchive.org/music/Revolution_Void/), [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). Shortened, with sound effects added.

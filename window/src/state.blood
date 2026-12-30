@@ -653,7 +653,12 @@ fn State.on(mut s: State, t: Option<fleam.Tree>, msg: Msg) {
             s.search.typing = true
             s.rows.focus = false
         },
-        .Scroll { to } => s.scroll_to(to),
+        .Scroll { to } => {
+            let from = s.rows.scroll
+            s.scroll_to(to)
+            // The row that was under the pointer can be out of the list, where it no longer hears that the pointer left it.
+            if s.rows.scroll != from && !s.aims_at(.Everything) { s.on(t, .Shine { on: .Everything }) }
+        },
         .Hold { by, to } => { s.rows.held = by; s.scroll_to(to); s.rows.leap += 1u64 },
         .Grip { grip } => s.grip = grip,
         .Wide { wide } => { s.wide = wide; s.table = false },
