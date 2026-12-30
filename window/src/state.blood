@@ -161,6 +161,8 @@ struct State {
     settings: fleam.Settings = fleam.Settings {}
     /// Why the file with them cannot be read, or empty. Until it can, nothing is deleted.
     unread: str = ""
+    /// Whether the menu of the system has an entry that starts this program.
+    listed: bool = false
     colors: Colors = .Dark
     lens: Lens = .Kind
     /// Whether the map stands in layers, whether it has the room for that, and how the user turned them.

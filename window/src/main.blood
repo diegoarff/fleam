@@ -356,7 +356,7 @@ priv fn State.returned(mut s: State, moved: Vec<fleam.Moved>, left: Vec<fleam.Mo
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, fleam.DiskSys, Typeface, Shell, Waker, Kit, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, fleam.DiskSys, Typeface, Shell, Waker, Kit, Menu, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         if fleam.admin_role(std.os.args_bytes()) is .Some(code) { return code }
         let args = try { cli.parse_versioned_bytes<Args>("fleam-window", fleam.VERSION, std.os.args_bytes())? } catch {
             cli.Usage { kind, message, .. } => {
@@ -384,7 +384,7 @@ pub fn main() -> u8 {
             "kind" => .Kind, "age" => .Age, "growth" => .Growth,
             _ => { std.sys.Stdio.eprintln("fleam-window: unknown lens '$word'; use kind, age, or growth"); return 2u8 },
         }
-        let ledger = Ledger { file: fleam.settings_file(), theme: args.theme.clone() }
+        let ledger = Ledger { file: fleam.settings_file(), own: own.clone(), entry: menu_file(home), theme: args.theme.clone() }
         // Whoever only gets a picture gets the same one everywhere. What is wrong with the file is said once the window is there.
         let settings = fleam.Settings {}
         if !still { settings = try { fleam.read_settings(ledger.file)? } catch { fleam.Unfit { .. } => settings } }
@@ -424,7 +424,7 @@ pub fn main() -> u8 {
             still,
             want: [.Look { max_age: fleam.ANY_AGE }, .Measure],
         }
-        if !still { s.want.push(.Renew { max_age: if s.settings.updates == "off" { fleam.ANY_AGE } else { DAILY } }) }
+        if !still { ledger.mend(mut s); s.want.push(.Renew { max_age: if s.settings.updates == "off" { fleam.ANY_AGE } else { DAILY } }) }
 
         let cache = std.path.parent(store) ?? store
         let git = fleam.find_git()

@@ -164,6 +164,8 @@ $ fleam settings theme --reset         # back to the default
 
 fleam never deletes, moves or empties a protected folder, anything in it, or a folder around it. In the window, the menu of the right mouse button protects a folder too.
 
+The window has one more switch, which shows fleam in the Start menu of Windows, or in the app menu of Linux, and takes it out again. If you move the program, open it once from its new place, and the entry leads there.
+
 The settings are in `~/.config/fleam/settings.json`, or in `fleam` in `XDG_CONFIG_HOME` when that is set, or in `%APPDATA%\fleam` on Windows. The file holds only what differs from the defaults. Set `FLEAM_CONFIG` to keep it in another folder. While fleam cannot read the file, neither program deletes anything.
 
 ## Updates

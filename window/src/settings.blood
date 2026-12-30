@@ -4,14 +4,22 @@ namespace fleamwindow
 /// The file with the settings, and what it was like when it was read last.
 struct Ledger {
     file: str
+    /// The file of this program, and that of its entry in the menu of the system: see [[menu_setting]].
+    own: str, entry: str
+    /// Whether the settings were open when that was looked up last.
+    open: bool = false
     /// The theme for this time, whatever the file says.
     theme: Option<str> = .None
     was: Option<std.sys.Stat> = .None, looked: u64 = 0u64
 }
 
-/// Takes in what somebody else wrote into the file. It looks once a second at most, or `now`. Answers whether anything changed.
-fn Ledger.follow(mut l: Ledger, mut s: State, at: u64, now: bool) -> bool needs { std.sys.Fs, std.sys.Process, fleam.DiskSys } {
-    if s.still || (!now && at < l.looked + fleam.NS) { return false }
+/// Takes in what somebody else wrote into the file, and into the menu when the settings open. It looks once a second at most, or `now`. Answers whether anything changed.
+fn Ledger.follow(mut l: Ledger, mut s: State, at: u64, now: bool) -> bool needs { std.sys.Fs, std.sys.Process, fleam.DiskSys, Menu } {
+    if s.still { return false }
+    let open = s.dialog is .Some(.Settings)
+    let turned = std.mem.replace(mut l.open, open) != open
+    if turned { s.listed = l.is_listed() }
+    if !now && !turned && at < l.looked + fleam.NS { return false }
     l.looked = at
     let is: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(l.file)?) } catch { std.sys.IoError { .. } => .None }
     let same = match (is, l.was) { (.Some(a), .Some(b)) => a.modified == b.modified && a.len == b.len, (.None, .None) => true, _ => false }
@@ -31,7 +39,7 @@ fn Ledger.follow(mut l: Ledger, mut s: State, at: u64, now: bool) -> bool needs 
     }
     // Elsewhere, asking what the desktop is set to means to start a program.
     if std.os.target() is .Windows && s.settings.theme == "system" { s.colors = colors_for("system") }
-    s.rev != rev || s.colors != colors
+    turned || s.rev != rev || s.colors != colors
 }
 
 /// Does what `to` says from now on.
@@ -47,7 +55,8 @@ priv fn State.adopt(mut s: State, move to: fleam.Settings) needs { std.sys.Proce
 }
 
 /// Changes the setting `name` in the file and here, or goes back to its default without `words`.
-fn Ledger.change(mut l: Ledger, mut s: State, name: str, words: Option<Vec<str>>) needs { std.sys.Fs, std.sys.Process, std.os.Libc, fleam.DiskSys } {
+fn Ledger.change(mut l: Ledger, mut s: State, name: str, words: Option<Vec<str>>) needs { std.sys.Fs, std.sys.Process, std.os.Libc, fleam.DiskSys, Menu } {
+    if name == "menu" { l.list(mut s, words == .Some(["on"])); return }
     if name == "theme" { l.theme = .None }
     try {
         let to = fleam.save_setting(l.file, fleam.Setting.named(name)?, words)?
@@ -93,12 +102,12 @@ fn settings(s: State, c: Look, vp: ui.Size, mut v: ui.View<Msg>) {
         let wrong = if s.unread != "" { "${s.unread}." } else if s.word.bad { s.word.text.clone() } else { "" }
         if wrong != "" { v.text_box("wrong", wrong, px(inner), .Hug, v.style(ink(c.small, c.blood))) }
         v.scroll("all", ui.Box { w: px(inner), h: .Hug, max_h: vp.h - 2.0 * (TRAY + GAP) - 130.0 }) { mut v =>
-            for i in 0..fleam.SETTINGS.len {
+            for i in 0..=fleam.SETTINGS.len {
                 if i > 0u64 { v.rect("line$i", ui.Box { style: v.style(ui.Style { bg: .Some(c.line) }), w: px(inner), h: px(1.0), snap: true }) }
-                one(s, c, fleam.SETTINGS[i], i, inner, mut v)
+                one(s, c, if i < fleam.SETTINGS.len { fleam.SETTINGS[i].clone() } else { menu_setting() }, i, inner, mut v)
             }
         }
-        v.text_box("hint", "Also in the command: fleam settings", px(inner), .Hug, v.style(ink(c.small, c.faint)))
+        v.text_box("hint", "The command sets all but the last: fleam settings", px(inner), .Hug, v.style(ink(c.small, c.faint)))
     }
 }
 
@@ -122,7 +131,7 @@ priv fn says_what(c: Look, what: fleam.Setting, w: f32, mut v: ui.View<Msg>) {
 }
 
 priv fn choices_of(s: State, c: Look, what: fleam.Setting, w: f32, mut v: ui.View<Msg>) {
-    let now = s.settings.words(what.name)
+    let now: Vec<str> = if what.name == "menu" { [if s.listed { "on" } else { "off" }] } else { s.settings.words(what.name) }
     let name = what.name.clone()
     match what.form {
         .Word { of, path } => v.row("words", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>

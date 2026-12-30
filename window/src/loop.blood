@@ -106,7 +106,7 @@ priv fn Guard.stops(mut g: Guard, s: State, msg: Msg, now: u64) -> bool {
 priv const BEATS: u64 = 8u64
 
 /// Shows the window until it is closed. A picture has no one to wait for a later frame, so it waits for the worker.
-fn run(mut s: State, args: Args, mut ledger: Ledger, desk: Desk) needs { std.tasks.Tasks, ui.WindowHost, ui.desktop.Host, std.sys.Clock, std.sys.Fs, std.sys.Process, std.os.Libc, fleam.DiskSys, Typeface } {
+fn run(mut s: State, args: Args, mut ledger: Ledger, desk: Desk) needs { std.tasks.Tasks, ui.WindowHost, ui.desktop.Host, std.sys.Clock, std.sys.Fs, std.sys.Process, std.os.Libc, fleam.DiskSys, Typeface, Menu } {
     let got: Option<fleam.Answer> = .None
     let rough = Rough.new(1u64)
     let (gauge, guard, scene) = (Gauge {}, Guard { open: (.None, .None) }, Scene {})
@@ -162,11 +162,13 @@ fn run(mut s: State, args: Args, mut ledger: Ledger, desk: Desk) needs { std.tas
         gauge.read(mut s, desk, now)
         let ripe = guard.ripe(s, now)
         if std.mem.replace(mut gauge.at.ripe, ripe) != ripe { r.invalidate_all() }
+        // On Wayland the first title stays the name of the program, by which a desktop finds `fleam.desktop`.
+        let title = if r.window_handle(ui.app.MAIN) == 0u64 { "fleam" } else { "${shown(if s.folder == s.path { root_name(s) } else { std.path.file_name(s.folder) ?? s.folder })} - fleam" }
         let more = r.next(
             mut s,
             { s, mut sh =>
                 let theme: ui.tokens.Theme = if s.colors is .Light { .Light } else { .Dark }
-                sh.window_with(ui.app.MAIN, "${shown(if s.folder == s.path { root_name(s) } else { std.path.file_name(s.folder) ?? s.folder })} - fleam", ui.app.WindowSpec { theme, motion: if s.settings.motion == "full" { .Full } else { .Reduced }, ..ui.app.WindowSpec.standard(wide, high) })
+                sh.window_with(ui.app.MAIN, title, ui.app.WindowSpec { theme, motion: if s.settings.motion == "full" { .Full } else { .Reduced }, ..ui.app.WindowSpec.standard(wide, high) })
                 clocks(s, ripe < 1.0, mut sh)
             },
             { _w, s, mut v => draw(s, got, rough.tree, gauge.at, mut scene, mut v) },

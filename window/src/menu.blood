@@ -1,0 +1,97 @@
+/// The entry that starts the window from the Start menu of Windows, or from the app menu of Linux.
+namespace fleamwindow
+
+shareable extern service Menu {
+    @target(os: "windows")
+    fn folder(@ptr mut out: [u8], room: u64) -> u64 = "fleam_menu";
+    @target(os: "windows")
+    fn link(@ptr link: [u8], link_len: u64, @ptr to: [u8], to_len: u64, @ptr mut out: [u8], room: u64) -> u64 = "fleam_link";
+}
+
+/// The bytes that the longest path takes.
+priv const ROOM: u64 = 16_384u64
+
+/// The [[logo]] in one path, because not every desktop knows masks.
+priv const MARK: str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path fill="#CB2A30" d="M12 0H44A20.2 20.2 0 0 0 55.74 18.34A20.2 20.2 0 0 0 81.66 44.26A20.2 20.2 0 0 0 100 56V88A12 12 0 0 1 88 100H12A12 12 0 0 1 0 88V12A12 12 0 0 1 12 0Z"/></svg>
+"##
+
+/// The switch for it in the settings. It is not in their file: the entry is there or not.
+fn menu_setting() -> fleam.Setting {
+    let (title, help) = if std.os.target() is .Windows { ("Start menu", "Show fleam in the Start menu") } else { ("App menu", "Show fleam among the apps of the desktop") }
+    fleam.Setting { name: "menu", title, help, form: .Word { of: "on off", path: false } }
+}
+
+/// The file of the entry, or empty when Windows names no folder for it. On Linux the window has the same name on Wayland: see [[run]].
+fn menu_file(home: str) -> str needs { std.sys.Env, Menu } {
+    if std.os.target() is .Windows {
+        let out: Vec<u8> = Vec.filled(ROOM, 0u8)
+        let n = Menu.folder(mut out[0u64..ROOM], ROOM)
+        return if n == 0u64 { "" } else { "${std.text.from_utf8_lossy(out[..n]).replace("\\", "/")}/fleam.lnk" }
+    }
+    let data = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    std.path.join(if data.starts_with("/") { data } else { std.path.join(home, ".local/share") }, "applications/fleam.desktop")
+}
+
+/// The program that the entry starts, or empty without an entry.
+priv fn Ledger.leads_to(l: Ledger) -> str needs { std.sys.Fs, Menu } {
+    if std.os.target() is .Windows {
+        let out: Vec<u8> = Vec.filled(ROOM, 0u8)
+        let n = Menu.link(l.entry, l.entry.len(), b"", 0u64, mut out[0u64..ROOM], ROOM)
+        return std.text.from_utf8_lossy(out[..n]).replace("\\", "/")
+    }
+    for line in (try { std.sys.Fs.read_text(l.entry)? } catch { _ => "" }).split("\n") {
+        if !line.starts_with("TryExec=") { continue }
+        let parts: Vec<str> = []
+        for part in line[8u64..].clone().split("\\\\") { parts.push(part.replace("\\n", "\n")) }
+        let to = std.text.join(parts, "\\")
+        // A bare name is for a program that others installed.
+        return if to.starts_with("/") { to } else { "" }
+    }
+    ""
+}
+
+/// Whether the entry starts this program.
+fn Ledger.is_listed(l: Ledger) -> bool needs { std.sys.Fs, Menu } {
+    let to = l.leads_to()
+    to != "" && try { std.sys.Fs.stat(to)?.file_id() == std.sys.Fs.stat(l.own)?.file_id() } catch { std.sys.IoError { .. } => false }
+}
+
+/// Looks for the entry, and has it start this program when the one that it leads to is gone.
+fn Ledger.mend(l: Ledger, mut s: State) needs { std.sys.Fs, Menu } {
+    let to = l.leads_to()
+    if to != "" && !(try { std.sys.Fs.exists(to)? } catch { std.sys.IoError { .. } => true }) { l.list(mut s, true) } else { s.listed = l.is_listed() }
+}
+
+/// Adds the entry, or with `on` false takes it out unless it is that of another copy.
+fn Ledger.list(l: Ledger, mut s: State, on: bool) needs { std.sys.Fs, Menu } {
+    if on || l.is_listed() { try { if on { l.enter()? } else { l.leave()? } } catch { fleam.Unfit { why } => s.say("$why.", true) } }
+    s.listed = l.is_listed()
+}
+
+priv fn Ledger.enter(l: Ledger) needs { std.sys.Fs, Menu } fails { fleam.Unfit } {
+    if std.os.target() is .Windows {
+        let none: Vec<u8> = [0u8]
+        if Menu.link(l.entry, l.entry.len(), l.own, l.own.len(), mut none[0u64..1u64], 1u64) == 0u64 { fail fleam.Unfit { why: "couldn't write ${l.entry}" } }
+        return
+    }
+    for (file, text) in [(l.icon(), MARK.clone()), (l.entry.clone(), launcher(l.own))] {
+        try { std.sys.Fs.make_dir_all(std.path.parent(file) ?? "/")?; std.sys.Fs.write_atomic(file, text)? } catch { std.sys.IoError { .. } => fail fleam.Unfit { why: "couldn't write $file" } }
+    }
+}
+
+priv fn Ledger.leave(l: Ledger) needs { std.sys.Fs } fails { fleam.Unfit } {
+    try { std.sys.Fs.remove(l.entry)? } catch { std.sys.IoError { .. } => fail fleam.Unfit { why: "couldn't delete ${l.entry}" } }
+    if !(std.os.target() is .Windows) { let _ = try std.sys.Fs.remove(l.icon()); () }
+}
+
+/// Linux: the file of the icon.
+priv fn Ledger.icon(l: Ledger) -> str { std.path.join(std.path.parent(std.path.parent(l.entry) ?? "") ?? "", "icons/hicolor/scalable/apps/fleam.svg") }
+
+/// Linux: the text of the entry for the program at `own`. A desktop hides it while `TryExec` is gone. On X11 a window is called like its program.
+priv fn launcher(own: str) -> str {
+    let exec = own.replace("\\", "\\\\").replace("\"", "\\\"").replace("`", "\\`").replace("$$", "\\$$").replace("%", "%%")
+    "[Desktop Entry]\nType=Application\nName=fleam\nGenericName=Disk Analyzer\nComment=See what fills your disk, and free it\nExec=${escaped("\"$exec\"")}\nTryExec=${escaped(own)}\nIcon=fleam\nTerminal=false\nCategories=System;Filesystem;\nKeywords=disk;space;storage;clean;\nStartupWMClass=${escaped(std.path.file_name(own) ?? "")}\n"
+}
+
+/// `text` as a value in such a file.
+priv fn escaped(text: str) -> str { text.replace("\\", "\\\\").replace("\n", "\\n") }

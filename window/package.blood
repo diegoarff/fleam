@@ -4,7 +4,7 @@ Package {
     version: "0.3.2"
     src: "src"
     entry: "fleamwindow.main"
-    ffi: Ffi { symbols: ["fleam_font", "fleam_photo", "blood_ui_post_event", "FindResourceW", "LoadResource", "LockResource", "SizeofResource", "RtlMoveMemory"], common: Link { c_sources: ["font/font.c", "photo/photo.c"], c_flags: ["-std=c23"] } }
+    ffi: Ffi { symbols: ["fleam_font", "fleam_photo", "fleam_menu", "fleam_link", "blood_ui_post_event", "FindResourceW", "LoadResource", "LockResource", "SizeofResource", "RtlMoveMemory"], common: Link { c_sources: ["font/font.c", "photo/photo.c", "menu/menu.c"], c_flags: ["-std=c23"] } }
     deps: [
         Dep { name: "fleam", allow_ffi: true }
         Dep { name: "image", source: .Blood }
