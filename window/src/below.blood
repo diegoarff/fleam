@@ -426,7 +426,7 @@ priv fn of_kind_card(s: State, c: Look, t: fleam.Tree, at: u64, w: f32, h: f32, 
     let rows: Vec<Bit> = []
     for j in all {
         let hit = fleam.Hit.Dir { dir: j.dir }
-        let name = if j.idle_days(t.scanned()) is .Some(_) { "${project_of(t, j).0} / ${name_at(s, t, hit)}" } else { full_name(s, t, hit) }
+        let name = if j.project > 0u32 { "${project_of(t, j).0} / ${name_at(s, t, hit)}" } else { full_name(s, t, hit) }
         rows.push(Bit { name, note: "", hue: Paint { color: if s.goes(t, what_of(hit)) { c.red } else if tone is .Good { c.good } else { c.neutral() } }, disk: t.frees(j.dir), on: false, does: .Some(.Pick { hit }), shine: .Only { hit } })
     }
     bits(s, c, "folders", "Largest", rows, w, h - high - 6.0, mut v)

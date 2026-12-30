@@ -768,7 +768,7 @@ priv fn of_hit(s: State, c: Look, t: fleam.Tree, h: fleam.Hit, depth: u32) -> Ro
         },
         .Growth => {
             // Every project has folders of the same names.
-            if h is .Dir { dir } && (if s.junk_of(dir) is .Some(j) { Option<fleam.Junk>.Some(j) } else { s.locked_of(dir) }) is .Some(j) && j.idle_days(t.scanned()) is .Some(_) { r.title = "${project_of(t, j).0} / ${r.title}" }
+            if h is .Dir { dir } && (if s.junk_of(dir) is .Some(j) { Option<fleam.Junk>.Some(j) } else { s.locked_of(dir) }) is .Some(j) && j.project > 0u32 { r.title = "${project_of(t, j).0} / ${r.title}" }
             let more = s.rows.more.get(key_of(h)) ?? 0u64
             let was = t.hit_disk(h).saturating_sub(more)
             let part = s.known.since == 0u64 && bytes(was + more) != bytes(more)
@@ -840,14 +840,13 @@ priv fn of_junk(s: State, t: fleam.Tree, dir: u32, depth: u32, kind: str, else_:
     r.note = if kind == "" { sentence(else_) } else { kind.clone() }
     if j.idle_days(t.scanned()) is .Some(days) {
         let used = if days < s.settings.idle_days { "changed ${ago(days)}" } else { "unchanged for ${ago(days).replace(" ago", "")}" }
-        let (project, inside) = project_of(t, j)
-        r.title = "$project / ${std.path.file_name(inside) ?? inside}"
-        r.tail = false
-        let up = std.path.parent(inside) ?? ""
-        r.note = if up == "" || up == "." {
-            sentence(used)
-        } else {
-            "${sentence(used)}, in ${fit(up, c.small, s.note_room(r, depth) - wide("$used, in ", c.small), true)}"
+        r.note = sentence(used)
+        if j.project > 0u32 {
+            let (project, inside) = project_of(t, j)
+            r.title = "$project / ${std.path.file_name(inside) ?? inside}"
+            r.tail = false
+            let up = std.path.parent(inside) ?? ""
+            if up != "" && up != "." { r.note = "${sentence(used)}, in ${fit(up, c.small, s.note_room(r, depth) - wide("$used, in ", c.small), true)}" }
         }
     }
     if s.load.holds.contains(dir) { r.note = "Skipped: ${s.load.holds.get(dir) ?? ""}"; r.tone = .Care }

@@ -14,9 +14,9 @@ pub enum Where {
     Anywhere
     /// Any directory whose name ends with this.
     Ending
-    /// Any directory its tool marked with `CACHEDIR.TAG`, except a Python environment: uv marks
-    /// those too, and they hold installed programs.
-    Tagged
+    /// Any directory its tool marked with `CACHEDIR.TAG` that holds the evidence, if that is not empty. A Python environment is
+    /// none: uv marks those too, and they hold installed programs.
+    Tagged { file: str }
     /// The trash of this user at the top of a disk that the home directory is not on.
     Top
     /// Each directory in a path below the home directory, unless another rule names it or something in it.
@@ -47,7 +47,7 @@ const RERUN: str = "next tool run"
 const PLAYWRIGHT: str = "`npx playwright install`"
 const PAGES: str = "next use of the browser or app"
 
-pub const RULES: [Rule; 140] = [
+pub const RULES: [Rule; 141] = [
     Rule { kind: "node_modules", name: "node_modules", place: .Beside { file: "package.json" }, safe: true, back: INSTALL },
     Rule { kind: "rust-build", name: "target", place: .Beside { file: "Cargo.toml" }, safe: true, back: "`cargo build`" },
     Rule { kind: "web-build", name: ".next", place: .Beside { file: "package.json" }, safe: true, back: WEB },
@@ -225,6 +225,8 @@ pub const RULES: [Rule; 140] = [
     Rule { kind: "trash", name: "$$Recycle.Bin", place: .Anywhere, safe: false, back: "nothing (deleted files)" },
 
     Rule { kind: "leftover", name: DOOMED, place: .Ending, safe: true, back: "nothing (leftover from interrupted delete)" },
-    Rule { kind: "tagged-cache", name: "", place: .Tagged, safe: false, back: "the app that created it (unless marked manually)" },
+    // Cargo builds wherever `CARGO_TARGET_DIR` or `build.target-dir` says, for one project or for all.
+    Rule { kind: "rust-build", name: "", place: .Tagged { file: CARGO }, safe: true, back: "the next `cargo build` that uses it" },
+    Rule { kind: "tagged-cache", name: "", place: .Tagged { file: "" }, safe: false, back: "the app that created it (unless marked manually)" },
     Rule { kind: "app-cache", name: ".cache", place: .Each, safe: false, back: "next app run (unless it stores app data here)" },
 ]
