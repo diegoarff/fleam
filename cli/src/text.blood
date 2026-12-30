@@ -309,7 +309,7 @@ pub fn Page.junk(mut p: Page, l: JunkList) {
         p.put("  ")
         p.left(r.kind, 18u64)
         p.put(p.path(r.path))
-        if r.idle_days is .Some(d) { p.ink(DIM, "  project idle ${d}d") }
+        if r.idle_days is .Some(d) { p.ink(DIM, "  idle ${d}d") }
         if !r.safe { p.ink(YELLOW, "  requires --kind ${r.kind}") }
         if !r.safe { p.ink(DIM, ", restored by ${r.back}") }
         p.put("\n")

@@ -42,7 +42,7 @@ pub struct CleanRow {
     safe: bool
     back: str
     frees: u64
-    /// Since when nobody worked in its project; nothing for what is in no project.
+    /// Since when nobody worked in its project, or built in it; nothing for a cache.
     idle_days: Option<u64>
     state: Outcome
     /// Nothing for what is ready, deleted or moved.

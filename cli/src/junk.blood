@@ -1,12 +1,12 @@
 /// Finds the directories that can be deleted because something rebuilds them.
 namespace fleam
 
-/// One rebuildable directory. `rule` indexes [[RULES]]; `active` is when its project last changed,
-/// or 0 for a cache, which belongs to no project. `project` is how much of its path names the project.
+/// One rebuildable directory. `rule` indexes [[RULES]]; `active` is when its project last changed, or when Cargo last built in one that is for
+/// projects elsewhere, or 0 for a cache. `project` is how much of its path names the project, or 0 when it is in none.
 @derive(Copy, std.Json)
 pub struct Junk { dir: u32, rule: u32, active: u32, project: u32 }
 
-/// Days since anything else in the project changed; `None` for a cache, which belongs to no project.
+/// Days since anybody worked in the project, or built in it; `None` for a cache.
 pub fn Junk.idle_days(j: Junk, now: u64) -> Option<u64> {
     if j.active == 0u32 { return .None }
     .Some((now / NS).saturating_sub(j.active.to_u64()) / DAY)
@@ -89,6 +89,14 @@ priv const LOCKS: [str; 17] = [
 /// Whether `path` is where installed programs live: in a folder whose name starts with a dot, or in the `AppData` of Windows.
 priv fn is_away(path: [u8]) -> bool {
     std.bytes.find(path, 0u64, path.len, b"/.") < path.len || std.bytes.find(path, 0u64, path.len, b"/AppData/") < path.len
+}
+
+/// Whether the folder at `path` is for what users build themselves: in the home directory, but not where programs are installed or where container
+/// images are, which both hold what was built and cannot build it again.
+priv fn is_own(path: [u8], home: [u8]) -> bool {
+    if !path.starts_with(home) { return false }
+    let rest = path[home.len..]
+    rest.len == 0u64 || rest.eq(b"/.cache") || rest.starts_with(b"/.cache/") || (rest[0u64] == '/' && !is_away(rest))
 }
 
 /// The length of the path prefix of `dir` that is its project: the git checkout around it, or `dir` itself when it has a lockfile and
@@ -237,6 +245,7 @@ pub fn junk(t: Tree, top: u32, home: [u8], keep: Vec<str>, min: u64) -> Vec<Junk
             // Rules name only parts of it, so the rest is worth keeping, also while those parts are not there.
             let own = "${std.text.from_utf8_lossy(at_home_of(t.path(c).view_of(), home))}/"
             for r in RULES { if r.place is .Home && r.name.starts_with(own) { named = true } }
+            named = named || ((t.flags(c) & TAGGED) != 0u16 && is_cargo(slash, mut buf, t.path(c).view_of()))
             let name = std.text.from_utf8_lossy(t.name(c))
             // The profile of a browser that an agent drives has logins in it. The command line of Playwright keeps its profiles in `daemon`, and
             // many people let their shell keep its history here.
@@ -313,13 +322,17 @@ priv fn match_rule(t: Tree, d: u32, slash: std.os.DirFd, mut buf: std.bytes.Byte
         }
         if at is .Some(len) { return .Some(junk_of(t, d, i.to_u32(), up.view_range(0u64, len), mut last)) }
     }
-    if (t.flags(d) & TAGGED) != 0u16 {
-        let (own, up) = (t.path(d), t.path(t.parent(d)))
-        if is_cache(path_text(t, d)) && !exists(slash, mut buf, own.view_of(), b"pyvenv.cfg") {
-            return .Some(junk_of(t, d, rule_at(.Tagged), up.view_range(0u64, project(slash, mut buf, up.view_of(), home) ?? 0u64), mut last))
-        }
+    if (t.flags(d) & TAGGED) == 0u16 { return .None }
+    let (own, up) = (t.path(d), t.path(t.parent(d)))
+    if !is_cache(path_text(t, d)) || exists(slash, mut buf, own.view_of(), b"pyvenv.cfg") { return .None }
+    let around = project(slash, mut buf, up.view_of(), home)
+    if is_cargo(slash, mut buf, own.view_of()) {
+        let rule = rule_at(.Tagged { file: CARGO })
+        if workplace(slash, mut buf, up.view_of(), home) is .Some(len) { return .Some(junk_of(t, d, rule, up.view_range(0u64, len), mut last)) }
+        // Beside its source or in a clone, it belongs to an installed program. Elsewhere it is for projects that it does not name.
+        if around is .None && !exists(slash, mut buf, up.view_of(), b"Cargo.toml") && is_own(up.view_of(), home) { return .Some(Junk { active: std.num.max(t.newest(d), 1u32), ..alone(d, rule) }) }
     }
-    .None
+    .Some(junk_of(t, d, rule_at(.Tagged { file: "" }), up.view_range(0u64, around ?? 0u64), mut last))
 }
 
 /// What the tool of `r` leaves in its folder, or nothing when the name of the folder is enough. People give the names `build` and `target` to
@@ -340,6 +353,12 @@ priv fn is_made(slash: std.os.DirFd, mut buf: std.bytes.Bytes, path: [u8], r: Ru
     }
     all.len() == 0u64
 }
+
+/// What Cargo keeps at the top of a folder that it builds in.
+const CARGO: str = ".rustc_info.json"
+
+/// Whether Cargo builds in the folder at `path`.
+priv fn is_cargo(slash: std.os.DirFd, mut buf: std.bytes.Bytes, path: [u8]) -> bool needs { std.os.Libc, DiskSys } { exists(slash, mut buf, path, CARGO) }
 
 /// Whether the tag in the folder at `path` says what a tag has to, and is no link: https://bford.info/cachedir/
 priv fn is_cache(path: str) -> bool needs { std.sys.Fs } {
