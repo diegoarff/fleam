@@ -325,7 +325,7 @@ priv fn header(s: State, c: Look, t: fleam.Tree, now: u64, w: f32, narrow: bool,
             // Alone, the name matters more.
             if narrow && wide(size, c.small) + wide(name_of(s, t, s.dir), c.title) + if alone { 52.0 } else { 70.0 } > room { size = "" }
             if size != "" { room -= wide(size, c.small) + 12.0 }
-            let root = fit(root_name(s), c.title, std.num.max(room - 40.0, 60.0), true)
+            let root = fit(root_name(s), c.title, std.num.max(room - if narrow { 70.0 } else { 40.0 }, 60.0), true)
             // The folder shown always has its name; the root gives way to it.
             if tight || (s.dir != 0u32 && wide(root, c.title) + std.num.min(wide(name_of(s, t, s.dir), c.title), 200.0) + 88.0 > room) { root = "" }
             let left = room - wide(root, c.title) - if alone { 12.0 } else if tight { 52.0 } else { 60.0 }

@@ -110,6 +110,8 @@ struct State {
     /// The place shown: the folder that was read, on this computer or in `far`, a distribution of WSL or a server. Every other path here is one there.
     path: str
     far: str = ""
+    /// See [[Site.ahead]].
+    ahead: i64 = 0i64
     /// How large the window is, in points of text at 100 %.
     size: (u64, u64)
     /// Counts the places the user went to. What the workers find about an earlier one is dropped.
@@ -817,6 +819,7 @@ fn State.move_to(mut s: State, place: str) {
     let (far, path) = fleam.parted(place)
     s.home = if far == "" { s.own_home.clone() } else if far == s.far { s.home.clone() } else { "~" }
     s.far = far
+    s.ahead = 0i64
     if s.tab is .Apps && s.apps_name() == "" { s.tab = .Clean }
     s.path = path.clone()
     s.folder = path

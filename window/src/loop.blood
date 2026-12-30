@@ -55,7 +55,7 @@ priv struct Gauge {
 
 /// Brings the numbers up to `now`. What is free is measured every ten seconds, every second while the disks are in sight, and five times a second during a deletion.
 priv fn Gauge.read(mut g: Gauge, mut s: State, desk: Desk, now: u64) {
-    g.at.now = now
+    g.at.now = (now.to_i64() + s.ahead).to_u64()
     if g.visit != s.visit { g.visit = s.visit; g.since = now }
     g.at.waited = now - g.since
     g.at.seen = desk.meter.entries.load(.Relaxed)
@@ -139,7 +139,7 @@ fn run(mut s: State, args: Args, mut ledger: Ledger, desk: Desk) needs { std.tas
                 if known == 0u64 { begin(mut s, args, a.tree()) }
                 known = s.visit
                 // A saved tree is shown at once, and then brought up to date.
-                if !s.still && std.sys.Clock.wall().ns.to_u64() > a.tree().scanned() + 60u64 * fleam.NS { s.want.push(.Look { max_age: 0u64 }) }
+                if !s.still && std.sys.Clock.wall().ns + s.ahead > (a.tree().scanned() + 60u64 * fleam.NS).to_i64() { s.want.push(.Look { max_age: 0u64 }) }
             }
             // Mostly the disk is as full as before.
             if !gauged || was != (s.free, s.away, s.ntfs) { r.invalidate_all() }

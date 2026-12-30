@@ -16,8 +16,9 @@ struct Found {
     large: Vec<u64>, disks: Vec<u64>
 }
 
-/// A place to look at, on this computer or in `far`, a distribution of WSL or a server; how old what is known about it may be; and the number of the question.
-struct Site { far: str, path: str, home: str, keep: Vec<str>, how: fleam.Ask, visit: u64, look: u64 }
+/// A place to look at, on this computer or in `far`, a distribution of WSL or a server; how old what is known about it may be; and the number of the question. The clock there is
+/// `ahead` of the one here by so many nanoseconds.
+struct Site { far: str, path: str, home: str, keep: Vec<str>, how: fleam.Ask, visit: u64, look: u64, ahead: i64 = 0i64 }
 
 /// Something to change on the disk. The rows are of `got`, the tree that the user saw, with its number `no`.
 linear struct Change { got: fleam.Answer, no: u64, far: str, home: str, settings: fleam.Settings, what: Act }
@@ -58,8 +59,8 @@ enum Errand {
 }
 
 linear enum News {
-    /// Each tree has its own number, and the home folder where it is. For the first one of a place, `found` follows by itself.
-    Tree { got: fleam.Answer, no: u64, home: str, found: Option<Found>, visit: u64, look: u64 }
+    /// Each tree has its own number, and the home folder where it is and how far the clock is `ahead` there. For the first one of a place, `found` follows by itself.
+    Tree { got: fleam.Answer, no: u64, home: str, found: Option<Found>, visit: u64, look: u64, ahead: i64 }
     Found { found: Found, no: u64 }
     Copies { groups: Vec<Vec<u64>>, no: u64 }
     /// Which files of one of the [[Twins]] have the same bytes, by their names.
@@ -226,13 +227,14 @@ priv fn Desk.visit(d: Desk, site: Site, mut last: Last)
     let l = Link.open(d.gate, site.far, d.store, d.meter.stop)?
     errdefer l.close()
     l.ask(.Look { path: site.path.clone(), keep: site.keep.clone(), max_age: site.how.max_age }, b"")?
-    let (len, dir, source, volume) = match l.hear(d, d.meter.stop, b"")? {
-        .Tree { len, dir, source, volume } => (len, dir, source, volume),
+    let (len, dir, source, volume, now) = match l.hear(d, d.meter.stop, b"")? {
+        .Tree { len, dir, source, volume, now } => (len, dir, source, volume, now),
         .Failed { code } => fail std.os.Errno { code },
         _ => fail Unlinked { why: "" },
     }
+    let ahead = now.to_i64() - std.sys.Clock.wall().ns
     let got = fleam.Answer.of(l.tree(len)?, dir, source, volume)
-    let there = Site { home: l.home.clone(), ..site.clone() }
+    let there = Site { home: l.home.clone(), ahead, ..site.clone() }
     d.show(there, move got, .Some(move l), mut last)
 }
 
@@ -247,11 +249,11 @@ priv fn Desk.show(d: Desk, site: Site, move got: fleam.Answer, move link: Option
     let no = last.no
     // A saved tree is worth showing before everything about it is known; a live scan already shows its sketch.
     let quick = first && !(got.source is .Measured)
-    if quick { d.tell(News.Tree { got: got.twin(d.store), no, home: site.home.clone(), found: .None, visit, look: site.look }) }
+    if quick { d.tell(News.Tree { got: got.twin(d.store), no, home: site.home.clone(), found: .None, visit, look: site.look, ahead: site.ahead }) }
     let found = d.find(got, site, move link)
     let (taken, sorted) = (dirs_of(found.junk), found.sorted.clone())
     for j in found.locked { taken.push(j.dir) }
-    d.tell(if quick { News.Found { found, no } } else { News.Tree { got: got.twin(d.store), no, home: site.home.clone(), found: .Some(found), visit, look: site.look } })
+    d.tell(if quick { News.Found { found, no } } else { News.Tree { got: got.twin(d.store), no, home: site.home.clone(), found: .Some(found), visit, look: site.look, ahead: site.ahead } })
     if d.alikes.send(Alike { got: move got, no, far: site.far.clone(), sorted, taken }) is .Err(.Closed { item } | .Full { item }) { Alike.release(move item) }
 }
 
@@ -277,7 +279,7 @@ fn check(d: Desk) needs { Waker, Kit, std.sys.Fs, std.sys.Clock, std.sys.Process
         let c = try { d.checks.recv()? } catch { std.sync.ChannelClosed { .. } => break }
         if d.checks.len() == 0u64 {
             let at = std.sys.Clock.wall().ns.to_u64()
-            let rows = if c.far == "" { fleam.reclaim(c.got, c.home, c.picks, c.settings.idle_days, c.settings.keep, [], .None, fleam.WORKERS, fleam.Sweep.new()).rows } else { d.check_far(c) }
+            let (rows, at) = if c.far == "" { (fleam.reclaim(c.got, c.home, c.picks, c.settings.idle_days, c.settings.keep, [], .None, fleam.WORKERS, fleam.Sweep.new()).rows, at) } else { d.check_far(c) }
             let holds: Vec<(u32, fleam.CleanRow)> = []
             for i in 0..c.picks.len() { if rows[i].state != .Ready { holds.push((c.picks[i].dir, rows[i].clone())) } }
             d.tell(News.Checked { holds, at, no: c.no })
@@ -286,11 +288,11 @@ fn check(d: Desk) needs { Waker, Kit, std.sys.Fs, std.sys.Clock, std.sys.Process
     }
 }
 
-/// The rows for `c` from the system that it is about.
-priv fn Desk.check_far(d: Desk, c: Check) -> Vec<fleam.CleanRow> needs { Kit, std.sys.Fs, std.sys.Process, std.os.Libc, fleam.DiskSys } {
+/// The rows for `c` from the system that it is about, and when that was by its clock, which the files there have their times from.
+priv fn Desk.check_far(d: Desk, c: Check) -> (Vec<fleam.CleanRow>, u64) needs { Kit, std.sys.Fs, std.sys.Process, std.os.Libc, fleam.DiskSys } {
     let r = fleam.Request.Check { of: c.got.key(), picks: c.picks.clone(), idle_days: c.settings.idle_days, keep: c.settings.keep.clone() }
-    let why = try { if d.ask_far(c.far, r, c.got.image.view_of(), d.stop)? is .Checked { rows } && rows.len() == c.picks.len() { return rows }; "" } catch { Unlinked { why } => why }
-    refused(c.got.tree(), c.picks, [], false, why)
+    let why = try { if d.ask_far(c.far, r, c.got.image.view_of(), d.stop)? is .Checked { rows, at } && rows.len() == c.picks.len() { return (rows, at) }; "" } catch { Unlinked { why } => why }
+    (refused(c.got.tree(), c.picks, [], false, why), 0u64)
 }
 
 /// Rows about `picks` and `marks` when the system that they are in does not answer. When it had `begun`, they can be gone.

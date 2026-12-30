@@ -89,7 +89,7 @@ pub fn known_release(store: str) -> Option<(Release, u64)> needs { std.sys.Fs } 
 
 /// Asks GitHub about the newest version, and saves the answer in `store`.
 pub fn newest_release(store: str) -> Release needs { std.sys.Fs, std.sys.Process, DiskSys } fails { Unfit } {
-    let text = fetch("$RELEASES/latest/download/release.signed", "", 1_048_576u64)?
+    let text = fetch("$RELEASES/latest/download/release.signed", "", 1_048_576u64, std.sync.Atomic.new<bool>(false))?
     let .Some(r) = proven(text) else { fail Unfit { why: UNSIGNED.clone() } }
     // Without it, the next one asks again.
     let _ = try { std.sys.Fs.make_dir_all(store)?; std.sys.Fs.write_atomic(release_file(store), text)? } catch { std.sys.IoError { .. } => {} }
@@ -98,23 +98,31 @@ pub fn newest_release(store: str) -> Release needs { std.sys.Fs, std.sys.Process
 
 /// Gets what is at `url`, of at most `most` bytes, by the curl of the system, which knows its proxies and certificates. Answers it, or writes it to the
 /// file `to`.
-priv fn fetch(url: str, to: str, most: u64) -> str needs { std.sys.Process, DiskSys } fails { Unfit } {
+priv fn fetch(url: str, to: str, most: u64, stop: std.sync.Atomic<bool>) -> str needs { std.sys.Process, DiskSys } fails { Unfit } {
     let cmd = std.sys.command(if std.os.target() is .Windows { "${system_root()}\\System32\\curl.exe" } else { "curl" })
-    std.sys.timeout(mut cmd, 1800u64 * NS)
     for a in [
         "--silent", "--show-error", "--fail", "--location", "--proto", "=https", "--proto-redir", "=https", "--user-agent", "fleam", "--connect-timeout", "10",
         // A connection that all but stands still ends.
-        "--speed-limit", "1000", "--speed-time", "30", "--max-filesize", "$most", "--output", if to == "" { "-" } else { to.clone() }, url.clone(),
+        "--speed-limit", "1000", "--speed-time", "30", "--max-time", "1800", "--max-filesize", "$most", "--output", if to == "" { "-" } else { to.clone() }, url.clone(),
     ] { std.sys.arg(mut cmd, a) }
-    let out = try { std.sys.Process.run_status(cmd)? } catch {
+    let said = std.bytes.Bytes.new()
+    let out = try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: false })?
+        loop {
+            if stop.load(.Relaxed) { std.sys.IoChild.abort(move child); fail Unfit { why: "stopped" } }
+            if try { child.read_stdout_within(mut said, NS / 20u64)? } catch { std.sys.IoError { kind, .. } => if kind is .TimedOut { 1u64 } else { 0u64 } } == 0u64 { break }
+        }
+        std.sys.IoChild.close(move child)?
+    } catch {
         std.sys.IoError { kind: .NotFound, .. } => fail Unfit { why: "curl is not installed" },
         std.sys.IoError { .. } => fail Unfit { why: "couldn't reach GitHub" },
+        Unfit { why } => fail Unfit { why },
     }
-    if out.status is std.sys.Exit.Code { code: 0u8 } { return out.stdout }
+    if out.status is std.sys.Exit.Code { code: 0u8 } { return std.text.from_utf8_lossy(said.view_of()) }
     if out.status is std.sys.Exit.Code { code: 127u8 } { fail Unfit { why: "curl is not installed" } }
     // `curl: (6) Could not resolve host: github.com`
-    let said = std.text.trim(out.stderr).split("\n")[0].split(") ")
-    fail Unfit { why: "couldn't reach GitHub${if said.len() > 1u64 { ": ${said[1]}" } else { "" }}" }
+    let why = std.text.trim(out.stderr).split("\n")[0].split(") ")
+    fail Unfit { why: "couldn't reach GitHub${if why.len() > 1u64 { ": ${why[1]}" } else { "" }}" }
 }
 
 /// The file of the program that runs.
@@ -136,7 +144,7 @@ pub fn install(version: str, p: Program, own: str, store: str) needs { std.sys.F
             let _ = try std.sys.Fs.remove(new)
             defer { let _ = try std.sys.Fs.remove(new); () }
             std.sys.Fs.close_quiet(move std.sys.Fs.open_mode_os(std.path.OsPath.from_str(new), .CreateNew, 0o755u32)?)
-            let _ = fetch("$RELEASES/download/v$version/${p.name}", new, p.size)?
+            let _ = fetch("$RELEASES/download/v$version/${p.name}", new, p.size, std.sync.Atomic.new<bool>(false))?
             inspect(new, p)?
             try_out(new, version)?
             swap(new, own)?
@@ -148,12 +156,12 @@ pub fn install(version: str, p: Program, own: str, store: str) needs { std.sys.F
     }
 }
 
-/// The program `name` of this version, for the Linux of another computer. The first time it comes from GitHub, and it stays in `store`.
-pub fn released(name: str, store: str) -> std.bytes.Bytes needs { std.sys.Fs, std.sys.Process, DiskSys } fails { Unfit } {
+/// The program `name` of this version, for the Linux of another computer. The first time it comes from GitHub, and it stays in `store`. `stop` ends that.
+pub fn released(name: str, store: str, stop: std.sync.Atomic<bool>) -> std.bytes.Bytes needs { std.sys.Fs, std.sys.Process, DiskSys } fails { Unfit } {
     let file = std.path.join(store, "$name-$VERSION")
     try {
         std.sys.Fs.make_dir_all(store)?
-        std.sys.Fs.with_lock(std.path.join(store, "update.lock"), .Exclusive) { if !std.sys.Fs.exists(file)? { bring(name, file, store)? } }?
+        std.sys.Fs.with_lock(std.path.join(store, "$name.lock"), .Exclusive) { if !std.sys.Fs.exists(file)? { bring(name, file, store, stop)? } }?
         std.sys.Fs.read_regular_bounded(file, 268_435_456u64)?
     } catch {
         std.sys.IoError { .. } => fail Unfit { why: "couldn't save $file" },
@@ -162,15 +170,15 @@ pub fn released(name: str, store: str) -> std.bytes.Bytes needs { std.sys.Fs, st
 }
 
 /// Gets the program `name` of this version into `file`, and drops those of other versions from `store`.
-priv fn bring(name: str, file: str, store: str) needs { std.sys.Fs, std.sys.Process, DiskSys } fails { Unfit, std.sys.IoError } {
+priv fn bring(name: str, file: str, store: str, stop: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Process, DiskSys } fails { Unfit, std.sys.IoError } {
     let from = "$RELEASES/download/v$VERSION"
-    let .Some(r) = proven(fetch("$from/release.signed", "", 1_048_576u64)?) else { fail Unfit { why: UNSIGNED.clone() } }
+    let .Some(r) = proven(fetch("$from/release.signed", "", 1_048_576u64, stop)?) else { fail Unfit { why: UNSIGNED.clone() } }
     for p in r.files {
         if p.name != name || r.version != VERSION { continue }
         for e in std.sys.Fs.list(store)? { if e.name.starts_with("$name-") { let _ = try std.sys.Fs.remove(std.path.join(store, e.name)) } }
         let new = "$file.new"
         defer { let _ = try std.sys.Fs.remove(new); () }
-        let _ = fetch("$from/$name", new, p.size)?
+        let _ = fetch("$from/$name", new, p.size, stop)?
         inspect(new, p)?
         std.sys.Fs.rename(new, file)?
         return

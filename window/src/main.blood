@@ -62,7 +62,7 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
     // What is free is not on the map.
     if !(item is .Measured { .. }) { s.rev += 1u64 }
     match move item {
-        .Tree { got: next, no, home, found, .. } => {
+        .Tree { got: next, no, home, found, ahead, .. } => {
             // A scan from while the disk changed may show what is gone. There is another one once that is over.
             if s.work.crossed && got is .Some(_) { s.busy = .No; fleam.Answer.release(move next); return move got }
             if s.work.crossed && !s.work.open { s.want.push(.Look { max_age: 0u64 }) }
@@ -71,6 +71,7 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
             s.lost = ""
             s.path = std.text.from_utf8_lossy(next.tree().root())
             s.home = home
+            s.ahead = ahead
             if fleam.is_server(s.far) {
                 let all: Vec<str> = [s.far.clone()]
                 for far in s.servers { if far != s.far && all.len() < 5u64 { all.push(far.clone()) } }

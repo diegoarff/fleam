@@ -44,13 +44,13 @@ pub enum Word {
     /// How far the scan is, and what it found in which folders.
     Seen { entries: u64, bytes: u64 }
     Heard { root: str, volume: Volume, near: Vec<Near> }
-    /// The bytes of the tree follow the line.
-    Tree { len: u64, dir: u32, source: Source, volume: Volume }
+    /// The bytes of the tree follow the line. `now` is what the clock says here, which the times in the tree are from.
+    Tree { len: u64, dir: u32, source: Source, volume: Volume, now: u64 }
     Facts { facts: Facts }
     Failed { code: i32 }
     Copies { groups: Vec<Vec<u64>> }
-    /// A row for each of the picks.
-    Checked { rows: Vec<CleanRow> }
+    /// A row for each of the picks, and when the check began by the clock here.
+    Checked { rows: Vec<CleanRow>, at: u64 }
     /// How far the deletion is.
     Swept { items: u64, freed: u64 }
     /// What became of a deletion, and what is free after it.
@@ -214,7 +214,7 @@ priv fn Talk.follow(k: Talk, r: Request, home: str, store: str, mut h: Held)
             let got = answer(store, at, home, Ask { max_age, full: false, workers: WORKERS }, k.meter)?
             defer Answer.release(move got)
             let t = got.tree()
-            k.say(.Tree { len: got.image.view_of().len, dir: got.dir, source: got.source, volume: got.volume }, got.image.view_of())
+            k.say(.Tree { len: got.image.view_of().len, dir: got.dir, source: got.source, volume: got.volume, now: std.sys.Clock.wall().ns.to_u64() }, got.image.view_of())
             // The store of Linux that sells games cannot be opened from Windows, so there is nothing to offer about them.
             k.say(.Facts { facts: Facts { apps: [], ..facts(store, t, home, keep, sorted(t, home)) } }, b"")
         } catch { std.os.Errno { code } => k.say(.Failed { code }, b"") },
@@ -223,7 +223,8 @@ priv fn Talk.follow(k: Talk, r: Request, home: str, store: str, mut h: Held)
             k.say(.Copies { groups: copies(t, sorted(t, home), 0u32, taken, false, mut prints) }, b"")
         },
         .Check { of, picks, idle_days, keep } => if k.hold(of, store, mut h) && h.got is .Some(a) {
-            k.say(.Checked { rows: reclaim(a, home, picks, idle_days, keep, [], .None, WORKERS, k.sweep).rows }, b"")
+            let at = std.sys.Clock.wall().ns.to_u64()
+            k.say(.Checked { rows: reclaim(a, home, picks, idle_days, keep, [], .None, WORKERS, k.sweep).rows, at }, b"")
         },
         .Go { of, picks, marks, seen, idle_days, keep } => if k.hold(of, store, mut h) && h.got is .Some(a) {
             let gone = reclaim(a, home, picks, idle_days, keep, marks, .Some(seen), WORKERS, k.sweep)
