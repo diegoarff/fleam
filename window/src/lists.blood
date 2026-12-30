@@ -682,7 +682,8 @@ fn State.press(mut s: State, t: fleam.Tree, i: u64) {
             if s.ring == s.list { s.on_list(t, .Move { by: 0i64, mark: false }) }
         },
         .Deed { at } => s.perform(t, at),
-        .Disk { at } => s.on(.Some(t), .Place { path: s.disks[at].at.clone() }),
+        // The tree can still have the folder that the disk is mounted on.
+        .Disk { at } => { s.before.push(s.address(s.folder)); s.after = []; s.move_to(s.disks[at].at.clone()) },
         .Stale { at } => if s.trees.stale[at].prune is .Some(does) { s.on_tree(t, .Text { text: does.clone() }) },
         .At { .. } | .Left { .. } | .Head { .. } | .Note { .. } | .Why { .. } => {},
     }

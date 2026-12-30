@@ -653,6 +653,7 @@ fn row_for(s: State, c: Look, t: fleam.Tree, l: Line) -> Row {
         .Disk { at } => {
             let d = s.disks[at]
             let r = Row.new(short(s, d.at), "${bytes(d.volume.avail)} free of ${bytes(d.volume.total)}", bytes(d.volume.used))
+            r.tail = true
             r.sign = .Some((.Disk, c.dim))
             r.way = .Some(.Right)
             r.strong = true
