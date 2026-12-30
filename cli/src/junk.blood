@@ -121,7 +121,7 @@ priv fn workplace(root: std.os.DirFd, mut buf: std.bytes.Bytes, dir: [u8], home:
 
 /// The length of the path prefix of `path` that has to be measured to answer for `path`: the git checkout around it, for all of that says
 /// whether the project is in use, or the folder that a rule looks into when it names `path` itself.
-pub fn reach(path: [u8], home: [u8]) -> u64 needs { std.os.Libc, DiskSys } {
+pub fn reach(path: [u8], home: [u8]) -> u64 needs { std.sys.Fs, std.os.Libc, DiskSys } {
     let slash = if std.os.target() is .Windows {
         std.os.DirFd.from_raw(-1i32)
     } else {
@@ -133,14 +133,14 @@ pub fn reach(path: [u8], home: [u8]) -> u64 needs { std.os.Libc, DiskSys } {
     if path.len == 1u64 { return 1u64 }
     let up = above_of(path, path.len)
     let from = up
-    let below = at_home_of(path, home)
     let named = exists(slash, mut buf, path, b"CACHEDIR.TAG")
+    let (own, around) = (std.text.from_utf8_lossy(path), std.text.from_utf8_lossy(path[..up]))
+    for (at, i) in shelves(std.text.from_utf8_lossy(home)) { named = named || at == (if RULES[i.to_u64()].place is .Each { around } else { own }) }
     let trash: [u8] = own_trash()
     for r in RULES {
         let name: [u8] = r.name
         let is = match r.place {
-            .Home => below.eq(name),
-            .Each => at_home_of(path[..up], home).eq(name),
+            .Home | .Each => false,
             .Ending => path.ends_with(name),
             .Top => leaf_of(path).eq(trash),
             _ => path.ends_with(name) && path[path.len - name.len - 1u64] == '/',
@@ -213,10 +213,11 @@ pub fn junk(t: Tree, top: u32, home: [u8], keep: Vec<str>, min: u64) -> Vec<Junk
     defer std.os.DirFd.close_quiet(move slash)
     let buf = std.bytes.Bytes.new()
 
-    // Directories known by their place in the home directory.
-    let homes: Vec<Junk> = []
-    for i in 0..RULES.len {
-        if RULES[i].place is .Home && at_home(t, home, RULES[i].name) is .Some(d) && d != 0u32 { homes.push(alone(d, i.to_u32())) }
+    // Directories known by their place.
+    let (homes, shared): (Vec<Junk>, Vec<(u32, u32)>) = ([], [])
+    for (at, i) in shelves(std.text.from_utf8_lossy(home)) {
+        let .Some(d) = at_path(t, at) else { continue }
+        if RULES[i.to_u64()].place is .Each { shared.push((d, i)) } else if d != 0u32 { homes.push(alone(d, i)) }
     }
     let known: Vec<Junk> = []
     for j in homes {
@@ -224,7 +225,7 @@ pub fn junk(t: Tree, top: u32, home: [u8], keep: Vec<str>, min: u64) -> Vec<Junk
         let (row, inside) = (j, false)
         for k in homes {
             if k.dir == j.dir { continue }
-            if t.within(k.dir, j.dir) { row.rule = k.rule }
+            if t.within(k.dir, j.dir) && !RULES[k.rule.to_u64()].safe { row.rule = k.rule }
             inside = inside || t.within(j.dir, k.dir)
         }
         if !inside { known.push(row) }
@@ -234,16 +235,14 @@ pub fn junk(t: Tree, top: u32, home: [u8], keep: Vec<str>, min: u64) -> Vec<Junk
     if t.has_name(DOOMED) {
         for d in std.num.max(top, 1u32)..t.end(top) { if t.name(d).ends_with(DOOMED) { known.push(alone(d, rule_at(.Ending))) } }
     }
-    let shelves: Vec<(u32, u32)> = []
-    for i in 0..RULES.len { if RULES[i].place is .Each && at_home(t, home, RULES[i].name) is .Some(d) { shelves.push((d, i.to_u32())) } }
-    for (all, i) in shelves {
+    for (all, i) in shared {
         let c = all + 1u32
         while c < t.end(all) {
             let named = false
             for k in known { if t.within(k.dir, c) { named = true } }
-            for s in shelves { if s.0 == c { named = true } }
+            for s in shared { if s.0 == c { named = true } }
             // Rules name only parts of it, so the rest is worth keeping, also while those parts are not there.
-            let own = "${std.text.from_utf8_lossy(at_home_of(t.path(c).view_of(), home))}/"
+            let own = "${RULES[i.to_u64()].name}/${std.text.from_utf8_lossy(t.name(c))}/"
             for r in RULES { if r.place is .Home && r.name.starts_with(own) { named = true } }
             named = named || ((t.flags(c) & TAGGED) != 0u16 && is_cargo(slash, mut buf, t.path(c).view_of()))
             let name = std.text.from_utf8_lossy(t.name(c))

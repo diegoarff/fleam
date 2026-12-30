@@ -1,0 +1,101 @@
+/// Where the caches of [[RULES]] are for this user: below the home directory, and wherever a variable of the environment put them.
+namespace fleam
+
+/// A variable that moves the cache of the rule `name` to its folder, or to `sub` in there. `XDG_CACHE_HOME` moves all of `.cache`. People also set them
+/// to a folder with other things in it, so a cache counts only when it has nothing but what the tool `makes`: names, of which one can end in `*` for any
+/// text, or be `#` for as many hexadecimal digits or `1.2` for the number of a version. Without any, `sub` says enough below `by`.
+priv struct Shift { by: str, sub: str, name: str, makes: str }
+
+priv const COMPILED: str = "# CACHEDIR.TAG stats tmp lock preprocessor"
+priv const GRADLE: str = "1.2 CACHEDIR.TAG build-cache-* jars-* journal-* keyrings modules-* transforms-* user-id* *.lock"
+priv const HUB: str = "models--* datasets--* spaces--* .locks version.txt CACHEDIR.TAG"
+priv const BROWSERS: str = "chromium-* chromium_headless_shell-* firefox-* webkit-* ffmpeg-* winldd-* .links"
+
+priv const SHIFTS: [Shift; 26] = [
+    Shift { by: "CARGO_HOME", sub: "registry", name: ".cargo/registry", makes: "cache index src CACHEDIR.TAG" },
+    Shift { by: "CARGO_HOME", sub: "git", name: ".cargo/git", makes: "checkouts db CACHEDIR.TAG" },
+    Shift { by: "GOPATH", sub: "pkg/mod", name: "go/pkg/mod", makes: "" },
+    Shift { by: "GOCACHE", sub: "", name: ".cache/go-build", makes: "## README testexpire.txt trim.txt" },
+    Shift { by: "npm_config_cache", sub: "_cacache", name: ".npm/_cacache", makes: "" },
+    Shift { by: "npm_config_cache", sub: "_npx", name: ".npm/_npx", makes: "" },
+    Shift { by: "BUN_INSTALL", sub: "install/cache", name: ".bun/install/cache", makes: "" },
+    Shift { by: "BUN_INSTALL", sub: "install/cache/links", name: ".bun/install/cache/links", makes: "" },
+    Shift { by: "PIP_CACHE_DIR", sub: "", name: ".cache/pip", makes: "http http-v2 selfcheck wheels CACHEDIR.TAG" },
+    Shift {
+        by: "UV_CACHE_DIR",
+        sub: "",
+        name: ".cache/uv",
+        makes: "archive-v* archive-metadata-v* binaries-v* builds-v* environments-v* files-v* flat-index-v* git-v* interpreter-v* osv-v* python-v* sdists-v* simple-v* wheels-v* .git .gitignore .lock CACHEDIR.TAG",
+    },
+    Shift { by: "POETRY_CACHE_DIR", sub: "cache", name: ".cache/pypoetry/cache", makes: "repositories" },
+    Shift { by: "POETRY_CACHE_DIR", sub: "artifacts", name: ".cache/pypoetry/artifacts", makes: "##" },
+    Shift { by: "GRADLE_USER_HOME", sub: "caches", name: ".gradle/caches", makes: GRADLE },
+    Shift { by: "GRADLE_USER_HOME", sub: "wrapper/dists", name: ".gradle/wrapper/dists", makes: "" },
+    Shift { by: "DENO_DIR", sub: "npm", name: ".cache/deno/npm", makes: "registry.npmjs.org npm.jsr.io" },
+    Shift { by: "DENO_DIR", sub: "remote", name: ".cache/deno/remote", makes: "http https" },
+    Shift { by: "COMPOSER_CACHE_DIR", sub: "", name: ".cache/composer", makes: "files repo vcs .htaccess" },
+    Shift { by: "CCACHE_DIR", sub: "", name: ".cache/ccache", makes: COMPILED },
+    Shift { by: "SCCACHE_DIR", sub: "", name: ".cache/sccache", makes: COMPILED },
+    Shift { by: "HF_HOME", sub: "hub", name: ".cache/huggingface/hub", makes: HUB },
+    Shift { by: "HF_HUB_CACHE", sub: "", name: ".cache/huggingface/hub", makes: HUB },
+    Shift { by: "TORCH_HOME", sub: "", name: ".cache/torch", makes: "hub kernels" },
+    Shift { by: "OLLAMA_MODELS", sub: "", name: ".ollama/models", makes: "blobs manifests" },
+    Shift { by: "PLAYWRIGHT_BROWSERS_PATH", sub: "", name: ".cache/ms-playwright", makes: BROWSERS },
+    Shift { by: "PUPPETEER_CACHE_DIR", sub: "", name: ".cache/puppeteer", makes: "chrome chrome-headless-shell chromedriver chromium firefox" },
+    Shift { by: "CYPRESS_CACHE_FOLDER", sub: "", name: ".cache/Cypress", makes: "1.2 cy" },
+]
+
+/// Whether `name` is one that `want` stands for: see [[Shift]].
+priv fn is_made_as(name: [u8], want: [u8]) -> bool {
+    let (digits, letters, dots): (u64, u64, u64) = (0u64, 0u64, 0u64)
+    for i in 0..name.len {
+        let c = name[i]
+        if c >= '0' && c <= '9' { digits += 1u64 } else if c >= 'a' && c <= 'f' { letters += 1u64 } else if c == '.' { dots += 1u64 }
+    }
+    if want.eq(b"1.2") { return digits > 0u64 && dots > 0u64 && digits + dots == name.len }
+    if want[0u64] == '#' { return name.len == want.len && digits + letters == name.len }
+    fits(name, want)
+}
+
+/// Whether the folder `at` holds something, and nothing that is not in `makes`.
+priv fn is_only(at: str, makes: str) -> bool needs { std.sys.Fs } {
+    let all = try { std.sys.Fs.list(at)? } catch { _ => return false }
+    let names = makes.split(" ")
+    for e in all { if !names.any(|want: str| -> bool { is_made_as(e.name, want) }) { return false } }
+    all.len() > 0u64
+}
+
+/// The folder that the variable `name` says, or nothing.
+priv fn moved_to(name: str) -> str needs { std.sys.Fs, DiskSys } {
+    let to = if std.os.target() is .Windows {
+        let units: Vec<u8> = Vec.filled(2u64 * NAME, 0u8)
+        if DiskSys.variable(z(name), mut units, NAME.to_u32()) >= NAME.to_u32() { "" } else { until_nul(units) }
+    } else { std.text.from_utf8_lossy(variable("/proc/self", name).view_of()) }
+    if is_whole(to) { spelled(to) } else { "" }
+}
+
+/// The absolute paths where the rules for places below the home directory look, each with its rule.
+fn shelves(home: str) -> Vec<(str, u32)> needs { std.sys.Fs, DiskSys } {
+    let (out, moved): (Vec<(str, u32)>, Vec<(str, u32)>) = ([], [])
+    let cache = moved_to("XDG_CACHE_HOME")
+    for i in 0..RULES.len {
+        let r = RULES[i]
+        if !(r.place is .Home | .Each) { continue }
+        out.push(("$home/${r.name}", i.to_u32()))
+        for s in SHIFTS {
+            if s.name != r.name { continue }
+            let dir = moved_to(s.by)
+            let own = if dir == "" || s.sub == "" { dir } else { "$dir/${s.sub}" }
+            // Without the variable of its own, a tool goes by the one for all caches, where a folder has the name of the tool and so says less.
+            let ours = if cache != "" && s.makes != "" && under(s.name, ".cache") { "$cache${s.name[6u64..]}" } else { "" }
+            for at in [own, ours] { if at != "" && (s.makes == "" || is_only(at, s.makes)) { moved.push((at.clone(), i.to_u32())) } }
+        }
+    }
+    for (at, i) in moved {
+        // A tool cannot make its folder again where a link leads to nothing.
+        let path = try { if std.sys.Fs.lstat(at)?.kind is .Symlink { continue }; resolved(at)? } catch { std.sys.IoError { .. } => continue }
+        // Nobody's home is a cache, whatever a variable says.
+        if !under(home, path) && !out.any(|o: (str, u32)| -> bool { o.0 == path }) { out.push((path, i)) }
+    }
+    out
+}

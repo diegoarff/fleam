@@ -47,6 +47,8 @@ pub shareable extern service DiskSys {
     @target(os: "windows")
     fn address(@ptr buf: [u8], byte: i32, len: u64) -> u64 = "memchr";
     @target(os: "windows")
+    fn variable(@ptr name: [u16], @ptr mut value: [u8], units: u32) -> u32 = "GetEnvironmentVariableW";
+    @target(os: "windows")
     fn shell_execute(@ptr mut info: [u8]) -> i32 = "ShellExecuteExW";
     @target(os: "windows")
     fn file_operation(@ptr mut what: [u8]) -> i32 = "SHFileOperationW";
