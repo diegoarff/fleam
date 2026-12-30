@@ -107,7 +107,7 @@ fn settings(s: State, c: Look, vp: ui.Size, mut v: ui.View<Msg>) {
                 one(s, c, if i < fleam.SETTINGS.len { fleam.SETTINGS[i].clone() } else { menu_setting() }, i, inner, mut v)
             }
         }
-        v.text_box("hint", "Also in the command: fleam settings", px(inner), .Hug, v.style(ink(c.small, c.faint)))
+        v.text_box("hint", "The command sets all but the last: fleam settings", px(inner), .Hug, v.style(ink(c.small, c.faint)))
     }
 }
 

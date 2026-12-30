@@ -29,7 +29,7 @@ fn menu_file(home: str) -> str needs { std.sys.Env, Menu } {
         return if n == 0u64 { "" } else { "${std.text.from_utf8_lossy(out[..n]).replace("\\", "/")}/fleam.lnk" }
     }
     let data = std.sys.Env.var("XDG_DATA_HOME") ?? ""
-    std.path.join(if data != "" { data } else { std.path.join(home, ".local/share") }, "applications/fleam.desktop")
+    std.path.join(if data.starts_with("/") { data } else { std.path.join(home, ".local/share") }, "applications/fleam.desktop")
 }
 
 /// The program that the entry starts, or empty without an entry.
@@ -43,7 +43,9 @@ priv fn Ledger.leads_to(l: Ledger) -> str needs { std.sys.Fs, Menu } {
         if !line.starts_with("TryExec=") { continue }
         let parts: Vec<str> = []
         for part in line[8u64..].clone().split("\\\\") { parts.push(part.replace("\\n", "\n")) }
-        return std.text.join(parts, "\\")
+        let to = std.text.join(parts, "\\")
+        // A bare name is for a program that others installed.
+        return if to.starts_with("/") { to } else { "" }
     }
     ""
 }
