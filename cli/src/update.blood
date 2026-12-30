@@ -1,7 +1,7 @@
 /// New versions: what each one changed, which one is the newest, and how a program that runs puts that one in its own place.
 namespace fleam
 
-/// Where the files of every version are. That of the newest one has `release.json` beside them, which is a [[Release]].
+/// Where the files of every version are. That of the newest one has `release.signed` beside them, which is what [[proven]] reads.
 pub const RELEASES: str = "https://github.com/diegoarff/fleam/releases"
 
 /// One thing that a version changed. `kind` is `new`, `faster`, `safer`, `fixed` or `note`.
@@ -59,19 +59,36 @@ pub fn Release.program(r: Release, window: bool) -> Option<Program> {
     .None
 }
 
-priv fn release_file(store: str) -> str { std.path.join(store, "release.json") }
+/// The Ed25519 key that every release is signed for. Nobody but the author has the other half.
+priv const SIGNER: [u8; 32] = [
+    0xFBu8, 0x3F, 0x48, 0x05, 0x46, 0xA6, 0x06, 0x83, 0x10, 0x66, 0x68, 0x6A, 0xF2, 0x3E, 0x6E, 0x86,
+    0xC4, 0x83, 0xDA, 0x54, 0x41, 0x7C, 0x87, 0xD9, 0x49, 0x8C, 0x37, 0xE6, 0x4A, 0x2C, 0xE9, 0x85,
+]
+
+/// The release in `text`: a line with a signature in Base64, and below it the JSON of a [[Release]] that it is for. `None` when the signature is not right.
+priv fn proven(text: str) -> Option<Release> {
+    let end = std.bytes.find_byte(text, 0u64, text.len(), '\n')
+    if end == text.len() { return .None }
+    let json = text[end + 1u64..]
+    try {
+        let signature = std.enc.base64_decode_vec(text[..end], .Standard)?
+        if std.crypto.ed25519_verify_bytes(SIGNER, json, signature.view_of()) is .Invalid { return .None }
+        .Some(std.json.decode<Release>(json.clone())?)
+    } catch { _ => .None }
+}
+
+priv fn release_file(store: str) -> str { std.path.join(store, "release.signed") }
 
 /// What was found out last about the newest version, and when, in nanoseconds since 1970. Neither this nor any command but `fleam update` goes online.
 pub fn known_release(store: str) -> Option<(Release, u64)> needs { std.sys.Fs } {
     let file = release_file(store)
-    try { .Some((std.json.decode<Release>(std.sys.Fs.read_text(file)?)?, std.sys.Fs.stat(file)?.modified.ns.to_u64())) } catch { _ => .None }
+    try { if proven(std.sys.Fs.read_text(file)?) is .Some(r) { .Some((r, std.sys.Fs.stat(file)?.modified.ns.to_u64())) } else { .None } } catch { _ => .None }
 }
 
 /// Asks GitHub about the newest version, and saves the answer in `store`.
 pub fn newest_release(store: str) -> Release needs { std.sys.Fs, std.sys.Process, DiskSys } fails { Unfit } {
-    let text = fetch("$RELEASES/latest/download/release.json", "", 1_048_576u64)?
-    let r = try { std.json.decode<Release>(text)? } catch { std.json.Bad { .. } => fail Unfit { why: "GitHub's answer about the latest version is damaged" } }
-    if numbers(r.version) is .None { fail Unfit { why: "GitHub's answer about the latest version is damaged" } }
+    let text = fetch("$RELEASES/latest/download/release.signed", "", 1_048_576u64)?
+    let .Some(r) = proven(text) else { fail Unfit { why: "GitHub's answer about the latest version doesn't have fleam's signature" } }
     // Without it, the next one asks again.
     let _ = try { std.sys.Fs.make_dir_all(store)?; std.sys.Fs.write_atomic(release_file(store), text)? } catch { std.sys.IoError { .. } => {} }
     r
