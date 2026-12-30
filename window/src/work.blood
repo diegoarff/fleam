@@ -16,7 +16,7 @@ struct Found {
     large: Vec<u64>, disks: Vec<u64>
 }
 
-/// A place to look at, on this computer or in the distribution of WSL `far`; how old what is known about it may be; and the number of the question.
+/// A place to look at, on this computer or in `far`, a distribution of WSL or a server; how old what is known about it may be; and the number of the question.
 struct Site { far: str, path: str, home: str, keep: Vec<str>, how: fleam.Ask, visit: u64, look: u64 }
 
 /// Something to change on the disk. The rows are of `got`, the tree that the user saw, with its number `no`.
@@ -219,11 +219,11 @@ fn look_around(d: Desk) needs { Waker, Kit, std.sys.Fs, std.sys.Clock, std.sys.S
 /// The visit and the number of the last tree that the window got, its place, and where the change journal of Windows stood then.
 priv struct Last { visit: u64 = 0u64, no: u64 = 0u64, root: std.bytes.Bytes, at: fleam.Journal }
 
-/// Has the distribution of WSL that `site` is in look at it, and shows what that says.
+/// Has the system that `site` is in look at it, and shows what that says.
 priv fn Desk.visit(d: Desk, site: Site, mut last: Last)
     needs { Waker, Kit, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, std.tasks.Tasks, fleam.DiskSys } fails { Unlinked, std.os.Errno }
 {
-    let l = Link.open(d.gate, site.far)?
+    let l = Link.open(d.gate, site.far, d.store, d.meter.stop)?
     errdefer l.close()
     l.ask(.Look { path: site.path.clone(), keep: site.keep.clone(), max_age: site.how.max_age }, b"")?
     let (len, dir, source, volume) = match l.hear(d, d.meter.stop, b"")? {
@@ -286,20 +286,20 @@ fn check(d: Desk) needs { Waker, Kit, std.sys.Fs, std.sys.Clock, std.sys.Process
     }
 }
 
-/// The rows for `c` from the distribution that it is about.
+/// The rows for `c` from the system that it is about.
 priv fn Desk.check_far(d: Desk, c: Check) -> Vec<fleam.CleanRow> needs { Kit, std.sys.Fs, std.sys.Process, std.os.Libc, fleam.DiskSys } {
     let r = fleam.Request.Check { of: c.got.key(), picks: c.picks.clone(), idle_days: c.settings.idle_days, keep: c.settings.keep.clone() }
     let why = try { if d.ask_far(c.far, r, c.got.image.view_of(), d.stop)? is .Checked { rows } && rows.len() == c.picks.len() { return rows }; "" } catch { Unlinked { why } => why }
     refused(c.got.tree(), c.picks, [], false, why)
 }
 
-/// Rows about `picks` and `marks` when the distribution that they are in does not answer. When it had `begun`, they can be gone.
+/// Rows about `picks` and `marks` when the system that they are in does not answer. When it had `begun`, they can be gone.
 priv fn refused(t: fleam.Tree, picks: Vec<fleam.Junk>, marks: Vec<fleam.Hit>, begun: bool, why: str) -> Vec<fleam.CleanRow> {
     let hits: Vec<fleam.Hit> = []
     for j in picks { hits.push(.Dir { dir: j.dir }) }
     for h in marks { hits.push(h) }
     let out: Vec<fleam.CleanRow> = []
-    let why = "${if why == "" { "WSL did not answer" } else { why }}${if begun { "; it can be gone already" } else { "" }}"
+    let why = "${if begun { "It can be gone already: " } else { "" }}${if why == "" { "No answer" } else { why }}"
     let state = if begun { fleam.Outcome.Unknown } else { fleam.Outcome.Denied }
     for h in hits { out.push(fleam.CleanRow { path: fleam.hit_path(t, h), kind: "", safe: false, back: "", frees: t.hit_disk(h), idle_days: .None, state, why: .Some(why.clone()) }) }
     out
@@ -309,14 +309,14 @@ priv fn refused(t: fleam.Tree, picks: Vec<fleam.Junk>, marks: Vec<fleam.Hit>, be
 priv linear enum Open {
     /// The tree from before them, and the folders in it that lost or got something.
     Here { got: fleam.Answer, no: u64, touched: Vec<u32> }
-    /// The run in a distribution that made them, and saves them at its end.
+    /// The run in another system that made them, and saves them at its end.
     There { far: str, link: Link }
 }
 
 /// Changes the disk, one thing after another, and tells what became of each at once. The saved trees learn of it when nothing else waits.
 fn change(d: Desk) needs { Waker, Kit, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, fleam.DiskSys } {
     let open: Option<Open> = .None
-    // Whether the window waits to hear that all is saved. A run in a distribution that failed or was stopped leaves nothing open.
+    // Whether the window waits to hear that all is saved. A run in another system that failed or was stopped leaves nothing open.
     let owed = false
     loop {
         if owed && d.changes.len() == 0u64 {
@@ -362,7 +362,7 @@ priv fn Desk.change_here(d: Desk, move c: Change, move open: Option<Open>) -> Op
     .Some(.Here { got: move got, no, touched })
 }
 
-/// Has the distribution that `c` is about make that change, by the run that made the last one there if that is `open`.
+/// Has the system that `c` is about make that change, by the run that made the last one there if that is `open`.
 priv fn Desk.change_far(d: Desk, move c: Change, move open: Option<Open>) -> Option<Open>
     needs { Waker, Kit, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, fleam.DiskSys }
 {
@@ -371,7 +371,7 @@ priv fn Desk.change_far(d: Desk, move c: Change, move open: Option<Open>) -> Opt
     let kept: Option<Link> = match move open { .Some(o) => d.kept(move o, far), .None => .None }
     let run: Result<Link, str> = match move kept {
         .Some(l) => .Ok(move l),
-        .None => try { .Ok(Link.open(d.gate, far)?) } catch { Unlinked { why } => .Err(why) },
+        .None => try { .Ok(Link.open(d.gate, far, d.store, d.sweep.stop)?) } catch { Unlinked { why } => .Err(why) },
     }
     let (begun, freed) = (run is .Ok(_), 0u64)
     let why = match move run {
@@ -392,7 +392,7 @@ priv fn Desk.change_far(d: Desk, move c: Change, move open: Option<Open>) -> Opt
     .None
 }
 
-/// The run behind `o` when it is in the distribution `far`. Other changes are saved.
+/// The run behind `o` when it is in `far`. Other changes are saved.
 priv fn Desk.kept(d: Desk, move o: Open, far: str) -> Option<Link> needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc, std.tasks.Tasks, fleam.DiskSys } {
     match move o {
         .There { far: was, link } => { if was == far { return .Some(move link) }; link.close() },
@@ -490,12 +490,12 @@ fn run_errands(d: Desk, git: Option<fleam.Git>, own: str)
     }
 }
 
-/// Has git in the distribution `far` look at the worktrees `paths`.
+/// Has git in `far` look at the worktrees `paths`.
 priv fn Desk.judge_far(d: Desk, far: str, paths: Vec<str>, repositories: Vec<str>, visit: u64) needs { Waker, Kit, std.sys.Fs, std.sys.Process, std.os.Libc, fleam.DiskSys } {
     let left: Map<str, bool> = Map.new()
     for p in paths { left.insert(p.clone(), true) }
     let why = try {
-        let l = Link.open(d.gate, far)?
+        let l = Link.open(d.gate, far, d.store, d.stop)?
         defer l.close()
         l.ask(.Judge { paths: paths.clone(), repositories: repositories.clone() }, b"")?
         loop {
@@ -507,10 +507,10 @@ priv fn Desk.judge_far(d: Desk, far: str, paths: Vec<str>, repositories: Vec<str
         }
         ""
     } catch { Unlinked { why } => why }
-    for path in left.keys() { d.tell(News.Judged { tree: fleam.Worktree { path: path.clone(), verdict: if why == "" { "WSL did not answer" } else { why.clone() } }, visit }) }
+    for path in left.keys() { d.tell(News.Judged { tree: fleam.Worktree { path: path.clone(), verdict: if why == "" { "No answer" } else { why.clone() } }, visit }) }
 }
 
-/// Which files of `g` in the distribution `far` have the same bytes.
+/// Which files of `g` in `far` have the same bytes.
 priv fn Desk.compare_far(d: Desk, far: str, g: Twins) -> Vec<Vec<u64>> needs { Kit, std.sys.Fs, std.sys.Process, std.os.Libc, fleam.DiskSys } {
     let paths: Vec<str> = []
     for p in g.paths { paths.push(std.text.from_utf8_lossy(p.view_of())) }
@@ -518,12 +518,12 @@ priv fn Desk.compare_far(d: Desk, far: str, g: Twins) -> Vec<Vec<u64>> needs { K
     if there is .Same { parts } { parts } else { [] }
 }
 
-/// The folder that the user means with `path` while a place in the distribution `far` is shown, or one on this computer; or why there is none.
-/// Whether one in a distribution is there turns out when the window goes to it.
+/// The folder that the user means with `path` while a place in `far` is shown, or one on this computer; or why there is none.
+/// Whether one in another system is there turns out when the window goes to it.
 priv fn folder_at(path: str, far: str, home: str) -> Result<str, str> needs { std.sys.Fs, fleam.DiskSys } {
     let given = if std.os.target() is .Windows { path.replace("\\", "/") } else { path.clone() }
-    // Only a drive and `//` lead out of a distribution.
-    let leaves = far == "" || given.starts_with("//") || (given.len() > 1u64 && given.byte(1u64) == ':')
+    // Only a drive, `//` and a server lead out of there.
+    let leaves = far == "" || given.starts_with("//") || fleam.is_server(given) || (given.len() > 1u64 && given.byte(1u64) == ':')
     let (other, there) = fleam.parted(if leaves { given } else { fleam.placed(far, if given.starts_with("/") || given.starts_with("~") { given } else { "~/$given" }) })
     if other != "" { return .Ok(fleam.placed(other, there)) }
     try {

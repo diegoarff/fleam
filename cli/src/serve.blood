@@ -1,6 +1,6 @@
-/// The part of fleam that works in a distribution of WSL for the window on Windows, which cannot look at the disk of Linux by itself.
+/// The part of fleam that works for a window of another system, in a distribution of WSL or on a server, whose disk that window cannot read by itself.
 ///
-/// For each thing that the window wants to know or change there, it starts this program in the distribution, and the two talk through pipes: a line of JSON
+/// For each thing that the window wants to know or change there, it starts this program there, and the two talk through pipes: a line of JSON
 /// is one [[Request]] or one [[Word]]. When the window has all it wanted, or is gone, it closes the pipe, and this program ends.
 namespace fleam
 

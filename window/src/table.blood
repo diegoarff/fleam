@@ -674,11 +674,11 @@ fn choices(s: State, t: fleam.Tree, h: fleam.Hit) -> Vec<Choice> {
             if ext != "" { rows.push(Choice { what: .Search, label: "All .$ext files", cap: "", does: Msg.Type { ext: .Some(ext) } }) }
         }
     }
-    if photo_of(t, h) is .Some(_) { rows.push(Choice { what: .Play, label: "Open", cap: "O", does: Msg.View }) }
+    if s.photo_of(t, h) is .Some(_) { rows.push(Choice { what: .Play, label: "Open", cap: "O", does: Msg.View }) }
     if s.held_as(h) is .Some(d) && !s.vdisks[d.disk].sparse {
         rows.push(Choice { what: .Disk, label: "Compact…", cap: "", does: Msg.Dialog { dialog: .Compact { disk: d.disk } } })
     }
-    rows.push(Choice { what: .Out, label: "Show in ${files_name()}", cap: "E", does: Msg.Show })
+    if !fleam.is_server(s.far) { rows.push(Choice { what: .Out, label: "Show in ${files_name()}", cap: "E", does: Msg.Show }) }
     rows.push(Choice { what: .Copy, label: "Copy path", cap: "C", does: Msg.Copy })
     if h is .Dir { dir } && s.trees.told.get_view(dir) is .Some(w) && w.remove() is .Some(command) {
         rows.push(Choice { what: .Branch, label: "Copy remove command", cap: "", does: Msg.Text { text: command } })

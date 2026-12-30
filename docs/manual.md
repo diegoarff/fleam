@@ -180,7 +180,7 @@ $ fleam update --yes            # installs it
 $ fleam changes --since 0.2.0   # what changed after a version
 ```
 
-No other command goes online. When the window has found a new version, `fleam` without a command mentions it in a terminal, but never with `--json`.
+No other command goes online, and the window only for this and for the servers that you [look into](#look-into-a-server). When the window has found a new version, `fleam` without a command mentions it in a terminal, but never with `--json`.
 
 In the answer to `fleam update --json`, `state` is `available`, `updated` or `current`, and `versions` lists what each newer version changed, with a `kind` of `new`, `faster`, `safer`, `fixed` or `note` for each change.
 
@@ -341,6 +341,18 @@ The commands that `fleam.exe` prints have their quotes for PowerShell.
 A distribution keeps its files in one large file on a drive of Windows, `ext4.vhdx`. That file grows and does not shrink when you delete files in the distribution. The map shows it as "Ubuntu disk (WSL)", with stripes over the part that Ubuntu no longer uses. Open it to look into Ubuntu. "Compact…" gives you the command that returns the unused part to Windows. The command needs a PowerShell with administrator rights and stops everything in WSL, so fleam does not run it. fleam asks only distributions that run how much they use, and remembers the answer for later. A sparse disk shrinks by itself and has no such button. In a distribution, the window counts as free only what the drive of Windows still has room for.
 
 Windows reads the files of a distribution slowly. So the window carries the Linux command inside it, saves it as `~/.cache/fleam/window-VERSION-HASH` in the distribution, and starts it there for each scan and each deletion. A newer window replaces that file. Nothing of fleam runs in WSL in between, so WSL can shut down when it is idle. The saved scans stay in the distribution, and the command there uses the same ones. This needs an x86-64 distribution.
+
+## Look into a server
+
+The window also shows the disk of a Linux server that you reach over SSH. Enter its address where you choose a folder, such as `ssh://example.org`, `ssh://ana@example.org:2222/srv` or `ssh://box/~`, where `box` can be a name from your SSH settings and `~` is the home folder there. The last five servers stay in the list of places.
+
+fleam starts the `ssh` program of your system, on Windows the OpenSSH client that comes with it, and uses your settings, your keys and your known hosts. It cannot ask for a password or a passphrase, so SSH needs a key that works without one or is in `ssh-agent`. A server that your computer does not know yet is refused: connect once with `ssh` in a terminal and check its key there.
+
+The map, the lists, the review, the trash and Undo work as they do on your disk, with the rights of the user that you log in as. Deleted files that can come back go to the trash of that user on the server. You can protect a folder there with the menu of the right mouse button. The window shows no pictures of files on a server and cannot open them, and there is no tab for games. Run the commands that fleam offers there in a shell on the server.
+
+As in WSL, a fleam on the server does the work, and sends back only what it found. The window saves it as `~/.cache/fleam/window-VERSION-HASH` there, starts it for each scan and each deletion, and replaces it when the window is newer. Nothing of fleam keeps running on the server. It needs Linux on x86-64 with AVX2, or on ARM64. The window for Windows has the x86-64 command inside. For ARM64, and in the window for Linux when there is no `fleam` of the same version beside it, the window downloads the command from the release on GitHub the first time, checks it [like an update](#updates), and keeps it.
+
+When the connection ends during a deletion, the window says that the items can be gone already. Scan again to see what is still there.
 
 ## Use it from an agent
 

@@ -29,9 +29,9 @@ struct Args {
     priv path: Option<cli.RawOperand>,
 }
 
-/// How the window was left, for the next time, and the folder that it showed; and what it knew about the disks of WSL. `version` is that of the window, and `skipped` the one that the user did not want. `aged` is whether the map had colors by age. The whole window is `across` wide and `tall` high. The panel is 0 wide, and the list above the map 0 high, when nobody changed it.
+/// How the window was left, for the next time, and the folder that it showed; what it knew about the disks of WSL; and the [[State.servers]]. `version` is that of the window, and `skipped` the one that the user did not want. `aged` is whether the map had colors by age. The whole window is `across` wide and `tall` high. The panel is 0 wide, and the list above the map 0 high, when nobody changed it.
 @derive(std.Json, Eq)
-priv struct Left { path: str = "", wide: u64 = 0u64, table: bool = false, below: bool = false, high: u64 = 0u64, across: u64 = 1180u64, tall: u64 = 760u64, aged: bool = false, layers: bool = false, vdisks: Vec<Vdisk> = [], version: str = "", skipped: str = "" }
+priv struct Left { path: str = "", wide: u64 = 0u64, table: bool = false, below: bool = false, high: u64 = 0u64, across: u64 = 1180u64, tall: u64 = 760u64, aged: bool = false, layers: bool = false, vdisks: Vec<Vdisk> = [], servers: Vec<str> = [], version: str = "", skipped: str = "" }
 
 priv const TABS: [(str, Tab); 9] = [
     ("clean", .Clean), ("review", .Clean), ("tree", .Tree), ("files", .Files), ("types", .Types), ("apps", .Apps), ("growth", .Growth),
@@ -71,6 +71,11 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
             s.lost = ""
             s.path = std.text.from_utf8_lossy(next.tree().root())
             s.home = home
+            if fleam.is_server(s.far) {
+                let all: Vec<str> = [s.far.clone()]
+                for far in s.servers { if far != s.far && all.len() < 5u64 { all.push(far.clone()) } }
+                s.servers = all
+            }
             // Whether the row that the keys are at is gone.
             let stood = s.rows.cursor is .Some(_)
             if got is .Some(old) {
@@ -154,7 +159,7 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
             if s.no > 0u64 { s.want.push(.Look { max_age: if s.work.crossed { 0u64 } else { fleam.ANY_AGE } }) }
         },
         .Measured { free, ntfs, disks, .. } => {
-            // What is free in a distribution comes with each answer from it.
+            // What is free in another system comes with each answer from it.
             if s.far == "" {
                 s.ntfs = ntfs
                 if free is .Some(now) { if bytes(now) != bytes(s.free) { s.free = now } } else if !s.away { s.say("${root_name(s)} is gone, or its drive is not connected.", true) }
@@ -419,6 +424,7 @@ pub fn main() -> u8 {
             wide,
             table: left.table,
             vdisks: left.vdisks.clone(),
+            servers: left.servers.clone(),
             bench: Bench { on: args.below || left.below, high: if left.high == 0u64 { .None } else { .Some(left.high.to_f32()) } },
             renewal: Renewal { skipped: left.skipped.clone(), first },
             still,
@@ -439,7 +445,7 @@ pub fn main() -> u8 {
             let runners = fork { std.tasks.parallel_for(RUNNERS) { _ => run_errands(desk, git, own) } }
             let makers = fork { std.tasks.parallel_for(MAKERS) { _ => make_photos(cache, desk.shots, desk.prints, desk.bell) } }
             run(mut s, args, mut ledger, desk)
-            let now = Left { path: s.address(s.folder), wide: (s.wide ?? 0.0).to_u64(), table: s.table, below: s.bench.on, high: (s.bench.high ?? 0.0).to_u64(), across: s.size.0, tall: s.size.1, aged: s.lens is .Age, layers: s.layers, vdisks: s.vdisks.clone(), version: fleam.VERSION.clone(), skipped: s.renewal.skipped.clone() }
+            let now = Left { path: s.address(s.folder), wide: (s.wide ?? 0.0).to_u64(), table: s.table, below: s.bench.on, high: (s.bench.high ?? 0.0).to_u64(), across: s.size.0, tall: s.size.1, aged: s.lens is .Age, layers: s.layers, vdisks: s.vdisks.clone(), servers: s.servers.clone(), version: fleam.VERSION.clone(), skipped: s.renewal.skipped.clone() }
             if !still && now != left { let _ = try { std.sys.Fs.write_atomic(kept, std.json.encode(now))? } catch { std.sys.IoError { .. } => {} } }
             if !still {
                 // The window is gone by now. A deletion ends between two files, and a scan with a whole tree saved; whoever else is still in a

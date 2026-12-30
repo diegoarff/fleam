@@ -121,7 +121,7 @@ pub fn Setting.fits(s: Setting, word: str) -> bool {
 pub fn Setting.takes_paths(s: Setting) -> bool { match s.form { .Word { path, .. } => path, .Number { .. } => false, .Folders => true } }
 
 /// Whether `text` is a whole path as [[resolved]] answers it.
-priv fn is_path(text: str) -> bool { text.starts_with("/") || (std.os.target() is .Windows && text.contains(":")) }
+priv fn is_path(text: str) -> bool { text.starts_with("/") || is_server(text) || (std.os.target() is .Windows && text.contains(":")) }
 
 /// What the setting takes, for people.
 pub fn Setting.takes(s: Setting) -> str {

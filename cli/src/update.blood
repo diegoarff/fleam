@@ -65,6 +65,8 @@ priv const SIGNER: [u8; 32] = [
     0xC4, 0x83, 0xDA, 0x54, 0x41, 0x7C, 0x87, 0xD9, 0x49, 0x8C, 0x37, 0xE6, 0x4A, 0x2C, 0xE9, 0x85,
 ]
 
+priv const UNSIGNED: str = "GitHub's answer about the version doesn't have fleam's signature"
+
 /// The release in `text`: a line with a signature in Base64, and below it the JSON of a [[Release]] that it is for. `None` when the signature is not right.
 priv fn proven(text: str) -> Option<Release> {
     let end = std.bytes.find_byte(text, 0u64, text.len(), '\n')
@@ -88,7 +90,7 @@ pub fn known_release(store: str) -> Option<(Release, u64)> needs { std.sys.Fs } 
 /// Asks GitHub about the newest version, and saves the answer in `store`.
 pub fn newest_release(store: str) -> Release needs { std.sys.Fs, std.sys.Process, DiskSys } fails { Unfit } {
     let text = fetch("$RELEASES/latest/download/release.signed", "", 1_048_576u64)?
-    let .Some(r) = proven(text) else { fail Unfit { why: "GitHub's answer about the latest version doesn't have fleam's signature" } }
+    let .Some(r) = proven(text) else { fail Unfit { why: UNSIGNED.clone() } }
     // Without it, the next one asks again.
     let _ = try { std.sys.Fs.make_dir_all(store)?; std.sys.Fs.write_atomic(release_file(store), text)? } catch { std.sys.IoError { .. } => {} }
     r
@@ -146,6 +148,36 @@ pub fn install(version: str, p: Program, own: str, store: str) needs { std.sys.F
     }
 }
 
+/// The program `name` of this version, for the Linux of another computer. The first time it comes from GitHub, and it stays in `store`.
+pub fn released(name: str, store: str) -> std.bytes.Bytes needs { std.sys.Fs, std.sys.Process, DiskSys } fails { Unfit } {
+    let file = std.path.join(store, "$name-$VERSION")
+    try {
+        std.sys.Fs.make_dir_all(store)?
+        std.sys.Fs.with_lock(std.path.join(store, "update.lock"), .Exclusive) { if !std.sys.Fs.exists(file)? { bring(name, file, store)? } }?
+        std.sys.Fs.read_regular_bounded(file, 268_435_456u64)?
+    } catch {
+        std.sys.IoError { .. } => fail Unfit { why: "couldn't save $file" },
+        Unfit { why } => fail Unfit { why },
+    }
+}
+
+/// Gets the program `name` of this version into `file`, and drops those of other versions from `store`.
+priv fn bring(name: str, file: str, store: str) needs { std.sys.Fs, std.sys.Process, DiskSys } fails { Unfit, std.sys.IoError } {
+    let from = "$RELEASES/download/v$VERSION"
+    let .Some(r) = proven(fetch("$from/release.signed", "", 1_048_576u64)?) else { fail Unfit { why: UNSIGNED.clone() } }
+    for p in r.files {
+        if p.name != name || r.version != VERSION { continue }
+        for e in std.sys.Fs.list(store)? { if e.name.starts_with("$name-") { let _ = try std.sys.Fs.remove(std.path.join(store, e.name)) } }
+        let new = "$file.new"
+        defer { let _ = try std.sys.Fs.remove(new); () }
+        let _ = fetch("$from/$name", new, p.size)?
+        inspect(new, p)?
+        std.sys.Fs.rename(new, file)?
+        return
+    }
+    fail Unfit { why: "version $VERSION has no program $name" }
+}
+
 /// Makes sure that the file `new` is `p`, and on the disk.
 priv fn inspect(new: str, p: Program) needs { std.sys.Fs } fails { Unfit, std.sys.IoError } {
     let sum: Vec<u8> = Vec.filled(32u64, 0u8)
@@ -161,7 +193,7 @@ priv fn inspect(new: str, p: Program) needs { std.sys.Fs } fails { Unfit, std.sy
 }
 
 /// Makes sure that the program `new` runs on this system. A window can need a newer one.
-priv fn try_out(new: str, version: str) needs { std.sys.Process } fails { Unfit } {
+pub fn try_out(new: str, version: str) needs { std.sys.Process } fails { Unfit } {
     let cmd = std.sys.command(new)
     std.sys.arg(mut cmd, "--version")
     std.sys.timeout(mut cmd, 30u64 * NS)

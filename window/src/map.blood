@@ -1059,7 +1059,7 @@ fn map(s: State, c: Look, t: fleam.Tree, w: f32, h: f32, seen: f32, mut m: Scene
                     .Send(Msg.Mark1 { hit })
                 } else if clicks >= 2u32 {
                     // There is nowhere to go for a file of the folder shown.
-                    .Send(if s.door(hit) is .Some(path) { Msg.Place { path } } else if dir != s.dir || hit is .Dir { .. } { Msg.Enter { dir } } else if photo_of(t, hit) is .Some(_) { Msg.View } else { Msg.Show })
+                    .Send(if s.door(hit) is .Some(path) { Msg.Place { path } } else if dir != s.dir || hit is .Dir { .. } { Msg.Enter { dir } } else if s.photo_of(t, hit) is .Some(_) { Msg.View } else { Msg.Show })
                 } else {
                     .Send(Msg.Pick { hit })
                 }

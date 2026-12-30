@@ -1,11 +1,11 @@
-/// The window's link to a distribution of WSL. Everything about a place there is found out and done by a fleam in it: see [[fleam.Request]].
+/// The window's link to a distribution of WSL or to a server. Everything about a place there is found out and done by a fleam in it: see [[fleam.Request]].
 namespace fleamwindow
 
-/// Why there is no answer from a distribution.
+/// Why there is no answer from there.
 struct Unlinked { why: str }
 
-/// A run of fleam in a distribution, with the `home` folder of the user there; whether it was told to stop; and how much it has deleted.
-linear struct Link { child: std.sys.IoChild, wire: fleam.Wire, home: str = "", stopped: bool = false, items: u64 = 0u64, freed: u64 = 0u64 }
+/// A run of fleam in `far`, with the `home` folder of the user there; whether it was told to stop; and how much it has deleted.
+linear struct Link { far: str, child: std.sys.IoChild, wire: fleam.Wire, home: str = "", stopped: bool = false, items: u64 = 0u64, freed: u64 = 0u64 }
 
 /// The part of this program that is a program for Linux.
 shareable extern service Kit {
@@ -24,8 +24,8 @@ shareable extern service Kit {
 /// `RT_RCDATA`.
 priv const DATA: u64 = 10u64
 
-/// The command `fleam` for Linux: the one in this program, or on Linux the one beside it. Empty when there is none.
-priv fn helper() -> std.bytes.Bytes needs { std.sys.Fs, std.os.Libc, Kit } {
+/// The command `fleam` for Linux on x64: the one in this program, or on Linux one of the same version beside it. Empty when there is none.
+priv fn helper() -> std.bytes.Bytes needs { std.sys.Fs, std.sys.Process, std.os.Libc, Kit } {
     if std.os.target() is .Windows {
         let what = Kit.find(0u64, 1u64, DATA)
         if what == 0u64 { return std.bytes.Bytes.new() }
@@ -35,44 +35,71 @@ priv fn helper() -> std.bytes.Bytes needs { std.sys.Fs, std.os.Libc, Kit } {
         Kit.copy(mut into, Kit.address(Kit.load(0u64, what)), len)
         return out
     }
-    try { std.sys.Fs.read_regular_bounded(std.path.join(std.path.parent(std.os.self_path()?) ?? "", "fleam"), 268_435_456u64)? } catch { _ => std.bytes.Bytes.new() }
+    let beside = std.path.join(std.path.parent(fleam.own_file()) ?? "", "fleam")
+    try { fleam.try_out(beside, fleam.VERSION)?; std.sys.Fs.read_regular_bounded(beside, 268_435_456u64)? } catch { _ => std.bytes.Bytes.new() }
 }
 
-/// Starts fleam in the distribution. `$0` is the name of the file with it.
-priv const RUN: str = "exec \"$${XDG_CACHE_HOME:-$$HOME/.cache}/fleam/$$0\" ${fleam.SERVE}"
-/// Saves it there from what comes in, and removes the ones of other versions.
-priv const PUT: str = "d=\"$${XDG_CACHE_HOME:-$$HOME/.cache}/fleam\"; n=\"$$d/.new-$$$$\"; mkdir -p \"$$d\" || exit 1; cat >\"$$n\" && chmod 700 \"$$n\" && mv \"$$n\" \"$$d/$$0\" || { rm -f \"$$n\"; exit 1; }; for f in \"$$d\"/window-*; do [ \"$$f\" = \"$$d/$$0\" ] || rm -f \"$$f\"; done"
+/// The program for a `system` that [[RUN]] names, where `own` is the one of [[helper]].
+priv fn program_for(system: str, own: std.bytes.Bytes, store: str) -> std.bytes.Bytes needs { std.sys.Fs, std.sys.Process, fleam.DiskSys } fails { Unlinked } {
+    if system == "Linux x86_64 avx2" && own.len() > 0u64 { return own.clone() }
+    let name = match system {
+        "Linux x86_64 avx2" => "fleam-linux-x64",
+        "Linux aarch64" => "fleam-linux-arm64",
+        "Linux x86_64" => fail Unlinked { why: "fleam needs a processor with AVX2" },
+        _ => fail Unlinked { why: "There is no fleam for $system" },
+    }
+    try { fleam.released(name, store)? } catch { fleam.Unfit { why } => fail Unlinked { why: "fleam for $system: $why" } }
+}
 
-/// What starts something in a distribution: the program of Windows, and the variables that it gets.
-struct Gate { program: str, env: Vec<str> }
+/// Starts fleam there, on a line of its own after whatever the user's shell said. `$0` is the name of the file with it. Without that, says this name, what system it is, and whether its processor has AVX2.
+priv const RUN: str = "echo; f=\"$${XDG_CACHE_HOME:-$$HOME/.cache}/fleam/$$0\"; [ -x \"$$f\" ] || { echo \"$$0 $$(uname -sm) $$(grep -owsm1 avx2 /proc/cpuinfo)\"; exit; }; exec \"$$f\" ${fleam.SERVE}"
+/// Saves it there from what comes in, and removes the ones of other versions.
+priv const PUT: str = "echo; d=\"$${XDG_CACHE_HOME:-$$HOME/.cache}/fleam\"; n=\"$$d/.new-$$$$\"; mkdir -p \"$$d\" || exit 1; cat >\"$$n\" && chmod 700 \"$$n\" && mv \"$$n\" \"$$d/$$0\" || { rm -f \"$$n\"; exit 1; }; for f in \"$$d\"/window-*; do [ \"$$f\" = \"$$d/$$0\" ] || rm -f \"$$f\"; done"
+
+/// What starts something in a distribution or on a server: the programs for that, and the variables that they get.
+struct Gate { wsl: str, ssh: str, env: Vec<str> }
 
 fn Gate.new() -> Gate needs { std.sys.Env, fleam.DiskSys } {
     // What WSL says about itself is UTF-16 otherwise.
     let env: Vec<str> = ["WSL_UTF8=1"]
     for v in std.sys.Env.vars() { if v.0 != "" && v.0 != "WSL_UTF8" && !v.0.contains("=") { env.push("${v.0}=${v.1}") } }
-    Gate { program: if std.os.target() is .Windows { "${fleam.system_root()}\\System32\\wsl.exe" } else { "wsl.exe" }, env }
+    let own = if std.os.target() is .Windows { "${fleam.system_root()}\\System32\\" } else { "" }
+    Gate { wsl: "${own}wsl.exe", ssh: if own == "" { "ssh" } else { "${own}OpenSSH\\ssh.exe" }, env }
 }
 
-/// What WSL says about itself, without what comes after its first sentence.
-priv fn plain(said: str) -> str { let line = said.split("\n")[0].trim_end(); if line.ends_with(".") { line[..line.len() - 1u64].clone() } else { line.clone() } }
+/// A line that WSL or SSH says, without the point at its end.
+priv fn plain(line: str) -> str { let line = line.trim_end(); if line.ends_with(".") { line[..line.len() - 1u64].clone() } else { line.clone() } }
 
-/// Runs the shell command `what` in the distribution `far` and answers its pipes.
+/// How the user's SSH leads to a server. Nobody is there to answer a question, and what else a connection is set up for is not for this one. A server that is gone
+/// is noticed after 15 seconds. What SSH says is only why it fails.
+priv const SSH: [str; 20] = [
+    "-T", "-a", "-x", "-C", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", "-o", "LogLevel=ERROR",
+    "-o", "ClearAllForwardings=yes", "-o", "RemoteCommand=none", "-o", "PermitLocalCommand=no",
+]
+
+/// Runs the shell command `what`, which has no single quotes, in `far` and answers its pipes.
 priv fn Gate.shell(g: Gate, far: str, what: str, file: str) -> std.sys.IoChild needs { std.sys.Process } fails { Unlinked } {
-    g.open(["-d", far.clone(), "--cd", "/", "--exec", "/bin/sh", "-c", what.clone(), file.clone()])?
+    if !fleam.is_server(far) { return g.open(g.wsl, ["-d", far.clone(), "--cd", "/", "--exec", "/bin/sh", "-c", what.clone(), file.clone()], .Null)? }
+    let args: Vec<str> = []
+    for a in SSH { args.push(a.clone()) }
+    // The user's shell on the server reads this line, and that can be any.
+    args.push(far.clone())
+    args.push("exec /bin/sh -c '$what' $file")
+    g.open(g.ssh, args, .MergeStdout)?
 }
 
-priv fn Gate.open(g: Gate, args: Vec<str>) -> std.sys.IoChild needs { std.sys.Process } fails { Unlinked } {
-    let cmd = std.sys.command(g.program)
+priv fn Gate.open(g: Gate, program: str, args: Vec<str>, stderr: std.sys.Stream) -> std.sys.IoChild needs { std.sys.Process } fails { Unlinked } {
+    let cmd = std.sys.command(program)
     for a in args { std.sys.arg(mut cmd, a) }
     cmd.env = .Some(g.env.clone())
-    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: false }
-    try { std.sys.spawn_io(cmd, options)? } catch { std.sys.IoError { .. } => fail Unlinked { why: "WSL couldn't be started" } }
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: stderr.clone(), own_group: false, reset_sigpipe: false }
+    try { std.sys.spawn_io(cmd, options)? } catch { std.sys.IoError { .. } => fail Unlinked { why: "${if program == g.ssh { "SSH" } else { "WSL" }} couldn't be started" } }
 }
 
 /// What WSL answers to `args`, or nothing when it fails.
 priv fn Gate.says(g: Gate, args: Vec<str>) -> str needs { std.sys.Process } {
     try {
-        let out = std.sys.IoChild.close(move g.open(args)?)?
+        let out = std.sys.IoChild.close(move g.open(g.wsl, args, .Null)?)?
         if out.status is std.sys.Exit.Code { code: 0u8 } { std.text.trim(out.stdout) } else { "" }
     } catch { Unlinked { .. } => "", std.sys.IoError { .. } => "" }
 }
@@ -157,52 +184,91 @@ fn State.real(s: State, v: fleam.Volume) -> fleam.Volume {
     v
 }
 
-/// Starts fleam in the distribution `far`, and puts it there first when it is not.
-fn Link.open(g: Gate, far: str) -> Link needs { std.sys.Process, std.sys.Fs, std.os.Libc, Kit, fleam.DiskSys } fails { Unlinked } {
-    let program = helper()
-    let name = "window-${fleam.VERSION}-${fleam.fnv(program.view_of())}"
+/// Starts fleam in `far`, and puts it there first when it is not, unless `stop` is set before that is done. A program for another system than this one is kept in `store`.
+fn Link.open(g: Gate, far: str, store: str, stop: std.sync.Atomic<bool>) -> Link needs { std.sys.Process, std.sys.Fs, std.os.Libc, Kit, fleam.DiskSys } fails { Unlinked } {
+    let (own, there) = (helper(), fleam.far_name(far))
+    let name = "window-${fleam.VERSION}-${fleam.fnv(own.view_of())}"
     for saved in [false, true] {
-        let child = g.shell(far, RUN, name)?
-        let l = Link { child: move child, wire: fleam.Wire.new() }
-        let why = try {
-            if l.word()? is .Hello { home } { l.home = home; return move l }
-            ""
-        } catch { Unlinked { why } => why }
+        let l = Link { far: far.clone(), child: move g.shell(far, RUN, name)?, wire: fleam.Wire.new() }
+        let said = l.greet(name, stop)
+        if l.home != "" { return move l }
+        // Nothing has begun there, and SSH can wait long for a server.
+        if stop.load(.Relaxed) { let Link { child, .. } = move l; std.sys.IoChild.abort(move child); fail Unlinked { why: "Stopped" } }
         l.close()
-        if saved || program.len() == 0u64 { fail Unlinked { why: if why == "" { "fleam couldn't be started in $far" } else { why } } }
+        if !said.starts_with("$name ") { fail Unlinked { why: if said == "" { "fleam couldn't be started in $there" } else { advised(plain(said), far) } } }
+        if saved { break }
+        let program = program_for(std.text.trim(said[name.len()..]), own, store)?
         let child = g.shell(far, PUT, name)?
-        let put = try { child.write_all(program.view_of())?; true } catch { std.sys.IoError { .. } => false }
+        let (put, sent) = (true, 0u64)
+        while put && sent < program.len() {
+            if stop.load(.Relaxed) { std.sys.IoChild.abort(move child); fail Unlinked { why: "Stopped" } }
+            let to = std.num.min(sent + 65536u64, program.len())
+            put = try { child.write_all(program.view_of()[sent..to])?; true } catch { std.sys.IoError { .. } => false }
+            sent = to
+        }
         let status: Option<std.sys.Output> = try { .Some(std.sys.IoChild.close(move child)?) } catch { std.sys.IoError { .. } => .None }
+        if put && status is .Some(out) && out.status is std.sys.Exit.Code { code: 0u8 } { continue }
         let said = if status is .Some(out) { std.text.trim(out.stdout) } else { "" }
-        if said != "" { fail Unlinked { why: plain(said) } }
-        if !put || !(status is .Some(out) && out.status is std.sys.Exit.Code { code: 0u8 }) { fail Unlinked { why: "fleam couldn't be saved in $far" } }
+        let lines = said.split("\n")
+        fail Unlinked { why: if said == "" { "fleam couldn't be saved in $there" } else { plain(lines[if fleam.is_server(far) { lines.len() - 1u64 } else { 0u64 }]) } }
     }
-    fail Unlinked { why: "" }
+    fail Unlinked { why: "fleam couldn't be saved in $there" }
+}
+
+/// Waits for fleam to answer there and takes in where the home folder is. When it does not, answers the line that says why: the first one of WSL, and the last
+/// one of SSH, which explains itself before. A shell can also greet the user, whatever for.
+priv fn Link.greet(mut l: Link, name: str, stop: std.sync.Atomic<bool>) -> str {
+    let said = ""
+    loop {
+        let line = try { l.line(stop)? } catch { Unlinked { .. } => return said }
+        let word: Option<fleam.Word> = try { .Some(std.json.decode<fleam.Word>(line)?) } catch { std.json.Bad { .. } => .None }
+        if word is .Some(.Hello { home }) { l.home = home.clone(); return "" }
+        if line.starts_with("$name ") || line.starts_with(USAGE) { return line }
+        if std.text.trim(line) != "" && (said == "" || fleam.is_server(l.far)) { said = line }
+    }
+}
+
+/// How SSH answers an address that it cannot read.
+priv const USAGE: str = "usage: ssh"
+
+/// What SSH says, with what the user can do about it.
+priv fn advised(why: str, far: str) -> str {
+    if why.starts_with(USAGE) { return "SSH can't read this address" }
+    if why.contains("Permission denied") { "$why. fleam can't ask for a password: set up a key, or add yours to ssh-agent" }
+    else if why == "Host key verification failed" { "$why. To check the key, run in a terminal: ssh $far" }
+    else { why.clone() }
 }
 
 /// Ends the run. It first saves what it knows about changes that it made.
 fn Link.close(move l: Link) needs { std.sys.Process } { let Link { child, .. } = move l; let _ = try std.sys.IoChild.close_exit(move child); () }
 
 fn Link.ask(mut l: Link, r: fleam.Request, after: [u8]) fails { Unlinked } {
-    try { l.child.write_all("${std.json.encode(r)}\n")?; l.child.write_all(after)? } catch { std.sys.IoError { .. } => fail Unlinked { why: "WSL has stopped" } }
+    try { l.child.write_all("${std.json.encode(r)}\n")?; l.child.write_all(after)? } catch { std.sys.IoError { .. } => fail l.ended() }
 }
+
+priv fn Link.ended(l: Link) -> Unlinked { Unlinked { why: if fleam.is_server(l.far) { "The connection to ${fleam.far_name(l.far)} ended" } else { "WSL has stopped" } } }
 
 /// Reads what is there, or waits a moment for it.
 priv fn Link.read(mut l: Link) fails { Unlinked } {
     let n = try { l.child.read_stdout_within(mut l.wire.came, fleam.NS / 20u64)? } catch {
         std.sys.IoError { kind, .. } => if kind is .TimedOut { return } else { 0u64 },
     }
-    // What is not from fleam is from WSL, which says why there is none.
-    if n == 0u64 { fail Unlinked { why: if l.wire.came.len() > 0u64 { std.text.from_utf8_lossy(l.wire.came.view_of()) } else { "WSL has stopped" } } }
+    if n == 0u64 { fail l.ended() }
 }
 
-/// The next thing that fleam says there.
-priv fn Link.word(mut l: Link) -> fleam.Word fails { Unlinked } {
+/// The next line that comes, or what is left at the end.
+priv fn Link.line(mut l: Link, stop: std.sync.Atomic<bool>) -> str fails { Unlinked } {
     loop {
-        if l.wire.line() is .Some(line) {
-            return try { std.json.decode<fleam.Word>(line)? } catch { std.json.Bad { .. } => fail Unlinked { why: plain(line) } }
-        }
-        l.read()?
+        if stop.load(.Relaxed) { fail Unlinked { why: "Stopped" } }
+        if l.wire.line() is .Some(line) { return line }
+        try { l.read()? } catch { Unlinked { why } => {
+            // What came before is there too, until all of it is taken.
+            let lines = std.text.from_utf8_lossy(l.wire.came.view_of()).split("\n")
+            l.wire = fleam.Wire.new()
+            let rest = lines[lines.len() - 1u64].clone()
+            if rest == "" { fail Unlinked { why } }
+            return rest
+        } }
     }
 }
 
@@ -237,11 +303,11 @@ fn Link.tree(mut l: Link, len: u64) -> std.ReadMap fails { Unlinked } {
     }
 }
 
-/// Asks the distribution `far` for one thing, about `tree` if it is about one.
+/// Asks `far` for one thing, about `tree` if it is about one.
 fn Desk.ask_far(d: Desk, far: str, r: fleam.Request, tree: [u8], stop: std.sync.Atomic<bool>) -> fleam.Word
     needs { std.sys.Process, std.sys.Fs, std.os.Libc, Kit, fleam.DiskSys } fails { Unlinked }
 {
-    let l = Link.open(d.gate, far)?
+    let l = Link.open(d.gate, far, d.store, stop)?
     defer l.close()
     l.ask(r, b"")?
     l.hear(d, stop, tree)?

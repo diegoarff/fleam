@@ -107,7 +107,7 @@ struct Note {
 }
 
 struct State {
-    /// The place shown: the folder that was read, on this computer or in the distribution of WSL `far`. Every other path here is one there.
+    /// The place shown: the folder that was read, on this computer or in `far`, a distribution of WSL or a server. Every other path here is one there.
     path: str
     far: str = ""
     /// How large the window is, in points of text at 100 %.
@@ -123,6 +123,8 @@ struct State {
     disks: Vec<fleam.Disk> = []
     /// The disks of the distributions of WSL, whether somebody is asking about them now, and those in the tree that is shown.
     vdisks: Vec<Vdisk> = []
+    /// The servers that the window has shown, at most five, the newest first.
+    servers: Vec<str> = []
     weighing: bool = false
     held: Vec<Slab> = []
     /// Whether `path` was not there any more when that was last looked at.
@@ -543,11 +545,12 @@ priv fn still_there(was: fleam.Tree, now: fleam.Tree, dirs: Vec<u32>) -> Vec<u32
 /// Goes to the start of a list that is another one from now on.
 fn State.top(mut s: State) { s.rows.cursor = .None; s.rows.spot = 0u64; s.rows.scroll = 0.0; s.rows.leap += 1u64 }
 
-/// The places to go to: each disk, and the home folder.
+/// The places to go to: each disk, the home folder, and the servers.
 fn State.goals(s: State) -> Vec<str> {
     let out: Vec<str> = []
     for d in s.disks { out.push(d.at.clone()) }
     if !out.contains(s.own_home) { out.push(s.own_home.clone()) }
+    for far in s.servers { out.push(fleam.placed(far, "/")) }
     out
 }
 
@@ -995,9 +998,10 @@ fn State.on_tree(mut s: State, t: fleam.Tree, msg: Msg) {
             }
         },
         .Stop => if s.can_stop() { s.work.stopping = true; s.want.push(.Stop) },
+        .Show | .View if fleam.is_server(s.far) => s.say("Files on a server can't be opened from here.", false),
         .Show => s.want.push(.Show { path: s.address(fleam.hit_path(t, s.about() ?? fleam.Hit.Dir { dir: s.dir })) }),
         // Only what cannot run.
-        .View => if s.about() is .Some(h) && photo_of(t, h) is .Some(_) {
+        .View => if s.about() is .Some(h) && s.photo_of(t, h) is .Some(_) {
             s.want.push(.View { path: s.address(fleam.hit_path(t, h)) })
         } else {
             s.say("Only images, videos, and PDFs can be opened directly. Press E to show others in ${files_name()}.", false)

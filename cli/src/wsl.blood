@@ -1,12 +1,21 @@
-/// The distributions of WSL on this Windows, and how a path says that it is in one.
+/// The distributions of WSL on this Windows, and how a path says that it is in one, or on a server that SSH leads to.
 namespace fleam
 
 /// How Windows itself names the disks of distributions. The first is what this program writes.
 const SHARES: [str; 2] = ["//wsl.localhost/", "//wsl$$/"]
 
-/// The distribution that `place` is in and the path there, or an empty name and `place` as it is.
+/// How the address of a server starts. Its name can have a user and a port, as in `ssh://ana@example.org:2222/srv`, or be one from the user's settings for SSH.
+priv const SERVER: str = "ssh://"
+
+/// Whether `far` is a server, and not a distribution.
+pub fn is_server(far: str) -> bool { far.starts_with(SERVER) }
+
+/// `far` as people call it.
+pub fn far_name(far: str) -> str { if is_server(far) { far[SERVER.len()..].clone() } else { far.clone() } }
+
+/// The distribution or the server that `place` is in and the path there, or an empty name and `place` as it is. A server has [[SERVER]] in its name.
 pub fn parted(place: str) -> (str, str) {
-    for share in SHARES {
+    for share in [SHARES[0], SHARES[1], SERVER] {
         if place.len() <= share.len() || !alike(place[..share.len()], share) { continue }
         let rest = place[share.len()..].clone()
         let name = rest.split("/")[0].clone()
@@ -14,15 +23,15 @@ pub fn parted(place: str) -> (str, str) {
         let path = rest[name.len()..].clone()
         // A path from the home folder, which is known only there.
         if path == "/~" || path.starts_with("/~/") { path = path[1u64..].clone() }
-        return (name, if path == "" { "/" } else { path })
+        return (if share == SERVER { "$SERVER$name" } else { name }, if path == "" { "/" } else { path })
     }
     ("", place.clone())
 }
 
-/// `path` in the distribution `far`, written so that it stands for itself; as it is without one.
-pub fn placed(far: str, path: str) -> str { if far == "" { path.clone() } else { "${SHARES[0]}$far${if path.starts_with("~") { "/" } else { "" }}$path" } }
+/// `path` in `far`, written so that it stands for itself; as it is without one.
+pub fn placed(far: str, path: str) -> str { if far == "" { path.clone() } else { "${if is_server(far) { "" } else { SHARES[0].clone() }}$far${if path.starts_with("~") { "/" } else { "" }}$path" } }
 
-/// Those of the folders `all` that are in the distribution `far`, as paths there; without one, all that are in none.
+/// Those of the folders `all` that are in `far`, as paths there; without one, all that are in none.
 pub fn within(all: Vec<str>, far: str) -> Vec<str> {
     let out: Vec<str> = []
     for place in all { let (name, path) = parted(place); if name == far { out.push(path) } }

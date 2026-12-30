@@ -28,7 +28,12 @@ fn short(s: State, path: str) -> str {
     if path == s.home { "Home" } else if path.starts_with("${s.home}/") { "~${std.text.from_utf8_lossy(b[s.home.len()..])}" } else { path.clone() }
 }
 
-fn root_name(s: State) -> str { if s.path == s.home { if s.far == "" { "Home" } else { "${s.far} home" } } else if s.path == "/" { if s.far == "" { "This computer" } else { s.far.clone() } } else { std.path.file_name(s.path) ?? s.path } }
+fn root_name(s: State) -> str {
+    let there = fleam.far_name(s.far)
+    if s.path == s.home { if s.far == "" { "Home" } else { "$there home" } }
+    else if s.path == "/" { if s.far == "" { "This computer" } else { there } }
+    else { "${if s.far == "" { "" } else { "$there: " }}${std.path.file_name(s.path) ?? s.path}" }
+}
 
 fn name_of(s: State, t: fleam.Tree, d: u32) -> str {
     if d == 0u32 { root_name(s) } else if is_games(t, d) { "Steam games" } else if s.is_home(t, d) { "Home" } else if t.parent(d) == 0u32 && s.path == "/" && t.name(d).eq(b"home") { "/home" } else { shown(t.name(d)) }
@@ -304,6 +309,9 @@ priv fn header(s: State, c: Look, t: fleam.Tree, now: u64, w: f32, narrow: bool,
             // In a narrow window that is only the folder shown, and the way back is in front of it.
             let tight = narrow && s.dir != 0u32
             let alone = narrow && tight
+            // Without the root, nothing else says that this is another system.
+            let there = if alone && s.far != "" { fit("${fleam.far_name(s.far)}:", c.title, 72.0, true) } else { "" }
+            if there != "" { room -= wide(there, c.title) + 6.0 }
             // How large it is, and how much of that is on the map.
             let plus = if rough { "+" } else { "" }
             let size = "${s.filter.says(t, .Dir { dir: s.dir }, true)}$plus"
@@ -315,7 +323,7 @@ priv fn header(s: State, c: Look, t: fleam.Tree, now: u64, w: f32, narrow: bool,
                 size = "${s.filter.says(t, .Dir { dir: s.dir }, false)}$plus"
             }
             // Alone, the name matters more.
-            if alone && wide(size, c.small) + wide(name_of(s, t, s.dir), c.title) + 52.0 > room { size = "" }
+            if narrow && wide(size, c.small) + wide(name_of(s, t, s.dir), c.title) + if alone { 52.0 } else { 70.0 } > room { size = "" }
             if size != "" { room -= wide(size, c.small) + 12.0 }
             let root = fit(root_name(s), c.title, std.num.max(room - 40.0, 60.0), true)
             // The folder shown always has its name; the root gives way to it.
@@ -357,6 +365,7 @@ priv fn header(s: State, c: Look, t: fleam.Tree, now: u64, w: f32, narrow: bool,
                     v.text("cut", "…", v.style(ink(c.text, c.dim)))
                 }
             }
+            if there != "" { v.text("there", there, v.style(ui.Style { font: c.title, color: .Some(c.dim), pad: ui.Insets { right: 6.0 } })) }
             for i in 0..steps.len() {
                 let d = steps[steps.len() - 1u64 - i]
                 v.row_at("step", d.to_u64(), ui.Box { w: .Hug, align: .Center, gap: 1.0 }) { mut v =>
@@ -1285,12 +1294,12 @@ priv fn other(s: State, c: Look, w: f32, mut v: ui.View<Msg>) {
             radius: c.corner(6.0),
             pad: ui.Insets.xy(8.0, 6.0),
         })
-        v.field("path", "Or enter a path", s.typed, ui.FieldSpec { w: px(w - 20.0), h: px(32.0), style }, |move text| Msg.Typed { text })
+        v.field("path", "Path, or ssh://server", s.typed, ui.FieldSpec { w: px(w - 20.0), h: px(32.0), style }, |move text| Msg.Typed { text })
         if s.wrong != "" { v.text("wrong", s.wrong, v.style(ink(c.small, c.blood))) }
     }
 }
 
-/// The disks and the home folder, to go to; with `keys` the arrows choose one, after that many other rows. The disk of the place shown has `free` bytes left, when that is known.
+/// The [[State.goals]], to go to; with `keys` the arrows choose one, after that many other rows. The disk of the place shown has `free` bytes left, when that is known.
 priv fn place_rows(s: State, c: Look, w: f32, free: u64, keys: Option<u64>, mut v: ui.View<Msg>) {
     let (goals, here) = (s.goals(), disk_of(s) ?? "")
     for i in 0..goals.len() {
@@ -1316,7 +1325,8 @@ priv fn place_rows(s: State, c: Look, w: f32, free: u64, keys: Option<u64>, mut 
             gap: 7.0,
         }) { mut v =>
             v.on_click(Msg.Place { path: path.clone() })
-            let name = if path == "/" { "This computer" } else if path == s.own_home { "Home" } else if room is .Some(r) && r.total == 0u64 { label } else if label != "" { fit("$label ($path)", c.title, w * 0.5, false) } else { path.clone() }
+            let server = if fleam.is_server(path) { fleam.far_name(fleam.parted(path).0) } else { "" }
+            let name = if server != "" { server } else if path == "/" { "This computer" } else if path == s.own_home { "Home" } else if room is .Some(r) && r.total == 0u64 { label } else if label != "" { fit("$label ($path)", c.title, w * 0.5, false) } else { path.clone() }
             let rest = w - wide(name, c.title) - 52.0
             let says = if room is .Some(r) && r.total == 0u64 {
                 // Of a distribution of WSL only the size of its disk is known.
@@ -1324,7 +1334,7 @@ priv fn place_rows(s: State, c: Look, w: f32, free: u64, keys: Option<u64>, mut 
             } else if room is .Some(r) {
                 let whole = "${bytes(r.avail)} free of ${bytes(r.total)}"
                 if wide(whole, c.small) <= rest { whole } else { "${bytes(r.avail)} free" }
-            } else { path.clone() }
+            } else if server != "" { "SSH" } else { path.clone() }
             v.row("top", ui.Box { w: px(w - 20.0), justify: .SpaceBetween, align: .Center }) { mut v =>
                 v.row("which", ui.Box { w: .Hug, align: .Center, gap: 7.0 }) { mut v =>
                     v.text("name", fit(name, c.title, w - 120.0, true), v.style(ink(c.title, c.ink)))
@@ -1359,12 +1369,12 @@ priv fn lost(s: State, c: Look, vp: ui.Size, mut v: ui.View<Msg>) {
         v.col("words", ui.Box { w: px(w), gap: 10.0 }) { mut v =>
             logo(mut v, 44.0, c.red, c.canvas)
             v.spacer("room", px(1.0), px(4.0))
-            v.text("why", s.lost, v.style(ink(c.big, c.ink)))
+            v.text_box("why", s.lost, px(w), .Hug, v.style(ink(c.big, c.ink)))
             v.text("where", fit(s.address(s.path), c.text, w, true), v.style(ink(c.text, c.dim)))
             v.row("then", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
                 if s.before.len() > 0u64 { push(mut v, c, "past", "Back", .Quiet, .Some(.Left), "", .Hug, Msg.Past) }
                 if s.after.len() > 0u64 { push(mut v, c, "future", "Forward", .Quiet, .Some(.Right), "", .Hug, Msg.Future) }
-                if s.lost == "Scan stopped" { push(mut v, c, "rescan", "Scan again", .Main, .Some(.Refresh), "", .Hug, Msg.Rescan) }
+                if s.lost == "Scan stopped" || s.far != "" { push(mut v, c, "rescan", "Try again", .Main, .Some(.Refresh), "", .Hug, Msg.Rescan) }
             }
             v.spacer("below", px(1.0), px(8.0))
             place_rows(s, c, w, 0u64, .Some(0u64), mut v)
@@ -1392,9 +1402,9 @@ priv fn first_scan(s: State, c: Look, vp: ui.Size, at: Pulse, mut v: ui.View<Msg
 priv fn measuring(s: State, c: Look, w: f32, at: Pulse, mut v: ui.View<Msg>) {
     let used: u64 = 0u64
     // How much there is to find is known for a whole disk only.
-    for d in s.disks { if s.path == d.at { used = d.volume.used } }
+    for d in s.disks { if s.far == "" && s.path == d.at { used = d.volume.used } }
     let share = if used == 0u64 { 0.0 } else { std.num.min((at.bytes.to_f64() / used.to_f64()).to_f32(), 1.0) }
-    v.text("what", if s.far != "" && at.seen == 0u64 { "Starting ${s.far}" } else { "Scanning ${if s.path == "/" && s.far == "" { "this computer" } else { fit(root_name(s), c.big, w - 130.0, true) }}" }, v.style(ink(c.big, c.ink)))
+    v.text("what", if s.far != "" && at.seen == 0u64 { if fleam.is_server(s.far) { "Connecting to ${fleam.far_name(s.far)}" } else { "Starting ${s.far}" } } else { "Scanning ${if s.path == "/" && s.far == "" { "this computer" } else { fit(root_name(s), c.big, w - 130.0, true) }}" }, v.style(ink(c.big, c.ink)))
     if used > 0u64 { v.stack("bar", ui.Box { w: px(w), h: px(6.0), style: v.style(ui.Style { bg: .Some(c.raised), radius: c.corner(3.0) }) }) { mut v =>
         let at = v.spring("share", share, motion.SETTLE)
         v.rect("done", ui.Box { style: v.style(ui.Style { bg: .Some(c.ink), radius: c.corner(3.0) }), w: px(std.num.max(w * at, 6.0)), h: px(6.0) })

@@ -63,7 +63,7 @@ priv fn Gauge.read(mut g: Gauge, mut s: State, desk: Desk, now: u64) {
     g.at.items = if s.works() { desk.sweep.items.load(.Relaxed) } else { 0u64 }
     g.at.freed = if s.works() { desk.sweep.freed.load(.Relaxed) } else { 0u64 }
     g.at.free = s.free
-    // A distribution that is asked never rests. What is free there comes with each answer.
+    // A distribution of WSL that is asked never rests. What is free there comes with each answer.
     if s.far != "" && !s.lists_disks() { return }
     if s.measuring == 0u64 && now > g.measured + if s.works() { fleam.NS / 5u64 } else { if s.lists_disks() { fleam.NS } else { 10u64 * fleam.NS } } {
         g.measured = now
@@ -197,7 +197,7 @@ fn run(mut s: State, args: Args, mut ledger: Ledger, desk: Desk) needs { std.tas
             new = s.colors is .Blood && scene.screens.make(fine, mut w)
         }
         scene.album.fit(fine)
-        scene.album.off = s.settings.previews == "off"
+        scene.album.off = s.settings.previews == "off" || fleam.is_server(s.far)
         if new { fresh = true; r.invalidate_all() }
         if s.drawn(if got is .Some(a) { .Some(a.tree()) } else if rough.tree is .Some(a) { .Some(a.tree()) } else { .None }, scene, r.ringed(ui.app.MAIN)) { r.invalidate_all() }
         let shape = if s.grip is .Off { ui.PointerCursor.Default } else if s.is_below() { ui.PointerCursor.ResizeNS } else { ui.PointerCursor.ResizeEW }
