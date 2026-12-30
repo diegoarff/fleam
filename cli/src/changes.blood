@@ -3,6 +3,33 @@ namespace fleam
 
 /// The newest version first. A line with `##` starts a version and one with `###` a kind of change; each `-` is a change on one line.
 pub const CHANGES: str = r#"
+## 0.4.0 (2026-12-30)
+
+### New
+
+- The window looks into Linux servers over SSH and cleans them up. Enter an address such as `ssh://ana@example.org` where you choose a folder. It uses the keys and settings of your own SSH.
+- A switch in the settings of the window adds fleam to the Start menu of Windows, or to the app menu of Linux.
+- "Clean up" lists the disks inside the folder shown that are not counted, and opens them.
+- `fleam clean` finds caches that an environment variable moved, such as `CARGO_HOME`, `UV_CACHE_DIR` or `HF_HOME`.
+- `fleam clean` knows the folders that Cargo builds in outside a project, such as the one that `CARGO_TARGET_DIR` names.
+
+### Faster
+
+- A refresh of a saved scan takes about a fifth less time.
+
+### Safer
+
+- fleam installs only new versions that have its signature. So nobody who gets into the releases on GitHub can pass another program off as fleam.
+- fleam leaves the apps that Flatpak installed for one user to Flatpak.
+
+### Fixed
+
+- In a narrow window, the name of the place shown is no longer cut short for its size.
+
+### Note
+
+- fleam is now built with Blood 0.0.28.
+
 ## 0.3.2 (2026-12-27)
 
 ### Fixed
