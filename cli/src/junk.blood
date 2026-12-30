@@ -91,6 +91,14 @@ priv fn is_away(path: [u8]) -> bool {
     std.bytes.find(path, 0u64, path.len, b"/.") < path.len || std.bytes.find(path, 0u64, path.len, b"/AppData/") < path.len
 }
 
+/// Whether the folder at `path` is for what users build themselves: in the home directory, but not where programs are installed or where container
+/// images are, which both hold what was built and cannot build it again.
+priv fn is_own(path: [u8], home: [u8]) -> bool {
+    if !path.starts_with(home) { return false }
+    let rest = path[home.len..]
+    rest.len == 0u64 || rest.eq(b"/.cache") || rest.starts_with(b"/.cache/") || (rest[0u64] == '/' && !is_away(rest))
+}
+
 /// The length of the path prefix of `dir` that is its project: the git checkout around it, or `dir` itself when it has a lockfile and
 /// neither [[is_away]] nor is the home directory. `None` when it is no project.
 priv fn project(root: std.os.DirFd, mut buf: std.bytes.Bytes, dir: [u8], home: [u8]) -> Option<u64> needs { std.os.Libc, DiskSys } {
@@ -321,8 +329,8 @@ priv fn match_rule(t: Tree, d: u32, slash: std.os.DirFd, mut buf: std.bytes.Byte
     if is_cargo(slash, mut buf, own.view_of()) {
         let rule = rule_at(.Tagged { file: CARGO })
         if workplace(slash, mut buf, up.view_of(), home) is .Some(len) { return .Some(junk_of(t, d, rule, up.view_range(0u64, len), mut last)) }
-        // Beside its source or in a clone, it belongs to an installed program. Anywhere else it is for projects that it does not name.
-        if around is .None && !exists(slash, mut buf, up.view_of(), b"Cargo.toml") { return .Some(Junk { active: std.num.max(t.newest(d), 1u32), ..alone(d, rule) }) }
+        // Beside its source or in a clone, it belongs to an installed program. Elsewhere it is for projects that it does not name.
+        if around is .None && !exists(slash, mut buf, up.view_of(), b"Cargo.toml") && is_own(up.view_of(), home) { return .Some(Junk { active: std.num.max(t.newest(d), 1u32), ..alone(d, rule) }) }
     }
     .Some(junk_of(t, d, rule_at(.Tagged { file: "" }), up.view_range(0u64, around ?? 0u64), mut last))
 }
