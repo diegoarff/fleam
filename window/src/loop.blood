@@ -280,7 +280,7 @@ priv fn State.start(mut s: State, want: Want, mut got: Option<fleam.Answer>, mut
         },
         .Toss { hits } => if got is .Some(a) { s.change(a, desk, .Tossing { count: hits.len() }, .Go { picks: [], marks: hits.clone(), seen: 0u64 }, 0u64) },
         .Undo { moved } => if got is .Some(a) {
-            let back = if moved.len() > 0u64 { moved.clone() } else { s.undo.try_pop() ?? return }
+            let back = if moved.len() > 0u64 { moved.clone() } else { (try { s.undo.remove(s.last_trip() ?? return)? } catch { std.NotFound { .. } => return }).moved }
             s.change(a, desk, .Returning, .Back { moved: back }, 0u64)
         },
     }

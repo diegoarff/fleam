@@ -198,8 +198,8 @@ struct State {
     stage: Stage = .Choose
     items: Vec<Leaving> = []
     left: Vec<fleam.CleanRow> = []
-    /// What each trip to the trash took, the last one at the end.
-    undo: Vec<Vec<fleam.Moved>> = []
+    /// The trips to the trash, the last one at the end.
+    undo: Vec<Trip> = []
     /// Which one in [[Work.queue]] Undo waits for, to put back what that moves to the trash; and the path of what came back, until the tree has it.
     undoes: Option<u64> = .None
     back: Option<str> = .None
@@ -334,13 +334,23 @@ fn State.about(s: State) -> Option<fleam.Hit> {
     if s.pick is .Some(h) { .Some(h) } else if s.rows.focus && s.rows.cursor is .Some(item) { hit_at(item) } else { .None }
 }
 
+/// What went to the trash at once, on this computer or in `far`.
+struct Trip { far: str, moved: Vec<fleam.Moved> }
+
+/// The last trip to the trash in the system that is shown.
+fn State.last_trip(s: State) -> Option<u64> {
+    let last: Option<u64> = .None
+    for i in 0..s.undo.len() { if s.undo[i].far == s.far { last = .Some(i) } }
+    last
+}
+
 /// Forgets how to put back what was at `path` in the trash, or in it.
 fn State.forget(mut s: State, path: str) {
-    let undo: Vec<Vec<fleam.Moved>> = []
-    for all in s.undo {
+    let undo: Vec<Trip> = []
+    for trip in s.undo {
         let rest: Vec<fleam.Moved> = []
-        for m in all { if m.now != path && !m.now.starts_with("$path/") { rest.push(m.clone()) } }
-        if rest.len() > 0u64 { undo.push(rest) }
+        for m in trip.moved { if trip.far != s.far || (m.now != path && !m.now.starts_with("$path/")) { rest.push(m.clone()) } }
+        if rest.len() > 0u64 { undo.push(Trip { far: trip.far.clone(), moved: rest }) }
     }
     s.undo = undo
 }
@@ -755,7 +765,7 @@ fn State.on(mut s: State, t: Option<fleam.Tree>, msg: Msg) {
                 s.load.goal = goal
                 s.load.cleared = .None
                 if t is .Some(t) { s.tally(t); s.say("Selected again.", false) }
-            } else if s.undo.len() > 0u64 {
+            } else if s.last_trip() is .Some(_) {
                 s.note = Note {}
                 s.want.push(.Undo { moved: [] })
             } else if s.known.thrown_count > 0u64 {
@@ -817,6 +827,8 @@ fn State.move_to(mut s: State, place: str) {
     s.awaits = .None
     if s.any() { s.say("Selection in ${root_name(s)} cleared.", false) }
     let (far, path) = fleam.parted(place)
+    // What there is to undo stays there.
+    if far != s.far { s.note.offers = false; s.word.offers = false }
     s.home = if far == "" { s.own_home.clone() } else if far == s.far { s.home.clone() } else { "~" }
     s.far = far
     s.ahead = 0i64

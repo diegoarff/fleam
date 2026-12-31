@@ -67,9 +67,9 @@ linear enum News {
     Compared { groups: Vec<Vec<u64>>, visit: u64 }
     /// The folders that cannot go now, and why; when that was found out, and for which question.
     Checked { holds: Vec<(u32, fleam.CleanRow)>, at: u64, no: u64 }
-    /// What became of a deletion, and what is free after it.
-    Gone { gone: fleam.Gone, free: u64 }
-    Back { moved: Vec<fleam.Moved>, left: Vec<fleam.Moved>, free: u64 }
+    /// What became of a deletion in `far`, and what is free after it.
+    Gone { gone: fleam.Gone, free: u64, far: str }
+    Back { moved: Vec<fleam.Moved>, left: Vec<fleam.Moved>, free: u64, far: str }
     /// The saved trees say what became of all changes so far.
     Settled
     /// `ntfs` says whether fleam can read the file table of the disk.
@@ -349,12 +349,12 @@ priv fn Desk.change_here(d: Desk, move c: Change, move open: Option<Open>) -> Op
         .Go { picks, marks, seen } => {
             let gone = fleam.reclaim(got, home, picks, settings.idle_days, settings.keep, marks, .Some(seen), fleam.WORKERS, d.sweep)
             touched = gone.touched.clone()
-            d.tell(News.Gone { gone, free: room(got) })
+            d.tell(News.Gone { gone, free: room(got), far: "" })
         },
         .Back { moved } => {
             let (left, there) = fleam.restore(moved)
             for path in there { if fleam.at_path(got.tree(), path) is .Some(d) { touched.push(d) } }
-            d.tell(News.Back { moved, left, free: room(got) })
+            d.tell(News.Back { moved, left, free: room(got), far: "" })
         },
     }
     if move open is .Some(o) {
@@ -388,8 +388,8 @@ priv fn Desk.change_far(d: Desk, move c: Change, move open: Option<Open>) -> Opt
         .Err(why) => why,
     }
     d.tell(match what {
-        .Go { picks, marks, .. } => News.Gone { gone: fleam.Gone { rows: refused(got.tree(), picks, marks, begun, why), moved: [], frees: freed, touched: [] }, free: got.volume.avail },
-        .Back { moved } => News.Back { moved: moved.clone(), left: moved.clone(), free: got.volume.avail },
+        .Go { picks, marks, .. } => News.Gone { gone: fleam.Gone { rows: refused(got.tree(), picks, marks, begun, why), moved: [], frees: freed, touched: [] }, free: got.volume.avail, far },
+        .Back { moved } => News.Back { moved: moved.clone(), left: moved.clone(), free: got.volume.avail, far },
     })
     .None
 }
@@ -412,8 +412,8 @@ priv fn Link.make(mut l: Link, d: Desk, got: fleam.Answer, settings: fleam.Setti
         .Back { moved } => .Back { of, moved: moved.clone() },
     }, b"")?
     match l.hear(d, d.sweep.stop, got.image.view_of())? {
-        .Gone { gone, free } => News.Gone { gone, free },
-        .Back { left, free } => News.Back { moved: if what is .Back { moved } { moved.clone() } else { [] }, left, free },
+        .Gone { gone, free } => News.Gone { gone, free, far: l.far.clone() },
+        .Back { left, free } => News.Back { moved: if what is .Back { moved } { moved.clone() } else { [] }, left, free, far: l.far.clone() },
         _ => fail Unlinked { why: "" },
     }
 }
@@ -505,9 +505,8 @@ priv fn Desk.judge_far(d: Desk, far: str, paths: Vec<str>, repositories: Vec<str
                 .Judged { tree } => { let _ = left.remove(tree.path); d.tell(News.Judged { tree, visit }) },
                 .Stale { list } => {
                     // The user runs these commands, so they are made here.
-                    let own: Vec<fleam.Stale> = []
-                    for g in list { own.push(fleam.Stale { prune: if g.prune is .Some(_) { fleam.prune_of(g.repository, false) } else { .None }, ..g.clone() }) }
-                    d.tell(News.Stale { list: own, visit })
+                    for i in 0..list.len() { if list[i].prune is .Some(_) { list[i].prune = fleam.prune_of(list[i].repository, false) } }
+                    d.tell(News.Stale { list, visit })
                     return
                 },
                 _ => fail Unlinked { why: "" },
