@@ -828,6 +828,7 @@ fn State.move_to(mut s: State, place: str) {
     s.items = []
     s.left = []
     s.awaits = .None
+    s.opening = false
     let (far, path) = fleam.parted(place)
     // What was said there is not about this place.
     if far != s.far { s.note = Note {}; s.word = Note { no: s.word.no } }

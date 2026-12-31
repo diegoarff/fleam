@@ -228,7 +228,9 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
             // The scan that still runs would find less than the one just saved, and ends for this one.
             if how is .Scanned { s.want.push(.Look { max_age: fleam.ANY_AGE }) }
         },
-        .Removing { name, path, ok } => {
+        .Removing { name, path, ok, visit } => {
+            // The app is not where the user went meanwhile.
+            if visit != s.visit { if !ok { s.say("Couldn't open the $name uninstaller.", true) }; return move got }
             if std.mem.replace(mut s.opening, false) { s.dialog = .None }
             if ok {
                 s.say("Waiting for $name uninstaller to finish.", false)
@@ -358,7 +360,7 @@ priv fn State.came(mut s: State, gone: fleam.Gone, did: Doing, back: bool, halte
     s.word.free = s.free
     s.keep_word()
     s.note.offers = gone.moved.len() > 0u64 && !back
-    if gone.moved.len() > 0u64 && back { s.want.push(.Undo { moved: [] }) }
+    if gone.moved.len() > 0u64 && back { s.want.push(.Undo { moved: gone.moved.clone() }) }
 }
 
 /// Says what became of putting `moved` back; `left` had to stay.
