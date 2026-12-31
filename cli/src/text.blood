@@ -59,11 +59,32 @@ fn many(n: u64, one: str) -> str { if n == 1u64 { "1 $one" } else { "${count(n)}
 /// How many bytes of `b` from `i` on are one character that does not show, or that would reorder the ones around it; 0 for any other.
 pub fn odd_at(b: [u8], i: u64) -> u64 {
     if b[i] < 0x20u8 || b[i] == 0x7Fu8 { return 1u64 }
-    if b[i] == 0xC2u8 && i + 1u64 < b.len && b[i + 1u64] < 0xA0u8 { return 2u64 }
-    if b[i] != 0xE2u8 || i + 2u64 >= b.len { return 0u64 }
+    if i + 1u64 < b.len && ((b[i] == 0xC2u8 && (b[i + 1u64] < 0xA0u8 || b[i + 1u64] == 0xADu8)) || (b[i] == 0xD8u8 && b[i + 1u64] == 0x9Cu8)) { return 2u64 }
+    if (b[i] != 0xE2u8 && b[i] != 0xEFu8) || i + 2u64 >= b.len { return 0u64 }
     let (x, y) = (b[i + 1u64], b[i + 2u64])
-    // The marks of direction, and the line separators.
-    if (x == 0x80u8 && (y == 0x8Eu8 || y == 0x8Fu8 || (y >= 0xA8u8 && y <= 0xAEu8))) || (x == 0x81u8 && y >= 0xA6u8 && y <= 0xA9u8) { 3u64 } else { 0u64 }
+    if b[i] == 0xEFu8 { return if x == 0xBBu8 && y == 0xBFu8 { 3u64 } else { 0u64 } }
+    // The marks of direction, the line separators, and what has no width. Two of those stay, for scripts and pictures are written with them.
+    if (x == 0x80u8 && (y == 0x8Bu8 || y == 0x8Eu8 || y == 0x8Fu8 || (y >= 0xA8u8 && y <= 0xAEu8))) || (x == 0x81u8 && y >= 0xA0u8 && y <= 0xA9u8) { 3u64 } else { 0u64 }
+}
+
+/// `path` for the clipboard. A line break in a name would start whatever comes after it when somebody pastes it into a terminal, so a path with a character
+/// that does not show is one word for the shell instead, which reads as the same path.
+pub fn pasted(path: str) -> str {
+    let b: [u8] = path
+    let (out, plain) = (std.bytes.Bytes.new(), true)
+    out.push_str("$$'")
+    let i: u64 = 0u64
+    while i < b.len {
+        let odd = odd_at(b, i)
+        for x in b[i..i + odd] { plain = false; out.push_str("\\x"); out.push_hex(x.to_u64(), 2u64, .Lower) }
+        if odd == 0u64 {
+            if b[i] == '\'' || b[i] == '\\' { out.push_byte('\\') }
+            out.push_byte(b[i])
+        }
+        i += std.num.max(odd, 1u64)
+    }
+    out.push_byte('\'')
+    if plain { path.clone() } else { std.text.from_utf8_lossy(out.view_of()) }
 }
 
 /// `text` with a `?` for each such character, so that no name can steer the terminal.
@@ -77,6 +98,13 @@ fn shown(text: str) -> str {
         i += std.num.max(odd, 1u64)
     }
     std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Each line of `text` like that.
+fn shown_lines(text: str) -> str {
+    let out: Vec<str> = []
+    for line in text.split("\n") { out.push(shown(line)) }
+    std.text.join(out, "\n")
 }
 
 pub fn age(seconds: u64) -> str {

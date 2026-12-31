@@ -163,7 +163,7 @@ fn run(mut s: State, args: Args, mut ledger: Ledger, desk: Desk) needs { std.tas
         let ripe = guard.ripe(s, now)
         if std.mem.replace(mut gauge.at.ripe, ripe) != ripe { r.invalidate_all() }
         // On Wayland the first title stays the name of the program, by which a desktop finds `fleam.desktop`.
-        let title = if r.window_handle(ui.app.MAIN) == 0u64 { "fleam" } else { "${shown(if s.folder == s.path { root_name(s) } else { std.path.file_name(s.folder) ?? s.folder })} - fleam" }
+        let title = if r.window_handle(ui.app.MAIN) == 0u64 { "fleam" } else { "${if s.folder == s.path { root_name(s) } else { shown(std.path.file_name(s.folder) ?? s.folder) }} - fleam" }
         let more = r.next(
             mut s,
             { s, mut sh =>

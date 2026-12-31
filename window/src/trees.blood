@@ -28,6 +28,7 @@ fn State.ask_new(mut s: State, t: fleam.Tree) {
 fn State.judged(mut s: State, t: fleam.Tree, move w: fleam.Worktree) {
     let .Some(d) = fleam.worktree_at(t, s.known.worktrees, w.path) else { return }
     let _ = s.trees.asked.remove(d)
+    w.verdict = shown(w.verdict)
     s.trees.told.insert(d, move w)
     if s.stage is .Review { s.arrange(t) }
     if s.stage is .Review || s.tab is .Worktrees { s.relist(t) }
@@ -139,9 +140,9 @@ fn State.explain_worktree(s: State, d: u32) -> Told {
             },
         }
     }
-    let of = if w.repository == "" { "" } else { " of ${std.path.file_name(w.repository) ?? w.repository}" }
+    let of = if w.repository == "" { "" } else { " of ${shown(std.path.file_name(w.repository) ?? w.repository)}" }
     let on = if w.branch == "" { "" } else { ", on branch ${shown(w.branch)}" }
-    let locked = if w.locked is .Some(why) && why != "" { " Lock reason: $why." } else { "" }
+    let locked = if w.locked is .Some(why) && why != "" { " Lock reason: ${shown(why)}." } else { "" }
     Told {
         badge: if w.fate.is_safe() { "Safe to remove" } else { "Check first" },
         tone: if w.fate.is_safe() { .Good } else { .Care },

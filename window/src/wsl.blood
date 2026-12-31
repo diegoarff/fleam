@@ -75,8 +75,8 @@ fn Gate.new() -> Gate needs { std.sys.Env, fleam.DiskSys } {
     Gate { wsl: "${own}wsl.exe", ssh: if own == "" { "ssh" } else { "${own}OpenSSH\\ssh.exe" }, env }
 }
 
-/// A line that WSL or SSH says, without the point at its end.
-priv fn plain(line: str) -> str { let line = line.trim_end(); if line.ends_with(".") { line[..line.len() - 1u64].clone() } else { line.clone() } }
+/// A line that WSL or SSH says, to be read, without the point at its end.
+priv fn plain(line: str) -> str { let line = shown(line.trim_end()); if line.ends_with(".") { line[..line.len() - 1u64].clone() } else { line.clone() } }
 
 /// How the user's SSH leads to a server. Nobody is there to answer a question, and what else a connection is set up for is not for this one. A server that is gone
 /// is noticed after 15 seconds; see also [[Link.is_lost]]. What SSH says is only why it fails.

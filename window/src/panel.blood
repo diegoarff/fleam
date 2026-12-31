@@ -629,7 +629,7 @@ fn row_for(s: State, c: Look, t: fleam.Tree, l: Line) -> Row {
             let path = s.left[at].path
             // Where it is needs no second mention.
             let why = std.text.replace(s.left[at].why ?? "", "${std.path.parent(path) ?? ""}/", "")
-            let r = Row.new(short(s, path), sentence(why), bytes(s.left[at].frees))
+            let r = Row.new(short(s, path), sentence(shown(why)), bytes(s.left[at].frees))
             r.tail = true
             r.tone = .Care
             r
@@ -637,7 +637,7 @@ fn row_for(s: State, c: Look, t: fleam.Tree, l: Line) -> Row {
         .Stale { at } => {
             let gone = s.trees.stale[at]
             let r = Row.new(
-                "${many(gone.paths.len(), "worktree")} of ${std.path.file_name(gone.repository) ?? gone.repository}",
+                "${many(gone.paths.len(), "worktree")} of ${shown(std.path.file_name(gone.repository) ?? gone.repository)}",
                 if gone.prune is .Some(_) { "Copy git worktree prune command" } else { "No safe prune command" },
                 "",
             )
