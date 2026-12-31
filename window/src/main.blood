@@ -41,8 +41,8 @@ priv const TABS: [(str, Tab); 9] = [
 /// Applies what the workers found, and hands back the tree to show from now on.
 fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>, move item: News) -> Option<fleam.Answer> {
     if item is .Measured { .. } { s.measuring -= 1u64 }
-    let late = if item is .Tree { visit, look, .. } {
-        visit != s.visit || (look != s.looks && got is .Some(_))
+    let late = if item is .Tree { site, .. } {
+        site.visit != s.visit || (site.look != s.looks && got is .Some(_))
     } else if item is .Compared { visit, .. } {
         visit != s.visit
     } else if item is .Judged { visit, .. } {
@@ -62,7 +62,7 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
     // What is free is not on the map.
     if !(item is .Measured { .. }) { s.rev += 1u64 }
     match move item {
-        .Tree { got: next, no, home, found, ahead, .. } => {
+        .Tree { got: next, no, found, site } => {
             // A scan from while the disk changed may show what is gone. There is another one once that is over.
             if s.work.crossed && got is .Some(_) { s.busy = .No; fleam.Answer.release(move next); return move got }
             if s.work.crossed && !s.work.open { s.want.push(.Look { max_age: 0u64 }) }
@@ -70,8 +70,9 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
             s.no = no
             s.lost = ""
             s.path = std.text.from_utf8_lossy(next.tree().root())
-            s.home = home
-            s.ahead = ahead
+            s.home = site.home.clone()
+            s.ahead = site.ahead
+            let trouble = if s.far == "" { "" } else { s.kept_there(site) }
             if fleam.is_server(s.far) {
                 let all: Vec<str> = [s.far.clone()]
                 for far in s.servers { if far != s.far && all.len() < 5u64 { all.push(far.clone()) } }
@@ -127,6 +128,7 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
                 }
                 fleam.Answer.release(move old)
             }
+            if trouble != "" { s.say(trouble, true) }
             s.recheck(next.tree())
             return .Some(move next)
         },

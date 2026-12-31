@@ -688,13 +688,11 @@ fn choices(s: State, t: fleam.Tree, h: fleam.Hit) -> Vec<Choice> {
     }
     if s.stage is .Left { return rows }
     if h is .Dir { dir } && !s.in_trash(t, dir) {
-        let (path, keep) = (s.address(fleam.path_text(t, dir)), s.settings.keep.clone())
+        let (path, keep) = (fleam.path_text(t, dir), s.keep())
         let is = keep.contains(path)
         // What is in a protected folder is protected with it.
-        if is || !keep.any(|k: str| -> bool { path.starts_with("$k/") }) {
-            let words = fleam.without(keep, path)
-            if !is { words.push(path) }
-            rows.push(Choice { what: .Lock, label: if is { "Stop protecting" } else { "Protect from deletion" }, cap: "", does: Msg.Set { name: "keep", words: .Some(words) } })
+        if is || !keep.any(|k: str| -> bool { fleam.under(path, k) }) {
+            rows.push(Choice { what: .Lock, label: if is { "Stop protecting" } else { "Protect from deletion" }, cap: "", does: Msg.Protect { at: s.address(path), on: !is } })
         }
     }
     if s.app_of(t, h) is .Some(i) {

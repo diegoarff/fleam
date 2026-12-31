@@ -44,12 +44,13 @@ fn Ledger.follow(mut l: Ledger, mut s: State, at: u64, now: bool) -> bool needs 
 
 /// Does what `to` says from now on.
 priv fn State.adopt(mut s: State, move to: fleam.Settings) needs { std.sys.Process, fleam.DiskSys } {
+    let kept = s.keep()
     let was = std.mem.replace(mut s.settings, move to)
     if s.settings == was { return }
     s.rev += 1u64
     if s.settings.theme != was.theme { s.colors = colors_for(s.settings.theme) }
     // What counts as safe is found anew, and with it what is selected.
-    if s.settings.idle_days == was.idle_days && s.settings.keep == was.keep { return }
+    if s.settings.idle_days == was.idle_days && s.keep() == kept { return }
     s.load.checked = false
     if s.no > 0u64 { s.want.push(.Look { max_age: fleam.ANY_AGE }) }
 }
@@ -149,13 +150,15 @@ priv fn choices_of(s: State, c: Look, what: fleam.Setting, w: f32, mut v: ui.Vie
             }
         },
         .Folders => v.col("folders", ui.Box { w: px(w), gap: 4.0 }) { mut v =>
+            // Those that are saved where the place shown is, too.
+            for k in s.there { let at = s.address(k); if s.far != "" && !s.loose.contains(k) && !now.contains(at) { now.push(at) } }
             for i in 0..now.len() {
                 v.row_at("folder", i, ui.Box { w: px(w), h: px(30.0), align: .Center, justify: .SpaceBetween }) { mut v =>
                     v.row("which", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
                         icon(mut v, "sign", .Folder, 14.0, c.dim)
                         v.text("path", fit(short(s, now[i]), c.text, w - 60.0, true), v.style(ink(c.text, c.ink)))
                     }
-                    icon_button(mut v, c, "out", .Cross, "Stop protecting", "", false, .Set { name: name.clone(), words: .Some(fleam.without(now, now[i])) })
+                    icon_button(mut v, c, "out", .Cross, "Stop protecting", "", false, .Protect { at: now[i].clone(), on: false })
                 }
             }
             v.row("add", ui.Box { w: .Hug }) { mut v => push(mut v, c, "folder", "Add folder…", .Quiet, .Some(.Plus), "", .Hug, .Choose { to: name.clone() }) }

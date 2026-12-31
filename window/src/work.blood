@@ -17,8 +17,9 @@ struct Found {
 }
 
 /// A place to look at, on this computer or in `far`, a distribution of WSL or a server; how old what is known about it may be; and the number of the question. The clock there is
-/// `ahead` of the one here by so many nanoseconds.
-struct Site { far: str, path: str, home: str, keep: Vec<str>, how: fleam.Ask, visit: u64, look: u64, ahead: i64 = 0i64 }
+/// `ahead` of the one here by so many nanoseconds. The settings there are to protect the folders `keep`, and `loose` no longer; an answer has all that they
+/// protect as `keep`, and with it the `trouble` there was about that.
+struct Site { far: str, path: str, home: str, keep: Vec<str>, loose: Vec<str>, how: fleam.Ask, visit: u64, look: u64, ahead: i64 = 0i64, trouble: str = "" }
 
 /// Something to change on the disk. The rows are of `got`, the tree that the user saw, with its number `no`.
 linear struct Change { got: fleam.Answer, no: u64, far: str, home: str, settings: fleam.Settings, what: Act }
@@ -60,7 +61,7 @@ enum Errand {
 
 linear enum News {
     /// Each tree has its own number, and the home folder where it is and how far the clock is `ahead` there. For the first one of a place, `found` follows by itself.
-    Tree { got: fleam.Answer, no: u64, home: str, found: Option<Found>, visit: u64, look: u64, ahead: i64 }
+    Tree { got: fleam.Answer, no: u64, found: Option<Found>, site: Site }
     Found { found: Found, no: u64 }
     Copies { groups: Vec<Vec<u64>>, no: u64 }
     /// Which files of one of the [[Twins]] have the same bytes, by their names.
@@ -227,16 +228,16 @@ priv fn Desk.visit(d: Desk, site: Site, mut last: Last)
 {
     let l = Link.open(d.gate, site.far, d.store, d.meter.stop)?
     errdefer l.close()
-    l.ask(.Look { path: site.path.clone(), keep: site.keep.clone(), max_age: site.how.max_age }, d.meter.stop)?
-    let (len, dir, source, volume, now) = match l.hear(d, d.meter.stop, b"")? {
-        .Tree { len, dir, source, volume, now } => (len, dir, source, volume, now),
+    l.ask(.Look { path: site.path.clone(), keep: site.keep.clone(), loose: site.loose.clone(), max_age: site.how.max_age }, d.meter.stop)?
+    let (len, dir, source, volume, now, keep, trouble) = match l.hear(d, d.meter.stop, b"")? {
+        .Tree { len, dir, source, volume, now, kept, trouble } => (len, dir, source, volume, now, kept, trouble),
         .Failed { code } => fail std.os.Errno { code },
         _ => fail Unlinked { why: "" },
     }
     let ahead = now.to_i64() - std.sys.Clock.wall().ns
     let got = fleam.Answer.of(l.tree(len, d.meter.stop)?, dir, source, volume)
     if dir.to_u64() >= got.tree().dirs { fleam.Answer.release(move got); fail l.wrong() }
-    let there = Site { home: l.home.clone(), ahead, ..site.clone() }
+    let there = Site { home: l.home.clone(), ahead, keep, trouble, ..site.clone() }
     d.show(there, move got, .Some(move l), mut last)
 }
 
@@ -251,11 +252,11 @@ priv fn Desk.show(d: Desk, site: Site, move got: fleam.Answer, move link: Option
     let no = last.no
     // A saved tree is worth showing before everything about it is known; a live scan already shows its sketch.
     let quick = first && !(got.source is .Measured)
-    if quick { d.tell(News.Tree { got: got.twin(d.store), no, home: site.home.clone(), found: .None, visit, look: site.look, ahead: site.ahead }) }
+    if quick { d.tell(News.Tree { got: got.twin(d.store), no, found: .None, site: site.clone() }) }
     let found = d.find(got, site, move link)
     let (taken, sorted) = (dirs_of(found.junk), found.sorted.clone())
     for j in found.locked { taken.push(j.dir) }
-    d.tell(if quick { News.Found { found, no } } else { News.Tree { got: got.twin(d.store), no, home: site.home.clone(), found: .Some(found), visit, look: site.look, ahead: site.ahead } })
+    d.tell(if quick { News.Found { found, no } } else { News.Tree { got: got.twin(d.store), no, found: .Some(found), site: site.clone() } })
     if d.alikes.send(Alike { got: move got, no, far: site.far.clone(), sorted, taken }) is .Err(.Closed { item } | .Full { item }) { Alike.release(move item) }
 }
 

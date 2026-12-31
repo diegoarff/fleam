@@ -168,6 +168,11 @@ struct State {
     settings: fleam.Settings = fleam.Settings {}
     /// Why the file with them cannot be read, or empty. Until it can, nothing is deleted.
     unread: str = ""
+    /// The folders that the settings of fleam on the server or in the distribution shown protect, those that the user no longer wants there, and why
+    /// they could not be read or changed.
+    there: Vec<str> = []
+    loose: Vec<str> = []
+    trouble: str = ""
     /// Whether the menu of the system has an entry that starts this program.
     listed: bool = false
     colors: Colors = .Dark
@@ -576,7 +581,45 @@ fn State.is_windows(s: State) -> bool { std.os.target() is .Windows && s.far == 
 fn State.address(s: State, path: str) -> str { fleam.placed(s.far, path) }
 
 /// What the user wants to keep where the place shown is.
-fn State.keep(s: State) -> Vec<str> { fleam.within(s.settings.keep, s.far) }
+fn State.keep(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in s.there { if !s.loose.contains(k) { out.push(k.clone()) } }
+    for k in fleam.within(s.settings.keep, s.far) { if !out.contains(k) { out.push(k.clone()) } }
+    out
+}
+
+/// Protects the folder at the address `at`, or does so no longer. For another system this is saved there with the next look, and until then, or when it cannot be, here.
+priv fn State.protect(mut s: State, at: str, on: bool) {
+    let words = fleam.without(s.settings.keep, at)
+    if on { words.push(at.clone()) }
+    if words != s.settings.keep { s.want.push(.Set { name: "keep", words: .Some(words) }) }
+    let (far, path) = fleam.parted(at)
+    if far != "" && far == s.far {
+        let kept = s.keep()
+        s.trouble = ""
+        s.loose = fleam.without(s.loose, path)
+        // An answer that is still on its way can say that it is protected there.
+        if !on { s.loose.push(path) }
+        if s.keep() != kept { s.want.push(.Look { max_age: fleam.ANY_AGE }) }
+    }
+}
+
+/// Takes in what the settings protect where `site` is, and answers what the user has to know about that. What a server protects needs no place in the settings
+/// here. What is in WSL stays in them, because the command on Windows goes by these alone.
+fn State.kept_there(mut s: State, site: Site) -> str {
+    s.there = site.keep.clone()
+    // The user has changed something since, and another look is on its way with that.
+    if site.look != s.looks { return "" }
+    s.loose = []
+    if fleam.is_server(s.far) && site.trouble == "" {
+        let here: Vec<str> = []
+        for at in s.settings.keep { let (far, path) = fleam.parted(at); if far != s.far || !s.there.contains(path) { here.push(at.clone()) } }
+        if here != s.settings.keep { s.want.push(.Set { name: "keep", words: .Some(here) }) }
+    }
+    if std.mem.replace(mut s.trouble, site.trouble.clone()) == site.trouble || site.trouble == "" { return "" }
+    let name = fleam.far_name(s.far)
+    shown(if s.there.contains("/") { "Nothing can be deleted on $name: ${site.trouble}." } else { "Protected folders aren't saved on $name: ${site.trouble}." })
+}
 
 /// The row of `place` in the tree that is shown.
 priv fn State.row_at(s: State, t: fleam.Tree, place: str) -> Option<u32> {
@@ -627,7 +670,7 @@ enum Msg {
     Menu, Typed { text: str }, Visit, Choose { to: str }, Again, Ask { about: Context }, Choice { by: i64 }, Do, Place { path: str }
     /// Makes everything in the window one step larger or smaller, or by 0 as large as at first.
     Zoom { by: i64 }
-    Rescan, Admin, Show, View, Copy, Text { text: str }, Set { name: str, words: Option<Vec<str>> }, Hush { no: u64 }, Tick, Quit
+    Rescan, Admin, Show, View, Copy, Text { text: str }, Set { name: str, words: Option<Vec<str>> }, Protect { at: str, on: bool }, Hush { no: u64 }, Tick, Quit
 }
 
 fn State.on(mut s: State, t: Option<fleam.Tree>, msg: Msg) {
@@ -710,6 +753,7 @@ fn State.on(mut s: State, t: Option<fleam.Tree>, msg: Msg) {
         .Layers { on } => if s.roomy { s.layers = on; s.rows.focus = s.rows.focus && !s.layers } else { s.say("Layers need a larger window.", false) },
         .Spin { spin } => { s.spin = spin; s.over = .None },
         .Set { name, words } => s.want.push(.Set { name: name.clone(), words: words.clone() }),
+        .Protect { at, on } => s.protect(at, on),
         .Zoom { by } => {
             let to = if by == 0i64 { "100" } else { s.stepped("text_size", by) ?? "${s.settings.text_size}" }
             s.say("Text size: $to%${if to == "100" { "" } else { " (Ctrl+0 to reset)" }}", false)
@@ -831,7 +875,8 @@ fn State.move_to(mut s: State, place: str) {
     s.opening = false
     let (far, path) = fleam.parted(place)
     // What was said there is not about this place.
-    if far != s.far { s.note = Note {}; s.word = Note { no: s.word.no } }
+    if far != s.far { s.note = Note {}; s.word = Note { no: s.word.no }; s.there = []; s.trouble = "" }
+    s.loose = []
     if s.any() { s.say("Selection in ${root_name(s)} cleared.", false) }
     s.home = if far == "" { s.own_home.clone() } else if far == s.far { s.home.clone() } else { "~" }
     s.far = far

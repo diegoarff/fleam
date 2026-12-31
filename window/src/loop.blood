@@ -236,7 +236,7 @@ priv fn State.start(mut s: State, want: Want, mut got: Option<fleam.Answer>, mut
             s.busy = if max_age == fleam.ANY_AGE { .Updating } else { .Scanning }
             s.work.crossed = s.work.open
             s.looks += 1u64
-            let _ = desk.sites.send(Site { far: s.far.clone(), path: s.path.clone(), home: s.home.clone(), keep: s.keep(), how: fleam.Ask { max_age, full: false, workers: fleam.WORKERS }, visit: s.visit, look: s.looks })
+            let _ = desk.sites.send(Site { far: s.far.clone(), path: s.path.clone(), home: s.home.clone(), keep: fleam.within(s.settings.keep, s.far), loose: s.loose.clone(), how: fleam.Ask { max_age, full: false, workers: fleam.WORKERS }, visit: s.visit, look: s.looks })
             // The one that runs ends for this one.
             if runs { desk.meter.stop.store(true, .Relaxed) }
         },
