@@ -15,8 +15,9 @@ pub fn far_name(far: str) -> str { if is_server(far) { far[SERVER.len()..].clone
 
 /// The distribution or the server that `place` is in and the path there, or an empty name and `place` as it is. A server has [[SERVER]] in its name.
 pub fn parted(place: str) -> (str, str) {
+    let b: [u8] = place
     for share in [SHARES[0], SHARES[1], SERVER] {
-        if place.len() <= share.len() || !alike(place[..share.len()], share) { continue }
+        if b.len <= share.len() || !alike(b[..share.len()], share) { continue }
         let rest = place[share.len()..].clone()
         let name = rest.split("/")[0].clone()
         if name == "" { break }
