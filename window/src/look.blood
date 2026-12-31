@@ -154,7 +154,7 @@ fn shown(name: [u8]) -> str {
     let b: [u8] = text
     // Whether it is in a script that runs from right to left.
     let (odd, back) = (false, false)
-    for x in b { odd = odd || x < 0x20u8 || x == 0x7Fu8 || x == 0xC2u8 || x == 0xE2u8; back = back || (x >= 0xD6u8 && x <= 0xDFu8) }
+    for x in b { odd = odd || x < 0x20u8 || x == 0x7Fu8 || x == 0xC2u8 || x == 0xE2u8 || x == 0xEFu8; back = back || (x >= 0xD6u8 && x <= 0xDFu8) }
     if !odd && !back { return text }
     let out = std.bytes.Bytes.new()
     // The line it is on keeps running from left to right.

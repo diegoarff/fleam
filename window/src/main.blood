@@ -207,7 +207,7 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
             s.load.asked = false
             s.load.holds = Map.new()
             let changed = false
-            for h in holds { changed = changed || h.1.state == .Changed; s.load.holds.insert(h.0, "${h.1.why ?? ""}") }
+            for h in holds { changed = changed || h.1.state == .Changed; s.load.holds.insert(h.0, shown(h.1.why ?? "")) }
             // What has changed since the scan is worth another scan, once.
             if changed && !s.load.fresh {
                 s.load.fresh = true
@@ -305,7 +305,7 @@ priv fn State.tell_of(mut s: State, gone: fleam.Gone, far: str, back: bool) {
     let kept: Vec<fleam.CleanRow> = []
     for r in gone.rows { if !(r.state is .Deleted | .Moved | .Gone) { kept.push(r.clone()) } }
     let moved = if gone.moved.len() == 0u64 { "" } else { "Moved ${many(gone.moved.len(), "item")} to ${if far == "" && std.os.target() is .Windows { "Recycle Bin" } else { "Trash" }} ${place_of(far)}${if back { ", not restored" } else { "" }}." }
-    let skipped = if kept.len() == 0u64 { "" } else { "Skipped ${many(kept.len(), "item")} ${place_of(far)}: ${kept[0].why ?? ""}." }
+    let skipped = if kept.len() == 0u64 { "" } else { "Skipped ${many(kept.len(), "item")} ${place_of(far)}: ${shown(kept[0].why ?? "")}." }
     s.say(if moved == "" && skipped == "" { "Deletion ${place_of(far)} finished." } else { std.text.trim("$moved $skipped") }, kept.len() > 0u64)
 }
 
@@ -331,7 +331,7 @@ priv fn State.came(mut s: State, gone: fleam.Gone, did: Doing, back: bool, halte
     let went = if count == 0u64 { "" } else { "Moved $there$size to ${s.bin_name()}." }
     let stopped = halted && kept.len() > 0u64
     s.left = []
-    if kept.len() == 1u64 && !stopped && did is .Tossing { .. } { s.say("Skipped ${s.brief(kept[0].path)}: ${kept[0].why ?? ""}.", true) } else {
+    if kept.len() == 1u64 && !stopped && did is .Tossing { .. } { s.say("Skipped ${s.brief(kept[0].path)}: ${shown(kept[0].why ?? "")}.", true) } else {
         let already = if missing.len() == 0u64 {
             ""
         } else if missing.len() == 1u64 {

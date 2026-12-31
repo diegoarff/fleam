@@ -397,7 +397,7 @@ fn name_at(s: State, t: fleam.Tree, h: fleam.Hit) -> str { match h { .Dir { dir 
 fn State.file_name(s: State, t: fleam.Tree, f: u64) -> str {
     if !s.known.models.contains(f) { return shown(t.file_name(f)) }
     let model = s.known.models.get(f) ?? ""
-    std.path.file_name(model) ?? model
+    shown(std.path.file_name(model) ?? model)
 }
 
 /// Shows `dir`; the user can go back from there.
@@ -1070,8 +1070,13 @@ fn State.on_tree(mut s: State, t: fleam.Tree, msg: Msg) {
         } else {
             s.say("Only images, videos, and PDFs can be opened directly. Press E to show others in ${files_name()}.", false)
         },
-        .Copy => { s.want.push(.Copy { text: fleam.hit_path(t, s.about() ?? fleam.Hit.Dir { dir: s.dir }) }); s.say("Path copied.", false) },
-        .Text { text } => { s.want.push(.Copy { text: text.clone() }); s.say("Copied command: $text", false) },
+        .Copy => {
+            let path = fleam.hit_path(t, s.about() ?? fleam.Hit.Dir { dir: s.dir })
+            let text = fleam.pasted(path)
+            s.say(if text == path { "Path copied." } else { "Path copied, quoted for a shell." }, false)
+            s.want.push(.Copy { text })
+        },
+        .Text { text } => { s.want.push(.Copy { text: text.clone() }); s.say("Copied command: ${shown(text)}", false) },
         _ => s.on_load(t, msg),
     }
 }

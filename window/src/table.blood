@@ -684,7 +684,7 @@ fn choices(s: State, t: fleam.Tree, h: fleam.Hit) -> Vec<Choice> {
         rows.push(Choice { what: .Branch, label: "Copy remove command", cap: "", does: Msg.Text { text: command } })
     }
     if s.thrown_of(t, h) is .Some(i) {
-        rows.push(Choice { what: .Undo, label: "Restore ${std.path.file_name(s.known.thrown[i].was) ?? "item"}", cap: "", does: Msg.Restore { hit: h } })
+        rows.push(Choice { what: .Undo, label: "Restore ${shown(std.path.file_name(s.known.thrown[i].was) ?? "item")}", cap: "", does: Msg.Restore { hit: h } })
     }
     if s.stage is .Left { return rows }
     if h is .Dir { dir } && !s.in_trash(t, dir) {

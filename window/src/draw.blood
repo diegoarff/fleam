@@ -25,14 +25,14 @@ priv fn over_row(s: State, vp: ui.Size, hit: fleam.Hit) -> Context {
 /// `path` with the home directory as `~`, or by name when it is all of the path.
 fn short(s: State, path: str) -> str {
     let b: [u8] = path
-    if path == s.home { "Home" } else if path.starts_with("${s.home}/") { "~${std.text.from_utf8_lossy(b[s.home.len()..])}" } else { path.clone() }
+    if path == s.home { "Home" } else if path.starts_with("${s.home}/") { "~${shown(b[s.home.len()..])}" } else { shown(path) }
 }
 
 fn root_name(s: State) -> str {
     let there = fleam.far_name(s.far)
     if s.path == s.home { if s.far == "" { "Home" } else { "$there home" } }
     else if s.path == "/" { if s.far == "" { "This computer" } else { there } }
-    else { "${if s.far == "" { "" } else { "$there: " }}${std.path.file_name(s.path) ?? s.path}" }
+    else { "${if s.far == "" { "" } else { "$there: " }}${shown(std.path.file_name(s.path) ?? s.path)}" }
 }
 
 fn name_of(s: State, t: fleam.Tree, d: u32) -> str {
@@ -1370,7 +1370,7 @@ priv fn lost(s: State, c: Look, vp: ui.Size, mut v: ui.View<Msg>) {
             logo(mut v, 44.0, c.red, c.canvas)
             v.spacer("room", px(1.0), px(4.0))
             v.text_box("why", s.lost, px(w), .Hug, v.style(ink(c.big, c.ink)))
-            v.text("where", fit(s.address(s.path), c.text, w, true), v.style(ink(c.text, c.dim)))
+            v.text("where", fit(shown(s.address(s.path)), c.text, w, true), v.style(ink(c.text, c.dim)))
             v.row("then", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
                 if s.before.len() > 0u64 { push(mut v, c, "past", "Back", .Quiet, .Some(.Left), "", .Hug, Msg.Past) }
                 if s.after.len() > 0u64 { push(mut v, c, "future", "Forward", .Quiet, .Some(.Right), "", .Hug, Msg.Future) }

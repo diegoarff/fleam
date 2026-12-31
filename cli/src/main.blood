@@ -523,7 +523,7 @@ priv struct Failure { error: str, message: str }
 
 /// Prints a failure, as JSON where the answer would be, or else for people.
 priv fn complain(json: bool, f: Failure) needs { std.sys.Stdio } {
-    if !json { std.sys.Stdio.eprintln("fleam: ${f.message}"); return }
+    if !json { std.sys.Stdio.eprintln("fleam: ${shown_lines(f.message)}"); return }
     let _ = try { std.sys.Stdio.write_out("${std.json.encode(f)}\n")? } catch { std.sys.IoError { .. } => {} }
 }
 
@@ -561,7 +561,7 @@ pub fn main() -> u8 {
                     complain(json, Failure { error: "usage", message: "unknown command or unexpected argument '$token'; see 'fleam --help'" })
                     return 2u8
                 }
-                if kind is .Error { .. } { if json { complain(true, Failure { error: "usage", message: message.trim_end().clone() }) } else { std.sys.Stdio.eprintln(message.trim_end()) }; return 2u8 }
+                if kind is .Error { .. } { if json { complain(true, Failure { error: "usage", message: message.trim_end().clone() }) } else { std.sys.Stdio.eprintln(shown_lines(message.trim_end())) }; return 2u8 }
                 let _ = try { std.sys.Stdio.write_out("${message.trim_end()}\n")? } catch { std.sys.IoError { .. } => {} }
                 return 0u8
             },
