@@ -16,8 +16,9 @@ pub fn Answer.key(a: Answer) -> Key { Key { root: std.text.from_utf8_lossy(a.tre
 /// What the window asks for.
 @derive(std.Json)
 pub enum Request {
-    /// Looks at the folder `path`. The answers are a [[Word.Tree]] and its [[Word.Facts]].
-    Look { path: str, keep: Vec<str>, max_age: u64 }
+    /// Looks at the folder `path`, once the settings here protect the folders `keep` too, and `loose` no longer. The answers are a [[Word.Tree]] and
+    /// its [[Word.Facts]].
+    Look { path: str, keep: Vec<str>, loose: Vec<str>, max_age: u64 }
     /// Looks for files that look alike, but not in the folders `taken`.
     Alike { of: Key, taken: Vec<u32> }
     /// Whether `picks` can go now.
@@ -44,8 +45,9 @@ pub enum Word {
     /// How far the scan is, and what it found in which folders.
     Seen { entries: u64, bytes: u64 }
     Heard { root: str, volume: Volume, near: Vec<Near> }
-    /// The bytes of the tree follow the line. `now` is what the clock says here, which the times in the tree are from.
-    Tree { len: u64, dir: u32, source: Source, volume: Volume, now: u64 }
+    /// The bytes of the tree follow the line. `now` is what the clock says here, which the times in the tree are from. The settings here protect the
+    /// folders `kept`, and `trouble` is why they could not be read or changed.
+    Tree { len: u64, dir: u32, source: Source, volume: Volume, now: u64, kept: Vec<str>, trouble: str }
     Facts { facts: Facts }
     Failed { code: i32 }
     Copies { groups: Vec<Vec<u64>> }
@@ -71,7 +73,7 @@ pub fn Word.fits(w: Word, image: [u8]) -> bool {
     match w {
         .Hello { home } => home.starts_with("/"),
         .Heard { root, volume, near } => root.starts_with("/") && volume.fits() && near.all(|n: Near| -> bool { n.path.len() <= LONGEST && n.path.split("/").len() <= NAMES }),
-        .Tree { volume, now, .. } => volume.fits() && now < VAST,
+        .Tree { volume, now, kept, .. } => volume.fits() && now < VAST && kept.all(|k: str| -> bool { k.starts_with("/") }),
         .Facts { facts } => t is .Some(t) && facts.fits(t),
         .Copies { groups } => t is .Some(t) && are_groups(groups, t.files),
         .Gone { gone, free } => {
@@ -271,12 +273,34 @@ priv fn Talk.hold(k: Talk, of: Key, store: str, mut h: Held) -> bool needs { std
 /// What is free now on the disk of the folder `root`.
 priv fn free_at(root: [u8]) -> u64 needs { std.os.Libc, DiskSys } { try { place_of(root)?.1.avail } catch { std.os.Errno { .. } => 0u64 } }
 
+/// The folders `sent`, and those that the settings of this computer protect. While nobody can tell which those are, it is everything.
+priv fn with_own(sent: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let out = try { read_settings(settings_file())?.keep } catch { Unfit { .. } => return ["/"] }
+    for k in sent { if !out.contains(k) { out.push(k.clone()) } }
+    out
+}
+
+/// Has the settings of this computer protect the folders `add` too, and `loose` no longer. Answers what they protect now, and why that could not be read or changed.
+priv fn protect(add: Vec<str>, loose: Vec<str>) -> (Vec<str>, str) needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
+    let file = settings_file()
+    let was = try { read_settings(file)?.keep } catch { Unfit { why } => return (["/"], why) }
+    let to: Vec<str> = []
+    for k in was { if !loose.contains(k) { to.push(k.clone()) } }
+    for k in add { if !to.contains(k) { to.push(k.clone()) } }
+    if to == was { return (was, "") }
+    try { (save_setting(file, Setting.named("keep")?, .Some(to))?.keep, "") } catch { Unfit { why } => (was, why) }
+}
+
 /// Does what `r` says.
 priv fn Talk.follow(k: Talk, r: Request, home: str, store: str, mut h: Held)
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process, std.os.Libc, std.tasks.Tasks, DiskSys }
 {
     match r {
-        .Look { path, keep, max_age } => try {
+        .Look { path, keep, loose, max_age } => try {
+            let (all, trouble) = protect(keep, loose)
+            // Those that are elsewhere again are nothing to the window.
+            let kept: Vec<str> = []
+            for k in all { if k.starts_with("/") { kept.push(k.clone()) } }
             let at = try { resolved(from_home(path, home))? } catch {
                 std.sys.IoError { kind, .. } => fail std.os.Errno { code: match kind {
                     .NotFound => std.os.ENOENT, .Denied => std.os.EACCES, .NotDir => std.os.ENOTDIR, .Other { code } => code, _ => std.os.EIO,
@@ -285,9 +309,9 @@ priv fn Talk.follow(k: Talk, r: Request, home: str, store: str, mut h: Held)
             let got = answer(store, at, home, Ask { max_age, full: false, workers: WORKERS }, k.meter)?
             defer Answer.release(move got)
             let t = got.tree()
-            k.say(.Tree { len: got.image.view_of().len, dir: got.dir, source: got.source, volume: got.volume, now: std.sys.Clock.wall().ns.to_u64() }, got.image.view_of())
+            k.say(.Tree { len: got.image.view_of().len, dir: got.dir, source: got.source, volume: got.volume, now: std.sys.Clock.wall().ns.to_u64(), kept, trouble }, got.image.view_of())
             // The store of Linux that sells games cannot be opened from Windows, so there is nothing to offer about them.
-            k.say(.Facts { facts: Facts { apps: [], ..facts(store, t, home, keep, sorted(t, home)) } }, b"")
+            k.say(.Facts { facts: Facts { apps: [], ..facts(store, t, home, with_own(keep), sorted(t, home)) } }, b"")
         } catch { std.os.Errno { code } => k.say(.Failed { code }, b"") },
         .Alike { of, taken } => if k.hold(of, store, mut h) && h.got is .Some(a) {
             let (t, prints): (Tree, Map<u64, Option<u64>>) = (a.tree(), Map.new())
@@ -295,10 +319,10 @@ priv fn Talk.follow(k: Talk, r: Request, home: str, store: str, mut h: Held)
         },
         .Check { of, picks, idle_days, keep } => if k.hold(of, store, mut h) && h.got is .Some(a) {
             let at = std.sys.Clock.wall().ns.to_u64()
-            k.say(.Checked { rows: reclaim(a, home, picks, idle_days, keep, [], .None, WORKERS, k.sweep).rows, at }, b"")
+            k.say(.Checked { rows: reclaim(a, home, picks, idle_days, with_own(keep), [], .None, WORKERS, k.sweep).rows, at }, b"")
         },
         .Go { of, picks, marks, seen, idle_days, keep } => if k.hold(of, store, mut h) && h.got is .Some(a) {
-            let gone = reclaim(a, home, picks, idle_days, keep, marks, .Some(seen), WORKERS, k.sweep)
+            let gone = reclaim(a, home, picks, idle_days, with_own(keep), marks, .Some(seen), WORKERS, k.sweep)
             for d in gone.touched { h.touched.push(d) }
             k.say(.Gone { gone, free: free_at(of.root) }, b"")
         },

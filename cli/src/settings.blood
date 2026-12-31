@@ -103,7 +103,8 @@ pub fn Settings.put(mut s: Settings, what: Setting, words: Vec<str>) fails { Unf
         "emptied" => s.emptied = words[0].clone(),
         "idle_days" => s.idle_days = count_of(words[0]) ?? s.idle_days,
         "updates" => s.updates = words[0].clone(),
-        _ => s.keep = words.clone(),
+        // Nothing is inside a path that ends with a slash.
+        _ => { s.keep = []; for w in words { let k = w.clone(); while k.len() > 1u64 && k.ends_with("/") { k = k[..k.len() - 1u64].clone() }; s.keep.push(k) } },
     }
 }
 

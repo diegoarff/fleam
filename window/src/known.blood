@@ -144,8 +144,11 @@ fn State.locked_of(s: State, dir: u32) -> Option<fleam.Junk> {
     .None
 }
 
-/// The app that `h` is, or is part of.
-fn State.app_of(s: State, t: fleam.Tree, h: fleam.Hit) -> Option<u64> { fleam.app_of(t, s.known.apps, h) }
+/// The app that `h` is, or is part of, unless that is protected.
+fn State.app_of(s: State, t: fleam.Tree, h: fleam.Hit) -> Option<u64> {
+    let i = fleam.app_of(t, s.known.apps, h)?
+    if fleam.is_kept(s.keep(), fleam.path_text(t, s.known.apps[i].dir)) { .None } else { .Some(i) }
+}
 
 /// Whether `h` is the whole folder of app `i`.
 fn State.is_app(s: State, i: u64, h: fleam.Hit) -> bool { h == (fleam.Hit.Dir { dir: s.known.apps[i].dir }) }
