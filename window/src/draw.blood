@@ -956,7 +956,7 @@ priv fn tray(s: State, c: Look, t: fleam.Tree, at: Pulse, said: bool, w: f32, na
 
 /// How far the change to the disk is, in `w` points, with a button that stops it. What is said to the user stands in its place for a moment.
 priv fn progress(s: State, c: Look, at: Pulse, w: f32, narrow: bool, mut v: ui.View<Msg>) {
-    let now = s.work.queue[0]
+    let now = s.work.queue[0].does
     let (all, gone) = (s.work.frees, std.num.min(at.freed, s.work.frees))
     let stops = s.can_stop() || s.work.stopping
     let halt = if s.work.stopping { "Stopping" } else { "Stop" }

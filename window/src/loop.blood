@@ -221,6 +221,8 @@ priv fn begin(mut s: State, args: Args, t: fleam.Tree) {
 /// Does what `want` says, or gives it to a worker. `window` is the handle of the window.
 priv fn State.start(mut s: State, want: Want, mut got: Option<fleam.Answer>, mut rough: Rough, desk: Desk, window: u64) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs } {
     if s.unread != "" && want is .Go | .Empty | .Toss { .. } { s.say("Nothing deleted: ${s.unread}.", true); return }
+    // The user left the place that this is about before it was heard.
+    if s.no == 0u64 && want is .Go | .Empty | .Toss { .. } | .Undo { .. } | .Remove { .. } { return }
     match want {
         // The loop does this one.
         .Set { .. } => {},
@@ -250,7 +252,7 @@ priv fn State.start(mut s: State, want: Want, mut got: Option<fleam.Answer>, mut
         .Show { path } => desk.send(.Show { path: path.clone() }),
         .View { path } => desk.send(.View { path: path.clone() }),
         .Remove { app } => if got is .Some(a) {
-            desk.send(.Remove { app: s.known.apps[app].clone(), at: fleam.path_text(a.tree(), s.known.apps[app].dir) })
+            desk.send(.Remove { app: s.known.apps[app].clone(), at: fleam.path_text(a.tree(), s.known.apps[app].dir), visit: s.visit })
         },
         .Compare { groups } => desk.send(.Compare { far: s.far.clone(), groups: groups.clone(), visit: s.visit }),
         .Judge { paths, repositories } => desk.send(.Judge { far: s.far.clone(), paths: paths.clone(), repositories: repositories.clone(), visit: s.visit }),
@@ -280,7 +282,9 @@ priv fn State.start(mut s: State, want: Want, mut got: Option<fleam.Answer>, mut
         },
         .Toss { hits } => if got is .Some(a) { s.change(a, desk, .Tossing { count: hits.len() }, .Go { picks: [], marks: hits.clone(), seen: 0u64 }, 0u64) },
         .Undo { moved } => if got is .Some(a) {
-            let back = if moved.len() > 0u64 { moved.clone() } else { s.undo.try_pop() ?? return }
+            let back = if moved.len() > 0u64 { moved.clone() } else { (try { s.undo.remove(s.last_trip() ?? return)? } catch { std.NotFound { .. } => return }).moved }
+            // It is not to be taken back a second time.
+            for m in back { s.forget(s.far.clone(), m.now) }
             s.change(a, desk, .Returning, .Back { moved: back }, 0u64)
         },
     }
@@ -293,7 +297,7 @@ priv fn State.change(mut s: State, got: fleam.Answer, desk: Desk, doing: Doing, 
         desk.sweep.clear()
         s.work.stopping = false
     }
-    s.work.queue.push(doing)
+    s.work.queue.push(Job { does: doing, far: s.far.clone() })
     s.work.open = true
     // The scan that runs may see the disk before it, or half of it.
     s.work.crossed = s.work.crossed || !(s.busy is .No | .Looking)

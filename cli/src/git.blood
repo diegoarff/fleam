@@ -36,7 +36,7 @@ priv fn borrower(t: Tree, j: Junk, home: [u8]) -> Option<str> needs { std.sys.Fs
     // The main checkout holds `.git/worktrees`.
     let others: Vec<str> = [std.path.parent(std.path.parent(all) ?? "") ?? ""]
     for e in try { std.sys.Fs.list(all)? } catch { _ => [] } { others.push(std.path.parent(below("$all/${e.name}", text_at("$all/${e.name}/gitdir"))) ?? "") }
-    for at in others { if !is_one(at, own[..len]) && is_one("$at${own[len..]}", own) { return .Some("linked from ${word(at, home)}") } }
+    for at in others { if !is_one(at, own[..len]) && is_one("$at${own[len..]}", own) { return .Some("linked from ${word(at, home, std.os.target() is .Windows)}") } }
     .None
 }
 

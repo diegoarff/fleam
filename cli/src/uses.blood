@@ -209,7 +209,7 @@ fn starters(home: str) -> Vec<Starter> needs { std.sys.Fs, std.sys.Process, Disk
     }
     for at in files {
         let to = try { resolved(at)? } catch { std.sys.IoError { .. } => continue }
-        let (by, text) = (word(at, home), text_at(to))
+        let (by, text) = (word(at, home, std.os.target() is .Windows), text_at(to))
         let compiled = text.starts_with("\u{7f}ELF")
         if compiled { out.push(Starter { at: at.clone(), by: by.clone(), text: unquoted(text), compiled }) }
         out.push(Starter { at: at.clone(), by, text: unquoted(if compiled { to } else { "$to\n$text" }), compiled: false })

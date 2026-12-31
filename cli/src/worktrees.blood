@@ -76,13 +76,13 @@ pub fn find_git() -> Option<Git> needs { std.sys.Env, std.sys.Fs } {
     .Some(Git { program, env })
 }
 
-/// The command that removes `w`, or `None` while something would be lost or git would refuse.
-pub fn Worktree.remove(w: Worktree) -> Option<str> {
-    if w.fate.is_safe() { .Some("git -C ${word_of(w.repository)?} worktree remove ${word_of(w.path)?}") } else { .None }
+/// The command that removes `w`, for PowerShell on `windows`, or `None` while something would be lost or git would refuse.
+pub fn Worktree.remove(w: Worktree, windows: bool) -> Option<str> {
+    if w.fate.is_safe() { .Some("git -C ${word_of(w.repository, windows)?} worktree remove ${word_of(w.path, windows)?}") } else { .None }
 }
 
 /// `path` as one word of a command, or `None` when it holds something that a command cannot show, for that could name another folder.
-priv fn word_of(path: str) -> Option<str> { if shown(path) == path && !path.contains("\u{FFFD}") { .Some(word(path, "")) } else { .None } }
+priv fn word_of(path: str, windows: bool) -> Option<str> { if shown(path) == path && !path.contains("\u{FFFD}") { .Some(word(path, "", windows)) } else { .None } }
 
 /// Finds out what would be lost with each of the worktrees at `paths`, and sends each to `out` as soon as it is known, until that is closed.
 pub fn judge_all(git: Option<Git>, paths: Vec<str>, out: std.sync.Channel<Worktree>) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
@@ -404,6 +404,9 @@ priv fn made_by_tool(path: str, rel: str, file: bool) -> u64 needs { std.sys.Fs 
 @derive(std.Json)
 pub struct Stale { repository: str, paths: Vec<str>, prune: Option<str> }
 
+/// What clears the list of `repository`, for PowerShell on `windows`.
+pub fn prune_of(repository: str, windows: bool) -> Option<str> { .Some("git -C ${word_of(repository, windows)?} worktree prune") }
+
 /// Where to look for what is [[stale]]: the repositories under `top` that have, or had, linked worktrees, and each folder with a `.git` file.
 pub fn repositories(t: Tree, top: u32) -> Vec<str> {
     let out: Vec<str> = []
@@ -451,7 +454,7 @@ pub fn stale(git: Option<Git>, repositories: Vec<str>) -> Vec<Stale> needs { std
         }
         if paths.len() == 0u64 { continue }
         clear = clear && git is .Some(git) && (try { loose(git, repository, heads)? == 0u64 } catch { Unsure { .. } => false })
-        let prune: Option<str> = if clear && word_of(repository) is .Some(at) { .Some("git -C $at worktree prune") } else { .None }
+        let prune: Option<str> = if clear { prune_of(repository, std.os.target() is .Windows) } else { .None }
         out.push(Stale { repository: repository.clone(), paths, prune })
     }
     out

@@ -31,7 +31,7 @@ fn State.deeds(s: State) -> Vec<Deed> {
     if !s.bench.narrow { out.push(Deed { sign: s.other_place().0, name: s.other_place().1, cap: "M", does: .Below }) }
     if s.known.thrown_count > 0u64 { out.push(Deed { sign: .Bin, name: "Open ${s.bin_name()}", cap: "", does: .Tab { tab: .Trash } }) }
     if s.known.thrown_count > 0u64 { out.push(Deed { sign: .Bin, name: "Empty ${s.bin_name()}…", cap: "", does: .Dialog { dialog: .Empty } }) }
-    if s.undo.len() > 0u64 { out.push(Deed { sign: .Undo, name: "Undo last move to ${s.bin_name()}", cap: "Ctrl Z", does: .Undo }) }
+    if s.last_trip() is .Some(_) { out.push(Deed { sign: .Undo, name: "Undo last move to ${s.bin_name()}", cap: "Ctrl Z", does: .Undo }) }
     out.push(Deed { sign: .Disk, name: "Open drive or folder", cap: "Ctrl O", does: .Menu })
     out.push(Deed { sign: .Refresh, name: "Rescan", cap: "F5", does: .Rescan })
     if s.is_windows() { out.push(Deed { sign: .Shield, name: "Scan as administrator", cap: "", does: .Admin }) }
