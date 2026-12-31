@@ -233,7 +233,8 @@ priv fn Desk.visit(d: Desk, site: Site, mut last: Last)
         _ => fail Unlinked { why: "" },
     }
     let ahead = now.to_i64() - std.sys.Clock.wall().ns
-    let got = fleam.Answer.of(l.tree(len)?, dir, source, volume)
+    let got = fleam.Answer.of(l.tree(len, d.meter.stop)?, dir, source, volume)
+    if dir.to_u64() >= got.tree().dirs { fleam.Answer.release(move got); fail l.wrong() }
     let there = Site { home: l.home.clone(), ahead, ..site.clone() }
     d.show(there, move got, .Some(move l), mut last)
 }
@@ -500,7 +501,7 @@ priv fn Desk.judge_far(d: Desk, far: str, paths: Vec<str>, repositories: Vec<str
         let l = Link.open(d.gate, far, d.store, d.stop)?
         defer l.close()
         l.ask(.Judge { paths: paths.clone(), repositories: repositories.clone() }, b"")?
-        loop {
+        for _ in 0..paths.len() + 1u64 {
             match l.hear(d, d.stop, b"")? {
                 .Judged { tree } => { let _ = left.remove(tree.path); d.tell(News.Judged { tree, visit }) },
                 .Stale { list } => {
@@ -522,7 +523,7 @@ priv fn Desk.compare_far(d: Desk, far: str, g: Twins) -> Vec<Vec<u64>> needs { K
     let paths: Vec<str> = []
     for p in g.paths { paths.push(std.text.from_utf8_lossy(p.view_of())) }
     let there = try { d.ask_far(far, .Compare { paths, size: g.size }, b"", d.stop)? } catch { Unlinked { .. } => .Lack }
-    if there is .Same { parts } { parts } else { [] }
+    if there is .Same { parts } && fleam.are_groups(parts, g.paths.len()) { parts } else { [] }
 }
 
 /// The folder that the user means with `path` while a place in `far` is shown, or one on this computer; or why there is none.
@@ -549,7 +550,7 @@ priv fn Desk.find(d: Desk, got: fleam.Answer, site: Site, move link: Option<Link
         let most = fork { most_of(t, sorted) }
         let all = fork { shares(t, sorted, 0u32) }
         let large = fork { find_large(t, site.home) }
-        let facts = match move link { .Some(l) => d.facts_far(move l), .None => fleam.facts(d.store, t, site.home, site.keep, sorted) }
+        let facts = match move link { .Some(l) => d.facts_far(move l, got.image.view_of()), .None => fleam.facts(d.store, t, site.home, site.keep, sorted) }
         let fleam.Facts { junk, locked, worktrees, apps, grew, since, thrown, thrown_count, models } = move facts
         let shared = fork { fleam.joint(t, dirs_of(junk)) }
         let apart = fleam.joint(t, worktrees)
@@ -565,10 +566,10 @@ priv fn Desk.find(d: Desk, got: fleam.Answer, site: Site, move link: Option<Link
     }
 }
 
-/// What the run behind `l` says about the tree that it has just sent, or nothing when it stopped.
-priv fn Desk.facts_far(d: Desk, move l: Link) -> fleam.Facts needs { std.sys.Process } {
+/// What the run behind `l` says about the `tree` that it has just sent, or nothing when it stopped.
+priv fn Desk.facts_far(d: Desk, move l: Link, tree: [u8]) -> fleam.Facts needs { std.sys.Process } {
     defer l.close()
-    let word = try { l.hear(d, d.stop, b"")? } catch { Unlinked { .. } => .Lack }
+    let word = try { l.hear(d, d.stop, tree)? } catch { Unlinked { .. } => .Lack }
     // What removes an app runs on this computer, so none is taken from another system.
     if word is .Facts { facts } { return fleam.Facts { apps: [], ..facts } }
     fleam.Facts { junk: [], locked: [], worktrees: [], apps: [], grew: [], since: 0u64, thrown: [], thrown_count: 0u64, models: [] }

@@ -365,7 +365,7 @@ priv fn State.came(mut s: State, gone: fleam.Gone, did: Doing, back: bool, halte
 
 /// Says what became of putting `moved` back; `left` had to stay.
 priv fn State.returned(mut s: State, moved: Vec<fleam.Moved>, left: Vec<fleam.Moved>) {
-    let back = moved.len() - left.len()
+    let back = moved.len().saturating_sub(left.len())
     for m in moved { if s.back is .None && !left.any(|l: fleam.Moved| -> bool { l.now == m.now }) { s.back = .Some(m.was.clone()) } }
     if s.stage is .Left { s.end_review() }
     s.left = []

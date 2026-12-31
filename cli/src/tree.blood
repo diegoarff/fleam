@@ -92,7 +92,7 @@ pub fn Tree.open(b: [u8]) -> Option<Tree> from { b } {
     let inodes = r64(b, 112u64)
     if dirs == 0u64 || dirs > b.len / 64u64 || files > b.len / 32u64 || links > b.len / LINK || inodes > b.len / INODE { return .None }
     if names_len == 0u64 || names_len > b.len || skips_len > b.len || root_len > b.len { return .None }
-    if r64(b, 56u64) >= 1u64 << 62u32 { return .None }
+    if r64(b, 56u64) >= VAST { return .None }
     let t = Tree.over(b)
     let foot = t.inodes_at + inodes * INODE
     if foot + FOOT != b.len { return .None }
@@ -102,6 +102,88 @@ pub fn Tree.open(b: [u8]) -> Option<Tree> from { b } {
 
 /// Whether the bytes are as [[build]] wrote them. A saved tree can be damaged by a crash, a bad disk or another program.
 pub fn Tree.is_whole(t: Tree) -> bool needs { std.tasks.Tasks } { r64(t.b, SUM) == sum_of(t.b) }
+
+/// Sums of bytes below this do not overflow, and it is more than any disk has.
+pub const VAST: u64 = 1u64 << 62u32
+
+/// A folder that [[Tree.is_sound]] is in, and what it met there: every entry, and the bytes of all that has a name there.
+@derive(Copy)
+priv struct Around { dir: u32, end: u32, entries: u64, disk: u64 }
+
+/// Whether what [[Tree.open]] accepted can be the tree of a disk of Linux. One from another system can be made to do harm, and then its sum is right as well.
+/// After this, all rows and names that it leads to are there, no walk through it goes on without an end, and no sum of its sizes overflows.
+pub fn Tree.is_sound(t: Tree) -> bool {
+    let root = t.root()
+    if root.len == 0u64 || root[0u64] != '/' || std.bytes.find_byte(root, 0u64, root.len, 0u8) < root.len { return false }
+    if t.dirs >= NO_DIR.to_u64() || r64(t.b, 64u64) >= VAST { return false }
+    let open: Vec<Around> = []
+    // The next large file and hard link, and the bytes that names and large files take.
+    let (file, link, named, large): (u64, u64, u64, u64) = (0u64, 0u64, 0u64, 0u64)
+    for r in 0..t.dirs {
+        let (d, h) = (r.to_u32(), t.hot_at + (r << 5u64))
+        let end = r32(t.b, h + 4u64)
+        while open.len() > 0u64 && open[open.len() - 1u64].end == d { if !t.is_left(mut open) { return false } }
+        if d == 0u32 {
+            if end.to_u64() != t.dirs { return false }
+        } else {
+            // Of rows in the order of the tree, the folder around each is the last one that did not end.
+            if open.len() == 0u64 || open.len() == DEEPEST { return false }
+            let up = open[open.len() - 1u64]
+            if r32(t.b, h) != up.dir || end <= d || end > up.end || t.disk(d) > t.disk(up.dir) || !is_name(t.name(d)) { return false }
+            named += t.name(d).len + 1u64
+        }
+        let disk = t.own(d)
+        if disk > t.disk(d) || t.frees(d) > t.disk(d) { return false }
+        let direct = t.direct(d).to_u64()
+        if t.files > 0u64 {
+            let to = if r + 1u64 < t.dirs { r32(t.b, t.ffrom_at() + (r + 1u64) * 4u64).to_u64() } else { t.files }
+            if r32(t.b, t.ffrom_at() + r * 4u64).to_u64() != file || to < file || to > t.files || to - file > direct { return false }
+            while file < to {
+                let name = t.file_name(file)
+                if r32(t.b, frow(t, file)) != d || !is_name(name) { return false }
+                named += name.len + 1u64
+                large = large.saturating_add(t.file_disk(file))
+                file += 1u64
+            }
+        }
+        if t.links > 0u64 {
+            let to = if r + 1u64 < t.dirs { r32(t.b, t.lfrom_at() + (r + 1u64) * 4u64).to_u64() } else { t.links }
+            if r32(t.b, t.lfrom_at() + r * 4u64).to_u64() != link || to < link || to > t.links || to - link > direct { return false }
+            while link < to {
+                let i = r32(t.b, t.links_at + link * LINK)
+                if i.to_u64() >= t.inodes() { return false }
+                disk = disk.saturating_add(t.inode_disk(i))
+                link += 1u64
+            }
+        }
+        open.push(Around { dir: d, end, entries: direct + 1u64, disk })
+        // Each name is there for one row.
+        if named > t.skips_at - t.names_at { return false }
+    }
+    while open.len() > 1u64 { if !t.is_left(mut open) { return false } }
+    let all = open[0u64]
+    all.entries == t.entries(0u32).to_u64() && t.disk(0u32) <= all.disk && all.disk < VAST && large < VAST
+}
+
+/// Leaves the last folder of `open`, and answers whether what it says about itself fits what was met in it.
+priv fn Tree.is_left(t: Tree, mut open: Vec<Around>) -> bool {
+    let n = open.len() - 1u64
+    let a = open[n]
+    open.truncate(n)
+    open[n - 1u64].entries += a.entries
+    open[n - 1u64].disk = open[n - 1u64].disk.saturating_add(a.disk)
+    a.entries == t.entries(a.dir).to_u64() && t.disk(a.dir) <= a.disk
+}
+
+/// How many folders can be inside one another: no path is longer than [[LONGEST]].
+priv const DEEPEST: u64 = LONGEST / 2u64 + 1u64
+
+/// Whether `name` is of something in a folder, and leads nowhere else.
+priv fn is_name(name: [u8]) -> bool {
+    if name.len == 0u64 || name.eq(b".") || name.eq(b"..") { return false }
+    for c in name { if c == '/' || c == 0u8 { return false } }
+    true
+}
 
 /// Whether both have the same bytes, by their sums. The time of the scan does not tell, for [[patch]] keeps it and gives the rows other numbers.
 fn Tree.is_twin(t: Tree, other: Tree) -> bool { t.b.len == other.b.len && r64(t.b, SUM) == r64(other.b, SUM) }

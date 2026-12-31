@@ -4,9 +4,16 @@ namespace fleamwindow
 /// Why there is no answer from there.
 struct Unlinked { why: str }
 
-/// A run of fleam in `far`, with the `home` folder of the user there; whether it was told to stop; how many times in a row [[Link.read]] waited for nothing;
-/// and how much it has deleted.
-linear struct Link { far: str, child: std.sys.IoChild, wire: fleam.Wire, home: str = "", stopped: bool = false, idle: u64 = 0u64, items: u64 = 0u64, freed: u64 = 0u64 }
+/// A run of fleam in `far`, with the `home` folder of the user there; whether it was told to stop, and whether nothing more is wanted from it; how many times in a row [[Link.read]] waited for nothing;
+/// how many bytes came in all; how much its scan found, and how much it has deleted.
+linear struct Link {
+    far: str, child: std.sys.IoChild, wire: fleam.Wire, home: str = "", stopped: bool = false, over: bool = false, idle: u64 = 0u64, came: u64 = 0u64
+    files: u64 = 0u64, disk: u64 = 0u64, items: u64 = 0u64, freed: u64 = 0u64
+}
+
+/// As many bytes as a run may say in all, and in one line. The tree of ten million folders takes a little over 1 GB, and a line lists only what is large.
+priv const ALL_MAX: u64 = 2u64 << 30u32
+priv const LINE_MAX: u64 = 1u64 << 28u32
 
 /// The part of this program that is a program for Linux.
 shareable extern service Kit {
@@ -225,7 +232,7 @@ priv fn Link.greet(mut l: Link, name: str, stop: std.sync.Atomic<bool>) -> str {
     loop {
         let line = try { l.line(stop)? } catch { Unlinked { .. } => return said }
         let word: Option<fleam.Word> = try { .Some(std.json.decode<fleam.Word>(line)?) } catch { std.json.Bad { .. } => .None }
-        if word is .Some(.Hello { home }) { l.home = home.clone(); return "" }
+        if word is .Some(.Hello { home }) && home.starts_with("/") { l.home = home.clone(); return "" }
         if line.starts_with("$name ") || line.starts_with(USAGE) { return line }
         if std.text.trim(line) != "" && (said == "" || fleam.is_server(l.far)) { said = line }
     }
@@ -242,11 +249,18 @@ priv fn advised(why: str, far: str) -> str {
     else { why.clone() }
 }
 
-/// Ends the run. It first saves what it knows about changes that it made.
+/// Ends the run. It first saves what it knows about changes that it made, unless nothing more is wanted from it. One that does not end is given up.
 fn Link.close(move l: Link) needs { std.sys.Process } {
-    if l.stopped && l.is_lost(15u64) { l.abort(); return }
+    let ended = false
+    if !l.over && !(l.stopped && l.is_lost(15u64)) {
+        l.child.close_stdin()
+        // A minute, when it is silent.
+        for _ in 0..1200 {
+            try { l.read()? } catch { Unlinked { .. } => { ended = (try { l.child.wait_within(15u64 * fleam.NS)? } catch { std.sys.IoError { .. } => .None }) is .Some(_); break } }
+        }
+    }
     let Link { child, .. } = move l
-    let _ = try std.sys.IoChild.close_exit(move child)
+    if ended { let _ = try std.sys.IoChild.close_exit(move child) } else { std.sys.IoChild.abort(move child) }
 }
 
 priv fn Link.abort(move l: Link) needs { std.sys.Process } { let Link { child, .. } = move l; std.sys.IoChild.abort(move child) }
@@ -266,8 +280,13 @@ priv fn Link.read(mut l: Link) fails { Unlinked } {
         std.sys.IoError { kind, .. } => if kind is .TimedOut { l.idle += 1u64; return } else { 0u64 },
     }
     l.idle = 0u64
+    l.came += n
     if n == 0u64 { fail l.ended() }
+    if l.came > ALL_MAX { fail l.wrong() }
 }
+
+/// What came is nothing that fleam says.
+fn Link.wrong(mut l: Link) -> Unlinked { l.over = true; Unlinked { why: "The answer from ${fleam.far_name(l.far)} is damaged" } }
 
 /// The next line that comes, or what is left at the end.
 priv fn Link.line(mut l: Link, stop: std.sync.Atomic<bool>) -> str fails { Unlinked } {
@@ -275,6 +294,7 @@ priv fn Link.line(mut l: Link, stop: std.sync.Atomic<bool>) -> str fails { Unlin
         if stop.load(.Relaxed) { fail Unlinked { why: "Stopped" } }
         if l.wire.line() is .Some(line) { return line }
         if l.is_lost(60u64) { fail l.ended() }
+        if l.wire.waiting() > LINE_MAX { fail l.wrong() }
         try { l.read()? } catch { Unlinked { why } => {
             // What came before is there too, until all of it is taken.
             let lines = std.text.from_utf8_lossy(l.wire.came.view_of()).split("\n")
@@ -286,32 +306,43 @@ priv fn Link.line(mut l: Link, stop: std.sync.Atomic<bool>) -> str fails { Unlin
     }
 }
 
-/// The next answer. Meanwhile this passes on how far the work is, ends it when `stop` is set, and hands over the `tree` that it asked about when that is not there.
+/// The next answer, which is about `tree`. Meanwhile this passes on how far the work is, ends it when `stop` is set, and hands over the tree when that is not there.
 fn Link.hear(mut l: Link, d: Desk, stop: std.sync.Atomic<bool>, tree: [u8]) -> fleam.Word fails { Unlinked } {
+    let lacked = false
     loop {
         if stop.load(.Relaxed) && !l.stopped { l.stopped = true; l.idle = 0u64; l.ask(.Stop, b"")? }
         if l.stopped && l.is_lost(15u64) { fail l.ended() }
-        let .Some(line) = l.wire.line() else { l.read()?; continue }
-        match try { std.json.decode<fleam.Word>(line)? } catch { std.json.Bad { .. } => fail Unlinked { why: plain(line) } } {
+        let .Some(line) = l.wire.line() else { if l.wire.waiting() > LINE_MAX { fail l.wrong() }; l.read()?; continue }
+        let word = try { std.json.decode<fleam.Word>(line)? } catch { std.json.Bad { .. } => fail Unlinked { why: plain(line) } }
+        if !word.fits(tree) { fail l.wrong() }
+        match word {
             .Seen { entries, bytes } => { d.meter.entries.store(entries, .Relaxed); d.meter.bytes.store(bytes, .Relaxed) },
-            .Heard { root, volume, near } => { let _ = d.meter.heard.send(fleam.heard_of(d.meter.run.load(.Relaxed), root, volume, near)) },
+            .Heard { root, volume, near } => {
+                for n in near { l.files += n.files.to_u64(); l.disk = l.disk.saturating_add(n.disk) }
+                if l.files >= fleam.NO_DIR.to_u64() || l.disk >= fleam.VAST { fail l.wrong() }
+                let _ = d.meter.heard.send(fleam.heard_of(d.meter.run.load(.Relaxed), root, volume, near))
+            },
             .Swept { items, freed } => {
+                if items < l.items || freed < l.freed { fail l.wrong() }
                 let _ = d.sweep.items.fetch_add(items - l.items, .Relaxed)
                 let _ = d.sweep.freed.fetch_add(freed - l.freed, .Relaxed)
                 l.items = items
                 l.freed = freed
             },
-            .Lack => l.ask(.Tree { len: tree.len }, tree)?,
+            .Lack => { if lacked { fail l.wrong() }; lacked = true; l.ask(.Tree { len: tree.len }, tree)? },
             word => return word,
         }
     }
 }
 
-/// The tree whose `len` bytes come next.
-fn Link.tree(mut l: Link, len: u64) -> std.ReadMap fails { Unlinked } {
+/// The tree whose `len` bytes come next, unless `stop` is set before all of them came.
+fn Link.tree(mut l: Link, len: u64, stop: std.sync.Atomic<bool>) -> std.ReadMap fails { Unlinked } {
+    if len > ALL_MAX { fail l.wrong() }
     loop {
+        if stop.load(.Relaxed) { l.over = true; fail Unlinked { why: "Scan stopped" } }
+        if l.is_lost(60u64) { fail l.ended() }
         if l.wire.part(len) is .Some(image) {
-            if fleam.Tree.open(image.view_of()) is .None { fail Unlinked { why: "The scan is damaged" } }
+            if !(fleam.Tree.open(image.view_of()) is .Some(t) && t.is_sound()) { fail l.wrong() }
             return std.ReadMap.from_bytes(move image)
         }
         l.read()?
