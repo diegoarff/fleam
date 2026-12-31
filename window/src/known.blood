@@ -164,8 +164,9 @@ fn State.thrown_of(s: State, t: fleam.Tree, h: fleam.Hit) -> Option<u64> {
 }
 
 fn State.in_trash(s: State, t: fleam.Tree, d: u32) -> bool {
-    for j in s.load.trash { if t.within(d, j.dir) { return true } }
-    false
+    // None of them is in another one.
+    let i = s.load.trash.view_of().partition_point(|j: fleam.Junk| -> bool { j.dir <= d })
+    i > 0u64 && t.within(d, s.load.trash[i - 1u64].dir)
 }
 
 /// Whether `h` is the trash, or a part of it that is not one of the things in it.

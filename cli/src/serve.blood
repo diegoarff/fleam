@@ -70,21 +70,24 @@ pub fn Word.fits(w: Word, image: [u8]) -> bool {
     let t = Tree.open(image)
     match w {
         .Hello { home } => home.starts_with("/"),
-        .Heard { root, volume, near } => root.starts_with("/") && volume.fits() && near.all(|n: Near| -> bool { n.path.len() <= LONGEST }),
+        .Heard { root, volume, near } => root.starts_with("/") && volume.fits() && near.all(|n: Near| -> bool { n.path.len() <= LONGEST && n.path.split("/").len() <= NAMES }),
         .Tree { volume, now, .. } => volume.fits() && now < VAST,
         .Facts { facts } => t is .Some(t) && facts.fits(t),
         .Copies { groups } => t is .Some(t) && are_groups(groups, t.files),
         .Gone { gone, free } => {
             let sum = gone.frees
             for r in gone.rows { sum = sum.saturating_add(r.frees) }
-            sum < VAST && free < VAST
+            sum < VAST && free < ROOMY
         },
-        .Back { free, .. } => free < VAST,
+        .Back { free, .. } => free < ROOMY,
         _ => true,
     }
 }
 
-priv fn Volume.fits(v: Volume) -> bool { v.total < VAST && v.used < VAST && v.avail < VAST }
+/// Room below this can be added up two by two. File systems without a limit of their own say nearly as much.
+priv const ROOMY: u64 = 2u64 * VAST
+
+priv fn Volume.fits(v: Volume) -> bool { v.total < ROOMY && v.used < ROOMY && v.avail < ROOMY }
 
 priv fn Junk.fits(j: Junk, t: Tree) -> bool { j.dir.to_u64() < t.dirs && j.rule.to_u64() < RULES.len && j.project.to_u64() < t.path(j.dir).len() }
 
@@ -96,7 +99,7 @@ priv fn Facts.fits(f: Facts, t: Tree) -> bool {
     for g in f.grew { grown.push(g.hit) }
     for x in f.thrown { thrown.push(x.hit) }
     are_apart(t, tools) && are_apart(t, grown) && are_apart(t, thrown) && f.grew.all(|g: Growth| -> bool { g.old <= t.hit_disk(g.hit) })
-        && f.worktrees.all(|d: u32| -> bool { d.to_u64() < t.dirs })
+        && f.worktrees.all(|d: u32| -> bool { d.to_u64() < t.dirs }) && f.thrown_count < VAST
 }
 
 /// Whether all of `hits` are in `t`, and none is another one or in it.
@@ -218,9 +221,10 @@ priv fn listen(k: Talk) needs { std.sys.Stdio } {
 
 priv fn Talk.stop(k: Talk) { k.meter.stop.store(true, .Relaxed); k.sweep.stop.store(true, .Relaxed) }
 
-/// Says ten times a second how far the scan or the deletion is, until there is no more to do.
+/// Says ten times a second how far the scan or the deletion is, until there is no more to do. Every few seconds it says so even when nothing is new, so that the
+/// window can tell long work from a system that hangs.
 priv fn count_on(k: Talk) needs { std.sys.Stdio, std.os.Libc, DiskSys } {
-    let (entries, items): (u64, u64) = (0u64, 0u64)
+    let (entries, items, quiet): (u64, u64, u64) = (0u64, 0u64, 0u64)
     while !k.over.wait_timeout(NS / 10u64) {
         while k.meter.heard.try_recv() is .Ok(heard) {
             let volume = try { place_of(heard.root.view_of())?.1 } catch { std.os.Errno { .. } => continue }
@@ -228,7 +232,8 @@ priv fn count_on(k: Talk) needs { std.sys.Stdio, std.os.Libc, DiskSys } {
         }
         let (seen, gone) = (k.meter.entries.load(.Relaxed), k.sweep.items.load(.Relaxed))
         if seen != entries { entries = seen; k.say(.Seen { entries, bytes: k.meter.bytes.load(.Relaxed) }, b"") }
-        if gone != items { items = gone; k.say(.Swept { items, freed: k.sweep.freed.load(.Relaxed) }, b"") }
+        quiet += 1u64
+        if gone != items || quiet == 50u64 { items = gone; quiet = 0u64; k.say(.Swept { items, freed: k.sweep.freed.load(.Relaxed) }, b"") }
     }
 }
 

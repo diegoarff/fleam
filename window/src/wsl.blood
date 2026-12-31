@@ -193,10 +193,11 @@ fn State.real(s: State, v: fleam.Volume) -> fleam.Volume {
 }
 
 /// Starts fleam in `far`, and puts it there first when it is not, unless `stop` is set before that is done. A program for another system than this one is kept in `store`.
-fn Link.open(g: Gate, far: str, store: str, stop: std.sync.Atomic<bool>) -> Link needs { std.sys.Process, std.sys.Fs, std.os.Libc, Kit, fleam.DiskSys } fails { Unlinked } {
+fn Link.open(g: Gate, far: str, store: str, stop: std.sync.Atomic<bool>) -> Link needs { std.sys.Process, std.sys.Fs, std.os.Libc, std.tasks.Tasks, Kit, fleam.DiskSys } fails { Unlinked } {
     let (own, there) = (helper(), fleam.far_name(far))
     let at = "${if fleam.is_server(far) { "on" } else { "in" }} $there"
     let name = "window-${fleam.VERSION}-${fleam.fnv(own.view_of())}"
+    let unsaved = "fleam couldn't be saved $at"
     for saved in [false, true] {
         let l = Link { far: far.clone(), child: move g.shell(far, RUN, name)?, wire: fleam.Wire.new() }
         let said = l.greet(name, stop)
@@ -206,23 +207,18 @@ fn Link.open(g: Gate, far: str, store: str, stop: std.sync.Atomic<bool>) -> Link
         if l.is_lost(60u64) { l.abort(); fail Unlinked { why: "$there doesn't answer" } }
         l.close()
         if !said.starts_with("$name ") { fail Unlinked { why: if said == "" { "fleam couldn't be started $at" } else { advised(plain(said), far) } } }
-        if saved { break }
+        if saved { fail Unlinked { why: unsaved } }
         let program = program_for(std.text.trim(said[name.len()..]), own, store, stop)?
-        let child = g.shell(far, saving(program.len()), name)?
-        let (sent, fits) = (0u64, true)
-        while fits && sent < program.len() {
-            if stop.load(.Relaxed) { std.sys.IoChild.abort(move child); fail Unlinked { why: "Stopped" } }
-            let to = std.num.min(sent + 65536u64, program.len())
-            fits = try { child.write_all(program.view_of()[sent..to])?; true } catch { std.sys.IoError { .. } => false }
-            sent = to
-        }
-        let status: Option<std.sys.Output> = try { .Some(std.sys.IoChild.close(move child)?) } catch { std.sys.IoError { .. } => .None }
-        if fits && status is .Some(out) && out.status is std.sys.Exit.Code { code: 0u8 } { continue }
-        let said = if status is .Some(out) { std.text.trim(out.stdout) } else { "" }
-        let lines = said.split("\n")
-        fail Unlinked { why: if said == "" { "fleam couldn't be saved $at" } else { plain(lines[if fleam.is_server(far) { lines.len() - 1u64 } else { 0u64 }]) } }
+        let l = Link { far: far.clone(), child: move g.shell(far, saving(program.len()), name)?, wire: fleam.Wire.new() }
+        // One that stopped taking it says why.
+        try { l.send(program.view_of(), stop)? } catch { Unlinked { .. } => {} }
+        l.child.close_stdin()
+        let said = l.greet(name, stop)
+        if stop.load(.Relaxed) { l.abort(); fail Unlinked { why: "Stopped" } }
+        l.close()
+        if said != "" { unsaved = plain(said) }
     }
-    fail Unlinked { why: "fleam couldn't be saved $at" }
+    fail Unlinked { why: unsaved }
 }
 
 /// Waits for fleam to answer there and takes in where the home folder is. When it does not, answers the line that says why: the first one of WSL, and the last
@@ -252,7 +248,7 @@ priv fn advised(why: str, far: str) -> str {
 /// Ends the run. It first saves what it knows about changes that it made, unless nothing more is wanted from it. One that does not end is given up.
 fn Link.close(move l: Link) needs { std.sys.Process } {
     let ended = false
-    if !l.over && !(l.stopped && l.is_lost(15u64)) {
+    if !l.over && !l.is_lost(15u64) {
         l.child.close_stdin()
         // A minute, when it is silent.
         for _ in 0..1200 {
@@ -268,8 +264,39 @@ priv fn Link.abort(move l: Link) needs { std.sys.Process } { let Link { child, .
 /// Whether the server has said nothing for so many `seconds`. SSH does not notice a dead connection when it shares one that was open before.
 priv fn Link.is_lost(l: Link, seconds: u64) -> bool { fleam.is_server(l.far) && l.idle >= seconds * 20u64 }
 
-fn Link.ask(mut l: Link, r: fleam.Request, after: [u8]) fails { Unlinked } {
-    try { l.child.write_all("${std.json.encode(r)}\n")?; l.child.write_all(after)? } catch { std.sys.IoError { .. } => fail l.ended() }
+fn Link.ask(mut l: Link, r: fleam.Request, stop: std.sync.Atomic<bool>) needs { std.sys.Process, std.tasks.Tasks } fails { Unlinked } { l.send("${std.json.encode(r)}\n", stop)? }
+
+/// Writes `what`, unless `stop` is set before the last piece of it. A run that takes nothing for a minute, or for a second once `stop` is set, is ended.
+priv fn Link.send(mut l: Link, what: [u8], stop: std.sync.Atomic<bool>) needs { std.sys.Process, std.tasks.Tasks } fails { Unlinked } {
+    let (sent, all, pid) = (std.sync.Atomic.new<u64>(0u64), std.sync.WaitFlag.new(), l.child.pid().to_u64())
+    let went = scope {
+        // Nothing but its end wakes a write that waits.
+        let guard = fork {
+            let (last, quiet) = (0u64, 0u64)
+            while quiet < 60u64 && !(quiet > 0u64 && stop.load(.Relaxed)) {
+                if all.wait_timeout(fleam.NS) { break }
+                let now = sent.load(.Relaxed)
+                quiet = if now == last { quiet + 1u64 } else { 0u64 }
+                last = now
+            }
+            if !all.is_set() { let _ = try { std.sys.Process.kill(pid, 9i32)? } catch { std.os.Errno { .. } => {} } }
+        }
+        let went = try {
+            while sent.load(.Relaxed) < what.len {
+                let from = sent.load(.Relaxed)
+                // Without the end of it, nothing begins there.
+                if from > 0u64 && stop.load(.Relaxed) { l.over = true; break }
+                let to = std.num.min(from + 65536u64, what.len)
+                l.child.write_all(what[from..to])?
+                sent.store(to, .Relaxed)
+            }
+            !l.over
+        } catch { std.sys.IoError { .. } => false }
+        all.notify_all()
+        std.tasks.Task.join_ok(move guard)
+        went
+    }
+    if !went { fail if l.over { Unlinked { why: "Stopped" } } else { l.ended() } }
 }
 
 priv fn Link.ended(l: Link) -> Unlinked { Unlinked { why: if fleam.is_server(l.far) { "The connection to ${fleam.far_name(l.far)} ended" } else { "WSL has stopped" } } }
@@ -307,18 +334,19 @@ priv fn Link.line(mut l: Link, stop: std.sync.Atomic<bool>) -> str fails { Unlin
 }
 
 /// The next answer, which is about `tree`. Meanwhile this passes on how far the work is, ends it when `stop` is set, and hands over the tree when that is not there.
-fn Link.hear(mut l: Link, d: Desk, stop: std.sync.Atomic<bool>, tree: [u8]) -> fleam.Word fails { Unlinked } {
+fn Link.hear(mut l: Link, d: Desk, stop: std.sync.Atomic<bool>, tree: [u8]) -> fleam.Word needs { std.sys.Process, std.tasks.Tasks } fails { Unlinked } {
     let lacked = false
     loop {
-        if stop.load(.Relaxed) && !l.stopped { l.stopped = true; l.idle = 0u64; l.ask(.Stop, b"")? }
-        if l.stopped && l.is_lost(15u64) { fail l.ended() }
+        if stop.load(.Relaxed) && !l.stopped { l.stopped = true; l.idle = 0u64; l.ask(.Stop, stop)? }
+        if l.is_lost(if l.stopped { 15u64 } else { 60u64 }) { fail l.ended() }
         let .Some(line) = l.wire.line() else { if l.wire.waiting() > LINE_MAX { fail l.wrong() }; l.read()?; continue }
         let word = try { std.json.decode<fleam.Word>(line)? } catch { std.json.Bad { .. } => fail Unlinked { why: plain(line) } }
         if !word.fits(tree) { fail l.wrong() }
         match word {
             .Seen { entries, bytes } => { d.meter.entries.store(entries, .Relaxed); d.meter.bytes.store(bytes, .Relaxed) },
             .Heard { root, volume, near } => {
-                for n in near { l.files += n.files.to_u64(); l.disk = l.disk.saturating_add(n.disk) }
+                // Each can be in as many new folders as its path has names.
+                for n in near { l.files += n.files.to_u64() + 4u64; l.disk = l.disk.saturating_add(n.disk) }
                 if l.files >= fleam.NO_DIR.to_u64() || l.disk >= fleam.VAST { fail l.wrong() }
                 let _ = d.meter.heard.send(fleam.heard_of(d.meter.run.load(.Relaxed), root, volume, near))
             },
@@ -329,7 +357,7 @@ fn Link.hear(mut l: Link, d: Desk, stop: std.sync.Atomic<bool>, tree: [u8]) -> f
                 l.items = items
                 l.freed = freed
             },
-            .Lack => { if lacked { fail l.wrong() }; lacked = true; l.ask(.Tree { len: tree.len }, tree)? },
+            .Lack => { if lacked { fail l.wrong() }; lacked = true; l.ask(.Tree { len: tree.len }, stop)?; l.send(tree, stop)? },
             word => return word,
         }
     }
@@ -351,10 +379,10 @@ fn Link.tree(mut l: Link, len: u64, stop: std.sync.Atomic<bool>) -> std.ReadMap 
 
 /// Asks `far` for one thing, about `tree` if it is about one.
 fn Desk.ask_far(d: Desk, far: str, r: fleam.Request, tree: [u8], stop: std.sync.Atomic<bool>) -> fleam.Word
-    needs { std.sys.Process, std.sys.Fs, std.os.Libc, Kit, fleam.DiskSys } fails { Unlinked }
+    needs { std.sys.Process, std.sys.Fs, std.os.Libc, std.tasks.Tasks, Kit, fleam.DiskSys } fails { Unlinked }
 {
     let l = Link.open(d.gate, far, d.store, stop)?
     defer l.close()
-    l.ask(r, b"")?
+    l.ask(r, stop)?
     l.hear(d, stop, tree)?
 }

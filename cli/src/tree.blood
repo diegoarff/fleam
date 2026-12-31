@@ -175,8 +175,8 @@ priv fn Tree.is_left(t: Tree, mut open: Vec<Around>) -> bool {
     a.entries == t.entries(a.dir).to_u64() && t.disk(a.dir) <= a.disk
 }
 
-/// How many folders can be inside one another: no path is longer than [[LONGEST]].
-priv const DEEPEST: u64 = LONGEST / 2u64 + 1u64
+/// How many folders can be inside one another: more than on any disk, and few enough to go up through all of them for each row.
+priv const DEEPEST: u64 = 1u64 << 14u32
 
 /// Whether `name` is of something in a folder, and leads nowhere else.
 priv fn is_name(name: [u8]) -> bool {

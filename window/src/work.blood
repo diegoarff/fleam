@@ -192,7 +192,8 @@ fn look_around(d: Desk) needs { Waker, Kit, std.sys.Fs, std.sys.Clock, std.sys.S
                 if site.far != "" { d.visit(site, mut last)? } else { d.show(site, fleam.answer(d.store, site.path, site.home, site.how, d.meter)?, .None, mut last) }
                 break
             } catch {
-                Unlinked { why } => { d.tell(News.Failed { why, visit: site.visit }); break },
+                // What ended for the next one is not worth a word.
+                Unlinked { why } => if d.sites.len() == 0u64 { d.tell(News.Failed { why, visit: site.visit }); break },
                 std.os.Errno { code } => if code != fleam.STOPPED {
                     d.tell(News.Failed {
                         why: if code == std.os.ENOENT {
@@ -226,7 +227,7 @@ priv fn Desk.visit(d: Desk, site: Site, mut last: Last)
 {
     let l = Link.open(d.gate, site.far, d.store, d.meter.stop)?
     errdefer l.close()
-    l.ask(.Look { path: site.path.clone(), keep: site.keep.clone(), max_age: site.how.max_age }, b"")?
+    l.ask(.Look { path: site.path.clone(), keep: site.keep.clone(), max_age: site.how.max_age }, d.meter.stop)?
     let (len, dir, source, volume, now) = match l.hear(d, d.meter.stop, b"")? {
         .Tree { len, dir, source, volume, now } => (len, dir, source, volume, now),
         .Failed { code } => fail std.os.Errno { code },
@@ -290,7 +291,7 @@ fn check(d: Desk) needs { Waker, Kit, std.sys.Fs, std.sys.Clock, std.sys.Process
 }
 
 /// The rows for `c` from the system that it is about, and when that was by its clock, which the files there have their times from.
-priv fn Desk.check_far(d: Desk, c: Check) -> (Vec<fleam.CleanRow>, u64) needs { Kit, std.sys.Fs, std.sys.Process, std.os.Libc, fleam.DiskSys } {
+priv fn Desk.check_far(d: Desk, c: Check) -> (Vec<fleam.CleanRow>, u64) needs { std.tasks.Tasks, Kit, std.sys.Fs, std.sys.Process, std.os.Libc, fleam.DiskSys } {
     let r = fleam.Request.Check { of: c.got.key(), picks: c.picks.clone(), idle_days: c.settings.idle_days, keep: c.settings.keep.clone() }
     let why = try { if d.ask_far(c.far, r, c.got.image.view_of(), d.stop)? is .Checked { rows, at } && rows.len() == c.picks.len() { return (rows, at) }; "" } catch { Unlinked { why } => why }
     (refused(c.got.tree(), c.picks, [], false, why), 0u64)
@@ -405,13 +406,13 @@ priv fn Desk.kept(d: Desk, move o: Open, far: str) -> Option<Link> needs { std.s
 }
 
 /// Has the run make a change and answers what became of it.
-priv fn Link.make(mut l: Link, d: Desk, got: fleam.Answer, settings: fleam.Settings, what: Act) -> News fails { Unlinked } {
+priv fn Link.make(mut l: Link, d: Desk, got: fleam.Answer, settings: fleam.Settings, what: Act) -> News needs { std.sys.Process, std.tasks.Tasks } fails { Unlinked } {
     let of = got.key()
     let (idle_days, keep) = (settings.idle_days, settings.keep.clone())
     l.ask(match what {
         .Go { picks, marks, seen } => .Go { of, picks: picks.clone(), marks: marks.clone(), seen, idle_days, keep },
         .Back { moved } => .Back { of, moved: moved.clone() },
-    }, b"")?
+    }, d.sweep.stop)?
     match l.hear(d, d.sweep.stop, got.image.view_of())? {
         .Gone { gone, free } => News.Gone { gone, free, far: l.far.clone() },
         .Back { left, free } => News.Back { moved: if what is .Back { moved } { moved.clone() } else { [] }, left, free, far: l.far.clone() },
@@ -494,13 +495,13 @@ fn run_errands(d: Desk, git: Option<fleam.Git>, own: str)
 }
 
 /// Has git in `far` look at the worktrees `paths`.
-priv fn Desk.judge_far(d: Desk, far: str, paths: Vec<str>, repositories: Vec<str>, visit: u64) needs { Waker, Kit, std.sys.Fs, std.sys.Process, std.os.Libc, fleam.DiskSys } {
+priv fn Desk.judge_far(d: Desk, far: str, paths: Vec<str>, repositories: Vec<str>, visit: u64) needs { Waker, Kit, std.sys.Fs, std.sys.Process, std.os.Libc, std.tasks.Tasks, fleam.DiskSys } {
     let left: Map<str, bool> = Map.new()
     for p in paths { left.insert(p.clone(), true) }
     let why = try {
         let l = Link.open(d.gate, far, d.store, d.stop)?
         defer l.close()
-        l.ask(.Judge { paths: paths.clone(), repositories: repositories.clone() }, b"")?
+        l.ask(.Judge { paths: paths.clone(), repositories: repositories.clone() }, d.stop)?
         for _ in 0..paths.len() + 1u64 {
             match l.hear(d, d.stop, b"")? {
                 .Judged { tree } => { let _ = left.remove(tree.path); d.tell(News.Judged { tree, visit }) },
@@ -519,7 +520,7 @@ priv fn Desk.judge_far(d: Desk, far: str, paths: Vec<str>, repositories: Vec<str
 }
 
 /// Which files of `g` in `far` have the same bytes.
-priv fn Desk.compare_far(d: Desk, far: str, g: Twins) -> Vec<Vec<u64>> needs { Kit, std.sys.Fs, std.sys.Process, std.os.Libc, fleam.DiskSys } {
+priv fn Desk.compare_far(d: Desk, far: str, g: Twins) -> Vec<Vec<u64>> needs { std.tasks.Tasks, Kit, std.sys.Fs, std.sys.Process, std.os.Libc, fleam.DiskSys } {
     let paths: Vec<str> = []
     for p in g.paths { paths.push(std.text.from_utf8_lossy(p.view_of())) }
     let there = try { d.ask_far(far, .Compare { paths, size: g.size }, b"", d.stop)? } catch { Unlinked { .. } => .Lack }
@@ -567,7 +568,7 @@ priv fn Desk.find(d: Desk, got: fleam.Answer, site: Site, move link: Option<Link
 }
 
 /// What the run behind `l` says about the `tree` that it has just sent, or nothing when it stopped.
-priv fn Desk.facts_far(d: Desk, move l: Link, tree: [u8]) -> fleam.Facts needs { std.sys.Process } {
+priv fn Desk.facts_far(d: Desk, move l: Link, tree: [u8]) -> fleam.Facts needs { std.tasks.Tasks, std.sys.Process } {
     defer l.close()
     let word = try { l.hear(d, d.stop, tree)? } catch { Unlinked { .. } => .Lack }
     // What removes an app runs on this computer, so none is taken from another system.
