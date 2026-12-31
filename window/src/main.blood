@@ -135,13 +135,9 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
         .Gone { gone, free, far } => {
             let stopped = s.work.stopping
             let (did, back) = s.ended()
-            if far != s.far {
-                let kept: u64 = 0u64
-                for r in gone.rows { if !(r.state is .Deleted | .Moved | .Gone) { kept += 1u64 } }
-                s.say("${if kept > 0u64 { "${many(kept, "item")} not deleted" } else if gone.moved.len() > 0u64 { "Moved ${many(gone.moved.len(), "item")} to Trash" } else { "Freed ${bytes(gone.frees)}" }} ${place_of(far)}.", kept > 0u64)
-                if gone.moved.len() > 0u64 { s.undo.push(Trip { far, moved: gone.moved.clone() }) }
-                return move got
-            }
+            for r in gone.rows { if r.state is .Deleted { s.forget(far.clone(), r.path) } }
+            if gone.moved.len() > 0u64 { s.undo.push(Trip { far: far.clone(), moved: gone.moved.clone() }) }
+            if far != s.far { s.tell_of(gone, far, back); return move got }
             s.free = free
             for r in gone.rows {
                 if r.state is .Deleted | .Moved | .Gone { continue }
@@ -158,7 +154,7 @@ fn hear(mut s: State, move got: Option<fleam.Answer>, rough: Option<fleam.Tree>,
                     if r.state == .Partly && fleam.at_path(a.tree(), r.path) is .Some(d) { gone.rows[i].frees = a.tree().frees(d).saturating_sub(r.frees) }
                 }
             }
-            s.came(gone, did, back, stopped)
+            s.came(gone, did, back && s.no > 0u64, stopped)
             if got is .Some(a) { s.trace(a.tree()); s.count(a.tree()); s.relist(a.tree()); s.leave_emptied(a.tree()) }
         },
         .Back { moved, left, free, far } => {
@@ -275,9 +271,9 @@ priv fn State.recheck(mut s: State, t: fleam.Tree) {
 
 /// Takes what is done now off the list of what is under way, and says whether the user wants it back.
 priv fn State.ended(mut s: State) -> (Doing, bool) {
-    let did = s.work.queue[0]
-    let rest: Vec<Doing> = []
-    for i in 1..s.work.queue.len() { rest.push(s.work.queue[i]) }
+    let did = s.work.queue[0].does
+    let rest: Vec<Job> = []
+    for i in 1..s.work.queue.len() { rest.push(s.work.queue[i].clone()) }
     s.work.queue = rest
     if !s.works() { s.work.frees = 0u64; s.work.items = 0u64; s.work.stopping = false }
     let back = s.undoes == .Some(0u64)
@@ -300,6 +296,15 @@ priv fn State.is_at_rest(s: State) -> bool {
 /// Where something happened, for whoever looks at another system by now.
 priv fn place_of(far: str) -> str { if far == "" { "on this computer" } else if fleam.is_server(far) { "on ${fleam.far_name(far)}" } else { "in $far" } }
 
+/// Says what became of a deletion in `far`, while another system is shown. Undo cannot reach there from here, whether the user asked for it or not.
+priv fn State.tell_of(mut s: State, gone: fleam.Gone, far: str, back: bool) {
+    let kept: Vec<fleam.CleanRow> = []
+    for r in gone.rows { if !(r.state is .Deleted | .Moved | .Gone) { kept.push(r.clone()) } }
+    let moved = if gone.moved.len() == 0u64 { "" } else { "Moved ${many(gone.moved.len(), "item")} to ${if far == "" && std.os.target() is .Windows { "Recycle Bin" } else { "Trash" }} ${place_of(far)}${if back { ", not restored" } else { "" }}." }
+    let skipped = if kept.len() == 0u64 { "" } else { "Skipped ${many(kept.len(), "item")} ${place_of(far)}: ${kept[0].why ?? ""}." }
+    s.say(if moved == "" && skipped == "" { "Deletion ${place_of(far)} finished." } else { std.text.trim("$moved $skipped") }, kept.len() > 0u64)
+}
+
 /// Says what became of a deletion, which the user may have `halted`, and puts what it moved `back` if so.
 priv fn State.came(mut s: State, gone: fleam.Gone, did: Doing, back: bool, halted: bool) {
     let kept: Vec<fleam.CleanRow> = []
@@ -311,11 +316,9 @@ priv fn State.came(mut s: State, gone: fleam.Gone, did: Doing, back: bool, halte
             count += 1u64
             bin += r.frees
             last = r.path.clone()
-        } else if r.state == .Deleted {
-            s.forget(r.path)
         } else if r.state == .Gone {
             missing.push(s.brief(r.path))
-        } else {
+        } else if r.state != .Deleted {
             kept.push(r.clone())
         }
     }
@@ -355,7 +358,7 @@ priv fn State.came(mut s: State, gone: fleam.Gone, did: Doing, back: bool, halte
     s.word.free = s.free
     s.keep_word()
     s.note.offers = gone.moved.len() > 0u64 && !back
-    if s.note.offers { s.undo.push(Trip { far: s.far.clone(), moved: gone.moved.clone() }) } else if gone.moved.len() > 0u64 { s.want.push(.Undo { moved: gone.moved.clone() }) }
+    if gone.moved.len() > 0u64 && back { s.want.push(.Undo { moved: [] }) }
 }
 
 /// Says what became of putting `moved` back; `left` had to stay.

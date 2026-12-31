@@ -512,7 +512,7 @@ fn State.on_load(mut s: State, t: fleam.Tree, msg: Msg) {
             let .Some(i) = s.thrown_of(t, hit) else { return }
             let now = fleam.hit_path(t, s.known.thrown[i].hit)
             // It is not to be taken back a second time.
-            s.forget(now)
+            s.forget(s.far.clone(), now)
             s.say("", false)
             s.want.push(.Undo { moved: [fleam.Moved { was: s.known.thrown[i].was.clone(), now }] })
         },
