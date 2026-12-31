@@ -64,6 +64,72 @@ pub enum Word {
     Lack
 }
 
+/// Whether `w` can be true of a tree, whose bytes are `image`: that what it names is there, and that its numbers can be added up.
+/// A server can say anything, and after this the window takes it like what it found out itself.
+pub fn Word.fits(w: Word, image: [u8]) -> bool {
+    let t = Tree.open(image)
+    match w {
+        .Hello { home } => home.starts_with("/"),
+        .Heard { root, volume, near } => root.starts_with("/") && volume.fits() && near.all(|n: Near| -> bool { n.path.len() <= LONGEST && n.path.split("/").len() <= NAMES }),
+        .Tree { volume, now, .. } => volume.fits() && now < VAST,
+        .Facts { facts } => t is .Some(t) && facts.fits(t),
+        .Copies { groups } => t is .Some(t) && are_groups(groups, t.files),
+        .Gone { gone, free } => {
+            let sum = gone.frees
+            for r in gone.rows { sum = sum.saturating_add(r.frees) }
+            sum < VAST && free < ROOMY
+        },
+        .Back { free, .. } => free < ROOMY,
+        _ => true,
+    }
+}
+
+/// Room below this can be added up two by two. File systems without a limit of their own say nearly as much.
+priv const ROOMY: u64 = 2u64 * VAST
+
+priv fn Volume.fits(v: Volume) -> bool { v.total < ROOMY && v.used < ROOMY && v.avail < ROOMY }
+
+priv fn Junk.fits(j: Junk, t: Tree) -> bool { j.dir.to_u64() < t.dirs && j.rule.to_u64() < RULES.len && j.project.to_u64() < t.path(j.dir).len() }
+
+priv fn Facts.fits(f: Facts, t: Tree) -> bool {
+    let (tools, grown, thrown): (Vec<Hit>, Vec<Hit>, Vec<Hit>) = ([], [], [])
+    if !f.junk.all(|j: Junk| -> bool { j.fits(t) }) || !f.locked.all(|j: Junk| -> bool { j.fits(t) }) { return false }
+    for j in f.junk { tools.push(.Dir { dir: j.dir }) }
+    for j in f.locked { tools.push(.Dir { dir: j.dir }) }
+    for g in f.grew { grown.push(g.hit) }
+    for x in f.thrown { thrown.push(x.hit) }
+    are_apart(t, tools) && are_apart(t, grown) && are_apart(t, thrown) && f.grew.all(|g: Growth| -> bool { g.old <= t.hit_disk(g.hit) })
+        && f.worktrees.all(|d: u32| -> bool { d.to_u64() < t.dirs }) && f.thrown_count < VAST
+}
+
+/// Whether all of `hits` are in `t`, and none is another one or in it.
+priv fn are_apart(t: Tree, hits: Vec<Hit>) -> bool {
+    let (sorted, next, taken): (Vec<Hit>, u32, Vec<bool>) = (hits.clone(), 0u32, Vec.filled(t.files, false))
+    // Folders come first.
+    sorted.sort_unstable()
+    for h in sorted {
+        match h {
+            .Dir { dir } => {
+                if dir < next || dir.to_u64() >= t.dirs { return false }
+                next = t.end(dir)
+                for f in t.files_under(dir).0..t.files_under(dir).1 { taken[f] = true }
+            },
+            .File { file } => { if file >= t.files || taken[file] { return false }; taken[file] = true },
+        }
+    }
+    true
+}
+
+/// Whether the `groups` are of numbers below `n`, each at most once, and none is empty.
+pub fn are_groups(groups: Vec<Vec<u64>>, n: u64) -> bool {
+    let taken = Vec.filled(n, false)
+    for g in groups {
+        if g.len() == 0u64 { return false }
+        for i in g { if i >= n || taken[i] { return false }; taken[i] = true }
+    }
+    true
+}
+
 /// Files in and below a folder that a scan came to.
 @derive(std.Json)
 pub struct Near { path: str, files: u32, disk: u64 }
@@ -101,6 +167,9 @@ pub fn Wire.line(mut w: Wire) -> Option<str> {
     w.drop_to(end + 1u64)
     .Some(line)
 }
+
+/// How many bytes came and were not taken yet.
+pub fn Wire.waiting(w: Wire) -> u64 { w.came.len() - w.at }
 
 /// The next `len` bytes, once all of them came.
 pub fn Wire.part(mut w: Wire, len: u64) -> Option<std.bytes.Bytes> {
@@ -152,9 +221,10 @@ priv fn listen(k: Talk) needs { std.sys.Stdio } {
 
 priv fn Talk.stop(k: Talk) { k.meter.stop.store(true, .Relaxed); k.sweep.stop.store(true, .Relaxed) }
 
-/// Says ten times a second how far the scan or the deletion is, until there is no more to do.
+/// Says ten times a second how far the scan or the deletion is, until there is no more to do. Every few seconds it says so even when nothing is new, so that the
+/// window can tell long work from a system that hangs.
 priv fn count_on(k: Talk) needs { std.sys.Stdio, std.os.Libc, DiskSys } {
-    let (entries, items): (u64, u64) = (0u64, 0u64)
+    let (entries, items, quiet): (u64, u64, u64) = (0u64, 0u64, 0u64)
     while !k.over.wait_timeout(NS / 10u64) {
         while k.meter.heard.try_recv() is .Ok(heard) {
             let volume = try { place_of(heard.root.view_of())?.1 } catch { std.os.Errno { .. } => continue }
@@ -162,7 +232,8 @@ priv fn count_on(k: Talk) needs { std.sys.Stdio, std.os.Libc, DiskSys } {
         }
         let (seen, gone) = (k.meter.entries.load(.Relaxed), k.sweep.items.load(.Relaxed))
         if seen != entries { entries = seen; k.say(.Seen { entries, bytes: k.meter.bytes.load(.Relaxed) }, b"") }
-        if gone != items { items = gone; k.say(.Swept { items, freed: k.sweep.freed.load(.Relaxed) }, b"") }
+        quiet += 1u64
+        if gone != items || quiet == 50u64 { items = gone; quiet = 0u64; k.say(.Swept { items, freed: k.sweep.freed.load(.Relaxed) }, b"") }
     }
 }
 

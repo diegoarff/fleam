@@ -4,6 +4,9 @@ namespace fleam
 /// How many names of a path the sketch tells apart. What is deeper counts where that ends.
 const NAMES: u64 = 3u64
 
+/// How many folders the sketch has at most. What else is found counts at its root.
+priv const ROWS: u64 = 1u64 << 20u32
+
 /// Files in the folder `path`, below the root of the scan, or in one that counts there.
 struct Trace { path: std.bytes.Bytes, files: u32, disk: u64 }
 
@@ -53,6 +56,7 @@ priv fn Sketch.row(mut s: Sketch, path: [u8]) -> u32 {
     let key = fnv(path)
     let known = s.rows.get(key) ?? NO_DIR
     if known != NO_DIR { return known }
+    if s.rows.len() >= ROWS { return 0u32 }
     let from = path.len
     while from > 0u64 && path[from - 1u64] != '/' { from -= 1u64 }
     let parent = if path.len == 0u64 { NO_DIR } else { s.row(path[..std.num.max(from, 1u64) - 1u64]) }
