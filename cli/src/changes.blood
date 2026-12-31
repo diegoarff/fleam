@@ -3,6 +3,21 @@ namespace fleam
 
 /// The newest version first. A line with `##` starts a version and one with `###` a kind of change; each `-` is a change on one line.
 pub const CHANGES: str = r#"
+## 0.4.1 (2026-12-31)
+
+### Safer
+
+- Nothing that a server says runs on your computer. In 0.4.0, a harmful server could name an app whose "Uninstall" opened here what the server chose, or give you a harmful git command to copy.
+- The window checks every answer of a server before it uses it. A damaged or harmful answer no longer closes the window or fills the memory. A server that stops answering is given up after a minute.
+- A folder that you protect on a server is kept in the settings of fleam on that server. So it stays protected under any address, from any computer, and for `fleam clean` there.
+- "Copy path" quotes a path for the shell when a name in it has a line break or another character that does not show. Before, the text after the line break ran as a command when you pasted it into a terminal.
+- More characters that make a name look like another one are shown as a sign, also in messages.
+
+### Fixed
+
+- The window no longer closes when you open certain folders with letters such as `é` in their path.
+- Undo and deletions stay with the place where they began. Before, Undo after a visit to a server could move files on your own computer, when it had some at the same paths.
+
 ## 0.4.0 (2026-12-30)
 
 ### New
