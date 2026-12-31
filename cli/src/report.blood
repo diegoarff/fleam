@@ -238,7 +238,7 @@ pub fn worktree_row(t: Tree, d: u32, w: Worktree) -> WorktreeRow {
         idle_days: w.idle_days(t, d),
         disk: t.disk(d),
         frees: t.frees(d),
-        remove: w.remove(),
+        remove: w.remove(std.os.target() is .Windows),
     }
 }
 

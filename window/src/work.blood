@@ -503,7 +503,13 @@ priv fn Desk.judge_far(d: Desk, far: str, paths: Vec<str>, repositories: Vec<str
         loop {
             match l.hear(d, d.stop, b"")? {
                 .Judged { tree } => { let _ = left.remove(tree.path); d.tell(News.Judged { tree, visit }) },
-                .Stale { list } => { d.tell(News.Stale { list, visit }); return },
+                .Stale { list } => {
+                    // The user runs these commands, so they are made here.
+                    let own: Vec<fleam.Stale> = []
+                    for g in list { own.push(fleam.Stale { prune: if g.prune is .Some(_) { fleam.prune_of(g.repository, false) } else { .None }, ..g.clone() }) }
+                    d.tell(News.Stale { list: own, visit })
+                    return
+                },
                 _ => fail Unlinked { why: "" },
             }
         }
@@ -564,7 +570,8 @@ priv fn Desk.find(d: Desk, got: fleam.Answer, site: Site, move link: Option<Link
 priv fn Desk.facts_far(d: Desk, move l: Link) -> fleam.Facts needs { std.sys.Process } {
     defer l.close()
     let word = try { l.hear(d, d.stop, b"")? } catch { Unlinked { .. } => .Lack }
-    if word is .Facts { facts } { return facts }
+    // What removes an app runs on this computer, so none is taken from another system.
+    if word is .Facts { facts } { return fleam.Facts { apps: [], ..facts } }
     fleam.Facts { junk: [], locked: [], worktrees: [], apps: [], grew: [], since: 0u64, thrown: [], thrown_count: 0u64, models: [] }
 }
 

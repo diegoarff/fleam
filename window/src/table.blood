@@ -680,7 +680,7 @@ fn choices(s: State, t: fleam.Tree, h: fleam.Hit) -> Vec<Choice> {
     }
     if !fleam.is_server(s.far) { rows.push(Choice { what: .Out, label: "Show in ${files_name()}", cap: "E", does: Msg.Show }) }
     rows.push(Choice { what: .Copy, label: "Copy path", cap: "C", does: Msg.Copy })
-    if h is .Dir { dir } && s.trees.told.get_view(dir) is .Some(w) && w.remove() is .Some(command) {
+    if h is .Dir { dir } && s.trees.told.get_view(dir) is .Some(w) && w.remove(s.is_windows()) is .Some(command) {
         rows.push(Choice { what: .Branch, label: "Copy remove command", cap: "", does: Msg.Text { text: command } })
     }
     if s.thrown_of(t, h) is .Some(i) {

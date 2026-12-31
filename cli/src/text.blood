@@ -93,16 +93,15 @@ pub fn age(seconds: u64) -> str {
 
 pub fn changed(days: u64) -> str { if days == 0u64 { "changed today" } else { "changed ${days}d ago" } }
 
-pub fn Page.path(p: Page, path: str) -> str { word(path, p.home) }
+pub fn Page.path(p: Page, path: str) -> str { word(path, p.home, std.os.target() is .Windows) }
 
-/// `path` as one shell word, with the directory `home`, unless that is empty, as `~`.
-fn word(path: str, home: [u8]) -> str {
+/// `path` as one word for a shell of Linux, or for PowerShell on `windows`, with the directory `home`, unless that is empty, as `~`.
+fn word(path: str, home: [u8], windows: bool) -> str {
     let safe = shown(path)
     let b: [u8] = safe
     let inside = home.len > 1u64 && b.len >= home.len && b[..home.len].eq(home) && (b.len == home.len || b[home.len] == '/')
     let rest = if inside { b[home.len..] } else { b }
     let plain = true
-    let windows = std.os.target() is .Windows
     // PowerShell ends a word at a comma, and takes some letters beyond ASCII for quotes and spaces.
     for c in rest { if !(std.text.is_ascii_alnum(c) || (c >= 128u8 && !windows) || std.bytes.find_byte(b"/._-+@%:=", 0u64, 9u64, c) < 9u64) { plain = false } }
     let out = std.bytes.Bytes.new()
